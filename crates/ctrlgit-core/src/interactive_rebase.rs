@@ -658,11 +658,17 @@ fn stopped_at_reword(rebase_dir: &Path) -> Option<(String, PathBuf)> {
         .trim();
     let file = reword_file(last)?;
     let path = PathBuf::from(file.trim().trim_matches('\'').replace("'\\''", "'"));
+    // The folder of this repository's own rebase, and a file in it: *Continue* writes the message there.
+    let folder = rebase_dir.parent()?.join("ctrlgit-rebase");
+    if !std::fs::symlink_metadata(&folder).is_ok_and(|meta| meta.is_dir()) {
+        return None;
+    }
+    let real = |folder: &Path| folder.canonicalize().ok();
     let ours = path
         .parent()
-        .and_then(Path::file_name)
-        .is_some_and(|dir| dir == "ctrlgit-rebase");
-    (ours && path.is_file()).then(|| (last.to_string(), path))
+        .is_some_and(|dir| real(dir).is_some_and(|dir| Some(dir) == real(&folder)));
+    let is_file = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
+    (ours && is_file).then(|| (last.to_string(), path))
 }
 
 /// [`stopped_at_reword`] when its amend did not happen: HEAD is still the commit the `pick`
@@ -683,7 +689,9 @@ pub(crate) fn failed_reword(root: &str, rebase_dir: &Path) -> Option<(String, Pa
     if !matches!(pick.next(), Some("pick" | "p")) {
         return None;
     }
-    let picked = pick.next()?;
+    let picked = pick
+        .next()
+        .filter(|id| crate::git::gitdir::is_id_of_a_list(id))?;
     let shown = git_exec(
         root,
         &[
@@ -692,6 +700,7 @@ pub(crate) fn failed_reword(root: &str, rebase_dir: &Path) -> Option<(String, Pa
             "--format=%an%x00%ae%x00%ad%x00%B%x1e",
             "HEAD",
             picked,
+            "--",
         ],
     )
     .ok()?;
@@ -731,7 +740,7 @@ pub(crate) fn reschedule_failed_reword(root: &str, rebase_dir: &Path) {
 /// todo list, would amend the commit before, one the plan never named (a commit of the branch
 /// rebased onto, maybe pushed). Called before a *Skip*, and before a *Continue* with nothing staged,
 /// which git takes for a commit dropped. Not when the commit is there already, committed by hand at
-/// the stop, nor for a command of the user's own.
+/// the stop or by git, stopped (*Cancel*) before the `exec`; nor for a command of the user's own.
 pub(crate) fn drop_the_reword_of_a_commit_left_out(root: &str, rebase_dir: &Path) {
     let read = |name: &str| std::fs::read_to_string(rebase_dir.join(name)).unwrap_or_default();
     let done = read("done");
@@ -747,7 +756,10 @@ pub(crate) fn drop_the_reword_of_a_commit_left_out(root: &str, rebase_dir: &Path
         return;
     };
     let ours = reword_file(line).is_some();
-    if !ours || crate::ops::stopped_commit_is_head(root, rebase_dir) {
+    if !ours
+        || crate::ops::stopped_commit_is_head(root, rebase_dir)
+        || crate::ops::last_pick_is_made(root, rebase_dir)
+    {
         return;
     }
     let _ = std::fs::write(
@@ -858,7 +870,7 @@ pub fn drop_plan(root: &str, hashes: &[String]) -> AppResult<DropPlan> {
     for chunk in selected.chunks(COMMITS_PER_COMMAND) {
         let mut off = vec!["rev-list"];
         off.extend(chunk.iter().map(String::as_str));
-        off.extend(["--not", "HEAD"]);
+        off.extend(["--not", "HEAD", "--"]);
         let off_branch = git_exec(root, &off)?;
         if let Some(hash) = off_branch
             .lines()
@@ -1079,7 +1091,7 @@ pub fn cherry_pick_started_at(root: &str) -> Option<(String, Option<String>)> {
         return None;
     }
     let read = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
-    let tip = read("rebase-merge/orig-head")?.trim().to_string();
+    let tip = crate::git::gitdir::id_in_file(&git_dir.join("rebase-merge/orig-head"))?;
     let branch = read("rebase-merge/head-name")
         .and_then(|name| name.trim().strip_prefix("refs/heads/").map(str::to_string));
     Some((tip, branch))

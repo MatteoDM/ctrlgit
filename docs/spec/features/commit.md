@@ -45,11 +45,13 @@ Makes a commit of what is staged, with the message typed in the box, recorded as
   commit: the working tree is clean. Tick Amend to change the last commit."*, *"The message is still the commit
   template (commit.template): git refuses a commit whose template was not edited."*; a submodule staged in the middle
   of an operation: *"Submodule '<path>' is in the middle of a <operation>: finish or abort it there, or unstage it,
-  before committing"*; git's refusal as *Commit failed: …*, with a hint for a missing identity (*Git doesn't know who
+  before committing"*; a branch that can't be read, where git would make a first commit with no parent: *Nothing was
+  committed: branch 'main' can't be read, …* (`changes.discard-all`); git's refusal as *Commit failed: …*, with a hint for a missing identity (*Git doesn't know who
   you are yet: set your name and email in Settings → Git & Identity.*).
 - **Uses**: `commit.setup-note`, `commit.template`, `commit.previous-messages`, `commit.sign`, `hooks.stop-note`,
   `undo.undo`.
-- **Tested by**: `app/e2e_tests/changes.rs::e2e_changes_commit_staged_file`,
+- **Tested by**: `crates/ctrlgit-core/tests/read_before_discarding.rs::changes_discard_all__a_branch_lost_from_the_files_is_not_one_with_no_commit`,
+  `app/e2e_tests/changes.rs::e2e_changes_commit_staged_file`,
   `app/e2e_tests/changes.rs::e2e_committing_everything_selects_the_new_commit`,
   `app/e2e_tests/changes.rs::commit_create__a_refresh_in_the_middle_still_selects_the_new_commit`,
   `app/e2e_tests/changes.rs::commit_create__a_complete_read_in_the_middle_still_selects_the_new_commit`,
@@ -69,6 +71,7 @@ Acceptance:
 - [ ] `Ctrl+Enter` typed in a dialog's field does not commit.
 - [ ] When a `pre-commit` hook refuses the commit, the summary and description come back in the box.
 - [ ] `Ctrl+Z` outside a text field after the commit runs `git reset --soft` and the files are staged again.
+- [ ] With the file of the branch gone and its log there, a commit is refused and nothing changes.
 
 ### `commit.commit-and-push` — Commit and push
 

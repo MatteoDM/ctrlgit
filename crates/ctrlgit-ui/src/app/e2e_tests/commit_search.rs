@@ -190,6 +190,13 @@ fn graph_find__what_is_said_fits_a_narrow_window() {
                     Vec::<String>::new(),
                     "{query} at {width}"
                 );
+                // Nothing found: the way on is there at any width.
+                assert_eq!(
+                    d.has(SEARCH_ALL) || d.has("Search all"),
+                    query == "okapi",
+                    "{query} at {width}: {:?}",
+                    d.visible_labels()
+                );
             }
         }
     });
@@ -547,6 +554,7 @@ fn graph_filter_search__enter_goes_to_the_next_found() {
         |area| {
             let repo = a_hundred_commits(area);
             let mut d = Driver::open(&repo);
+            d.only_refreshes_asked_for();
             filter_by(&mut d, "giraffe");
             let rows = graph_hashes(&d.app);
             assert_eq!(rows.len(), 2);
@@ -1226,6 +1234,7 @@ fn graph_path_filter__a_path_typed_reads_the_repository_once() {
         |area| {
             let repo = a_hundred_commits(area);
             let mut d = Driver::open(&repo);
+            d.only_refreshes_asked_for();
             for funnel in [false, true] {
                 d.app.set_graph_path_filter(None);
                 d.run_until("the whole history", whole_history);
@@ -1262,6 +1271,7 @@ fn graph_filter_search__a_branch_clicked_loads_nothing_more() {
             git(&repo, &["branch", "deep", "HEAD~2300"]);
             let deep = git_line(&repo, &["rev-parse", "deep"]);
             let mut d = few_loaded(&repo);
+            d.only_refreshes_asked_for();
             filter_by(&mut d, "work");
             let (limit, epoch) = (d.app.commit_limit, d.app.refresh_epoch);
             d.app.select_commit(deep.clone());

@@ -555,7 +555,10 @@ The list of the repositories CtrlGit knows, by category, in place of the sidebar
 - **Settings**: `ctrlgit.repoGroups`, `ctrlgit.recentRepos`.
 - **Uses**: `repo.open-recent`, `repo.open-in-background-tab`, `repo.move-to-category`, `repo.categories`,
   `repo.remove-from-list`, `repo.reveal-in-file-manager`, `repo.open-in-terminal`, `repo.open-in-editor`, `repo.clone`.
-- **Tested by**: `e2e_tests/repos.rs::e2e_a_repository_row_has_a_menu_and_its_buttons_on_hover`,
+- **Tested by**: `app/e2e_tests/double_clicks.rs::repo_repositories_view__a_double_click_on_the_repository_shown_checks_out_nothing`,
+  `app/e2e_tests/double_clicks.rs::repo_repositories_view__a_double_click_checks_out_nothing_in_the_repository_left`,
+  `app/e2e_tests/double_clicks.rs::repo_repositories_view__a_double_click_checks_out_nothing_in_the_repository`,
+  `e2e_tests/repos.rs::e2e_a_repository_row_has_a_menu_and_its_buttons_on_hover`,
   `e2e_tests/repos.rs::e2e_a_repository_opens_in_a_new_tab_here_or_behind_from_its_row`,
   `e2e_tests/repos.rs::e2e_the_repositories_header_has_back_on_the_left_and_no_plus`,
   `e2e_tests/repos.rs::e2e_a_tall_console_leaves_the_repositories_view_in_order`,
@@ -699,13 +702,14 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   full refresh found.
 - **After**: "Repository refreshed" (unless something else waits to be said).
 - **Refuses**: "Open a repository first"; the repository's `.git` is gone (a submodule deinitialized in a terminal, a
-  folder moved): *'<path>' is no longer a Git repository: its .git is gone. CtrlGit does nothing there: git would act on
-  the repository above it, if there is one.*, what was read last staying on screen. No action runs there either, with
+  folder moved): *This is no longer a Git repository, its .git is gone: '<path>'. CtrlGit does nothing there: git would act
+  on the repository above it, if there is one.* (in the colour and with the room of a warning), what was read last staying on screen. No action runs there either, with
   the same sentence: every git CtrlGit starts looks at its folder first (`git::exec::git_command`), as git goes up to the
   repository above; the service's CLI (`gh`, `glab`) does not start there either, nor where the `.git` is empty.
 - **Settings**: `ctrlgit.git.inProcessReads`, `ctrlgit.graph.initialLoadCommits`.
 - **Uses**: `repo.auto-refresh`, `graph.show`, `changes.show`, `pr.list`.
-- **Tested by**: `refresh_ops.rs::full_refresh_runs_no_git_in_an_ordinary_repository`,
+- **Tested by**: `crates/ctrlgit-core/tests/state_files.rs::repo_refresh__a_state_file_with_a_value_that_is_not_an_object_id_is_ignored`,
+  `refresh_ops.rs::full_refresh_runs_no_git_in_an_ordinary_repository`,
   `inproc_vs_cli.rs::repo_refresh__untracked_files_walked_on_several_threads_are_the_ones_git_lists`,
   `inproc_vs_cli.rs::working_tree_status_matches_git`, `inproc_vs_cli.rs::status_follows_show_untracked_files_in_process_and_with_git`,
   `git/untracked_walk.rs::repo_refresh__a_small_index_starts_no_thread_to_walk_for_untracked_files`,
@@ -735,7 +739,7 @@ Acceptance:
 - [ ] A commit made in a terminal shows in the graph after `F5`.
 - [ ] With no repository, *View: Refresh Repository* says "Open a repository first".
 - [ ] With the tab of a submodule shown, `git submodule deinit -f` in a terminal: within a few seconds the status bar says
-      *… is no longer a Git repository: its .git is gone*, and the parent's branch and changes never show in that tab.
+      *This is no longer a Git repository, its .git is gone: …*, and the parent's branch and changes never show in that tab.
 - [ ] In a repository with untracked files at every depth, ignored folders inside tracked ones and a repository
       inside, the built-in reader lists what `git status --porcelain --untracked-files=all` lists, read after read.
 - [ ] A repository cloned where a committed file `f` was lists ` T f` and no `f/`, as `git status --porcelain` does.

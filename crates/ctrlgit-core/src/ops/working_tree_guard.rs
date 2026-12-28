@@ -3978,6 +3978,38 @@ fn clean_reporting(
     Ok(removed)
 }
 
+/// What is on disk at `path`, a tracked file's, below `top`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InPlace {
+    There,
+    /// Nothing is there: the file is deleted, or a folder it was in.
+    Gone,
+    /// A file or a link is where one of its folders was, or it can't be looked at: so a name that is not
+    /// UTF-8, read with `\u{fffd}` in it.
+    Hidden,
+}
+
+/// [`InPlace`] of `path`, looked at from the top down: `lstat` of the whole path fails for a file where a
+/// folder was as for nothing at all, and goes through a link.
+pub(super) fn in_place(top: &Path, path: &str) -> InPlace {
+    let mut at = top.to_path_buf();
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if parts.peek().is_some() && !meta.is_dir() => return InPlace::Hidden,
+            Ok(_) => {}
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound && !path.contains('\u{fffd}') =>
+            {
+                return InPlace::Gone;
+            }
+            Err(_) => return InPlace::Hidden,
+        }
+    }
+    InPlace::There
+}
+
 /// `'a', 'b'` for up to five names, then the first four "and N more": never "and 1 more", which
 /// takes the room of the name it hides (the 0.34 plan, phase 1c).
 pub(crate) fn quoted_names(list: &[&String]) -> String {
@@ -4950,7 +4982,14 @@ impl ChangesPlan<'_> {
                 // commit; nor is what the guard leaves.
                 let unstaged = git_exec(
                     root,
-                    &["-c", "core.quotePath=false", "reset", "--no-quiet", "HEAD"],
+                    &[
+                        "-c",
+                        "core.quotePath=false",
+                        "reset",
+                        "--no-quiet",
+                        "HEAD",
+                        "--",
+                    ],
                 )?;
                 let mut listed = unstaged
                     .lines()
@@ -5128,6 +5167,7 @@ fn gitlinks_head_lacks(root: &str) -> AppResult<Vec<String>> {
             "--diff-filter=A",
             "--ignore-submodules=none",
             "HEAD",
+            "--",
         ],
     )?;
     // `:<mode> <mode> <hash> <hash> A\0<path>\0`.
@@ -6014,23 +6054,23 @@ impl HardResetPlan<'_> {
         // What was saved while the bin took the others goes there too: git writes over every file, and
         // that save would have no copy (RESET-6 of the search for lost work).
         // Looked for with nothing in the bin yet too: a file may come while the plan reads.
+        // A log a program goes on writing: the reset ends all the same, the other files are gone to the
+        // bin by now, and says which.
+        let mut goes_on = Vec::new();
         if crate::trash::discards_go_to_trash() {
-            let mut rounds = 0;
-            loop {
+            for round in 1.. {
                 let saved = self.guard.saved_since_the_plan()?;
                 if saved.is_empty() {
                     break;
                 }
-                rounds += 1;
-                if rounds > 5 {
-                    return Err(AppError::Refused(format!(
-                        "{} {} being saved while the reset runs",
-                        quoted_names(&saved.iter().collect::<Vec<_>>()),
-                        if saved.len() == 1 { "keeps" } else { "keep" }
-                    )));
+                if round == 5 {
+                    goes_on.clone_from(&saved);
                 }
                 refuse_binned_names_not_utf8(root, &saved, &HashSet::new(), NOTHING_RESET)?;
                 self.guard.binned |= move_to_bin(root, &saved, NOTHING_RESET)?;
+                if !goes_on.is_empty() {
+                    break;
+                }
                 for path in saved {
                     self.guard.watched.insert(path, None);
                 }
@@ -6040,18 +6080,37 @@ impl HardResetPlan<'_> {
         refuse_while_git_is_at_work(root, NOTHING_RESET)?;
         // `submodule.recurse` off: with it on, git would force every submodule to the commit
         // recorded and throw away the work inside it, with nothing in the bin.
-        git_exec(
-            root,
-            &[
-                "-c",
-                "submodule.recurse=false",
-                "reset",
-                "--hard",
-                "-q",
-                &self.commit,
-            ],
-        )
-        .map_err(|error| half_reset(root, &self.commit, error))?;
+        let reset = [
+            "-c",
+            "submodule.recurse=false",
+            "reset",
+            "--hard",
+            "-q",
+            &self.commit,
+        ];
+        let mut done = git_exec(root, &reset);
+        // The program made the file again under git, which writes none over one that came: again.
+        let mut tries = if goes_on.is_empty() { 0 } else { 5 };
+        while tries > 0
+            && (done.as_ref()).is_err_and(|error| git_message(error).contains(": File exists"))
+        {
+            done = git_exec(root, &reset);
+            tries -= 1;
+        }
+        done.map_err(|error| half_reset(root, &self.commit, error))?;
+        if !goes_on.is_empty() {
+            let (is, it) = match goes_on.len() {
+                1 => ("is", "it"),
+                _ => ("are", "they"),
+            };
+            return Err(AppError::PartlyDone(format!(
+                "Reset (hard) to {}, but {} {is} saved again and again by another program: what {it} \
+                 held is in the {}, but for what was written in the last moments.",
+                &self.commit[..7.min(self.commit.len())],
+                quoted_names(&goes_on.iter().collect::<Vec<_>>()),
+                crate::trash::bin_name(),
+            )));
+        }
         Ok(self.guard.binned())
     }
 }
@@ -6312,6 +6371,7 @@ impl Guard<'_> {
                     "--ignore-submodules=all",
                     "--ita-visible-in-index",
                     base,
+                    "--",
                 ],
             )
         };

@@ -1013,3 +1013,49 @@ fn operation_skip__a_patch_is_skipped_as_a_patch() {
         );
     });
 }
+
+/// A command of the plan (`exec`) that failed, or a `break`: no commit waits, so *Continue Rebase* asks for no
+/// message, in the panel and in the bar, and goes to the end; nothing is said of conflicts.
+#[test]
+fn operation_continue__e2e_after_a_command_of_the_plan_needs_no_message() {
+    run_isolated!(
+        "operation_continue__e2e_after_a_command_of_the_plan_needs_no_message",
+        |area| {
+            for (n, stop) in ["exec false", "break"].into_iter().enumerate() {
+                for button in ["Continue Rebase", "Continue Rebase…"] {
+                    let area = area.join(format!("{n}{}", button.len()));
+                    fs::create_dir_all(&area).expect("create the area");
+                    let repo = two_commits_to_replay(&area);
+                    rebase_in_a_terminal(&area, &repo, &format!("pick g one\n{stop}\npick g two"));
+                    let mut d = Driver::open(&repo);
+                    let operation = |app: &CtrlGitApp| {
+                        app.repo_state
+                            .as_ref()
+                            .and_then(|repo| repo.operation.clone())
+                    };
+                    d.run_until("the stop", |app| operation(app).is_some());
+                    d.app.selected_hashes = ["WORKTREE".to_string()].into_iter().collect();
+                    d.settle();
+                    assert_eq!(conflict_words(&d), Vec::<String>::new(), "{stop}");
+                    assert!(
+                        shows_text_containing(&d, "Continue goes on with the rest of it"),
+                        "{stop}: {:?}",
+                        d.visible_labels()
+                    );
+                    assert_eq!(d.enabled("Continue Rebase"), Some(true), "{stop}");
+                    d.click_label(button);
+                    d.run_until("the end", |app| {
+                        operation(app).is_none()
+                            && app.reads_pending == 0
+                            && jobs_and_their_refresh_done(app)
+                    });
+                    assert_eq!(
+                        git_stdout(&repo, &["log", "--format=%s", "-2"]),
+                        "g two\ng one\n",
+                        "{stop}, {button}"
+                    );
+                }
+            }
+        }
+    );
+}

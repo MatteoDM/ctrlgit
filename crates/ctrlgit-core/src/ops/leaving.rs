@@ -31,7 +31,7 @@ enum GoesBack {
 }
 
 fn goes_back(root: &str, git_dir: &Path, kind: &str, skip: bool) -> GoesBack {
-    let text = |name: &str| read_small_text(&git_dir.join(name)).map(|t| t.trim().to_string());
+    let text = |name: &str| crate::git::gitdir::id_in_file(&git_dir.join(name));
     // Where the operation left `HEAD`: git goes back only from there.
     let moved_since = |name: &str| {
         let left = text(name).unwrap_or_default();
@@ -204,11 +204,10 @@ fn made_by_the_operation(
         };
         let patched = base.and_then(|base| {
             made_by_a_patch(root, git_dir, mine, |patch| {
-                let to = format!("--output={}", patch.display());
                 let mut args = vec!["diff", "--full-index"];
                 args.extend(super::patch::PATCH_OPTIONS);
-                args.extend([to.as_str(), &base, theirs, "--"]);
-                git_exec(root, &args).is_ok()
+                args.extend([base.as_str(), theirs, "--"]);
+                git_exec_bytes(root, &args).is_ok_and(|text| std::fs::write(patch, text).is_ok())
             })
         });
         if let Some((ids, left)) = patched {
@@ -330,8 +329,8 @@ fn written_by_a_cut_step(root: &str) -> Vec<String> {
         let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))?.git_dir;
         let cut = super::operation::cut_at(root, &git_dir)?;
         super::operation::cut_for_good(&cut)?;
-        let start = read_small_text(&git_dir.join("rebase-merge/orig-head"))?;
-        let start = start.trim();
+        let start = crate::git::gitdir::id_in_file(&git_dir.join("rebase-merge/orig-head"))?;
+        let start = start.as_str();
         let args = [
             "diff",
             "--cached",
@@ -634,8 +633,8 @@ pub(super) fn commits_made_at_the_stops(root: &str) -> AppResult<Vec<String>> {
     args.extend(
         ["onto", "orig-head"]
             .iter()
-            .filter_map(|name| read_small_text(&folder.join(name)))
-            .map(|id| format!("^{}", id.trim())),
+            .filter_map(|name| crate::git::gitdir::id_in_file(&folder.join(name)))
+            .map(|id| format!("^{id}")),
     );
     args.push("--".to_string());
     let on_the_way: HashSet<String> = git_exec(root, &args)?.lines().map(str::to_string).collect();

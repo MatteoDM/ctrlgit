@@ -292,6 +292,12 @@ fn branch_checkout__recurse_refuses_nothing_git_leaves_alone() {
             "{what}, {to}, {recurse}"
         );
     }
+    // A file only deleted there: git has nothing to write over, and puts it back.
+    let area = Area::new("deleted");
+    let top = with_submodules(&area.0);
+    std::fs::remove_file(top.join("lib/k")).expect("delete");
+    ops::checkout(text(&top), "moved").expect("nothing is lost");
+    assert_eq!(read(&top, "lib/a").as_deref(), Some("2\n"), "it moved");
     let area = Area::new("clean");
     let top = with_submodules(&area.0);
     ops::checkout(text(&top), "moved").expect("nothing uncommitted in it");
@@ -299,6 +305,73 @@ fn branch_checkout__recurse_refuses_nothing_git_leaves_alone() {
         read(&top, "lib/a").as_deref(),
         Some("2\n"),
         "the submodule moved"
+    );
+}
+
+/// A file where a tracked folder was, which its commit has no file for: git puts the folder back over it. In
+/// the submodule moved, and in the folder left where one was.
+#[test]
+fn branch_checkout__recurse_refuses_over_a_file_where_a_folder_of_the_submodule_was() {
+    for (ignored, left) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("ignored: {ignored}, left: {left}");
+        let area = Area::new("in_its_place");
+        let top = with_submodules(&area.0);
+        let root = text(&top);
+        // `lib` with `dir/x` in both its commits.
+        for branch in ["main", "moved"] {
+            git(&top, &["checkout", "-q", branch]);
+            write(&top, "lib/dir/x", "x\n");
+            commit(&top.join("lib"), "dir");
+            commit(&top, "dir");
+        }
+        git(&top, &["checkout", "-q", "main"]);
+        if left {
+            let c0 = git(&top, &["rev-parse", "none"]);
+            ops::hard_reset(root, &c0).expect("reset, which moves no submodule");
+        }
+        std::fs::remove_dir_all(top.join("lib/dir")).expect("the folder, deleted");
+        write(&top, "lib/dir", WORK);
+        if ignored {
+            let exclude = git(
+                &top.join("lib"),
+                &["rev-parse", "--git-path", "info/exclude"],
+            );
+            write(&top.join("lib"), &exclude, "/dir\n");
+        }
+        let refused = ops::checkout(root, "moved").expect_err(&case).to_string();
+        assert!(
+            refused.contains("'lib/dir/x' is changed"),
+            "{case}: {refused}"
+        );
+        assert_eq!(read(&top, "lib/dir").as_deref(), Some(WORK), "{case}");
+    }
+}
+
+/// The same with a folder whose name is not UTF-8.
+#[cfg(target_os = "linux")]
+#[test]
+fn branch_checkout__recurse_refuses_over_a_file_where_a_folder_not_utf8_was() {
+    use std::os::unix::ffi::OsStrExt;
+    let odd = Path::new("lib").join(std::ffi::OsStr::from_bytes(b"d\xe9"));
+    let area = Area::new("in_its_place_odd");
+    let top = with_submodules(&area.0);
+    for branch in ["main", "moved"] {
+        git(&top, &["checkout", "-q", branch]);
+        std::fs::create_dir_all(top.join(&odd)).expect("folder");
+        std::fs::write(top.join(&odd).join("x"), "x\n").expect("write");
+        commit(&top.join("lib"), "dir");
+        commit(&top, "dir");
+    }
+    git(&top, &["checkout", "-q", "main"]);
+    std::fs::remove_dir_all(top.join(&odd)).expect("the folder, deleted");
+    std::fs::write(top.join(&odd), WORK).expect("write");
+    let refused = ops::checkout(text(&top), "moved")
+        .expect_err("refused")
+        .to_string();
+    assert!(refused.contains("is changed, or not tracked"), "{refused}");
+    assert_eq!(
+        std::fs::read_to_string(top.join(&odd)).expect("there"),
+        WORK
     );
 }
 
@@ -337,6 +410,89 @@ fn branch_checkout__recurse_refuses_over_an_untracked_file_in_the_submodule() {
         }
         let _ = std::fs::remove_file(top.join(file));
     }
+}
+
+/// The folder of a submodule left there, with its repository and changes in it, by a *Hard Reset*, or by a
+/// checkout with the setting off, and then a move to a commit that has the submodule: git empties it first.
+#[test]
+fn branch_checkout__recurse_refuses_over_changes_left_where_the_submodule_was() {
+    for what in ["changed", "staged", "assumed", "nested"] {
+        for how in ["checkout", "undo", "reset local", "bisect"] {
+            let area = Area::new("left");
+            let top = with_submodules(&area.0);
+            let root = text(&top);
+            git(&top, &["branch", "back"]);
+            let file = work_in(&top, what);
+            let c0 = git(&top, &["rev-parse", "none"]);
+            ops::hard_reset(root, &c0).expect("reset, which moves no submodule");
+            assert_eq!(read(&top, file).as_deref(), Some(WORK), "left by the reset");
+            let refused = match how {
+                "checkout" => ops::checkout(root, "back").map(drop),
+                "undo" => ops::undo(root).map(drop),
+                "reset local" => {
+                    git(&top, &["update-ref", "refs/remotes/origin/main", "back"]);
+                    ops::reset_branch_to_remote(root, "origin/main").map(drop)
+                }
+                _ => {
+                    let good = git(&top, &["rev-list", "--max-parents=0", "HEAD"]);
+                    git(&top, &["checkout", "-q", "--detach"]);
+                    ctrlgit_core::bisect::bisect_start(root, "back", Some(&good)).map(drop)
+                }
+            }
+            .expect_err("refused")
+            .to_string();
+            let case = format!("{what}, {how}: {refused}");
+            assert!(refused.contains(&format!("'{file}' is changed")), "{case}");
+            assert_eq!(read(&top, file).as_deref(), Some(WORK), "{case}");
+            assert_eq!(git(&top, &["rev-parse", "HEAD"]), c0, "{case}");
+        }
+    }
+}
+
+/// A clean folder left there comes back as the submodule, with a file git does not track; and a clone
+/// of the user's at the path of a submodule they never initialized is not git's to move.
+#[test]
+fn branch_checkout__recurse_takes_back_a_clean_folder_and_leaves_a_clone_of_the_users() {
+    let area = Area::new("back");
+    let top = with_submodules(&area.0);
+    let root = text(&top);
+    git(&top, &["branch", "back"]);
+    let c0 = git(&top, &["rev-parse", "none"]);
+    write(&top, "lib/mine", WORK);
+    ops::hard_reset(root, &c0).expect("reset");
+    ops::checkout(root, "moved").expect("nothing changed in it");
+    assert_eq!(read(&top, "lib/a").as_deref(), Some("2\n"), "it moved");
+    assert_eq!(read(&top, "lib/mine").as_deref(), Some(WORK));
+
+    ops::hard_reset(root, &c0).expect("reset");
+    std::fs::remove_dir_all(top.join("lib")).expect("remove the folder");
+    let _ = std::fs::remove_dir_all(top.join(".git/modules"));
+    git(&top, &["config", "--remove-section", "submodule.lib"]);
+    git(&top, &["clone", "-q", text(&area.0.join("sub")), "lib"]);
+    write(&top, "lib/k", WORK);
+    ops::checkout(root, "back").expect("git leaves the clone alone");
+    assert_eq!(read(&top, "lib/k").as_deref(), Some(WORK));
+}
+
+/// The same one level down: the submodule moves to a commit that has `deep` again.
+#[test]
+fn branch_checkout__recurse_refuses_over_changes_left_in_a_nested_submodule() {
+    let area = Area::new("leftdeep");
+    let top = with_submodules(&area.0);
+    let lib = top.join("lib");
+    git(&top, &["config", "submodule.recurse", "false"]);
+    git(&lib, &["config", "submodule.recurse", "false"]);
+    git(&lib, &["rm", "-q", "--cached", "deep", ".gitmodules"]);
+    std::fs::remove_file(lib.join(".gitmodules")).expect("remove");
+    git(&lib, &["commit", "-qm", "without deep"]);
+    git(&top, &["commit", "-qam", "lib without deep"]);
+    git(&lib, &["config", "submodule.recurse", "true"]);
+    git(&top, &["config", "submodule.recurse", "true"]);
+    write(&lib, "deep/dk", WORK);
+    let done = ops::checkout(text(&top), "moved");
+    assert_eq!(read(&lib, "deep/dk").as_deref(), Some(WORK), "{done:?}");
+    let refused = done.expect_err("refused").to_string();
+    assert!(refused.contains("'lib/deep/dk' is changed"), "{refused}");
 }
 
 /// A submodule's new commit staged, and more changed in it: git moves no submodule to a commit that has it

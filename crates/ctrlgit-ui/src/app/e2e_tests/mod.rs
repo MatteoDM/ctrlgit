@@ -35,6 +35,13 @@ fn test_config() -> CtrlGitConfig {
     }
 }
 
+/// [`Driver::only_refreshes_asked_for`], before the driver.
+fn only_refreshes_asked_for(app: &mut CtrlGitApp) {
+    app._watcher_handle = None;
+    (app.watcher_tx, app.watcher_rx) = crossbeam_channel::unbounded();
+    app.last_periodic_refresh = std::time::Instant::now() + Duration::from_secs(3600);
+}
+
 /// [`test_config`] with the merge tool filling the window, as it does by default.
 fn fill_window_config() -> CtrlGitConfig {
     CtrlGitConfig {
@@ -539,29 +546,41 @@ impl Driver {
     /// Opens the repository with `config`, as the app does at startup with the saved one. The
     /// default editor (`code`) is replaced by [`NO_EDITOR`], as in [`test_config`].
     fn open_with_config(repo: &Path, config: CtrlGitConfig) -> Self {
-        Self::open_with_config_and_its_read(repo, config).0
+        Self::opened_with_config(repo, config, false).0
     }
 
     /// [`Self::open_with_config`], with the `refresh_epoch` of the read that opened the
     /// repository: what a test compares with to tell whether the history was read again since.
     /// Taken once the driver is back it can be too late: the graph asks for a page as soon as it
     /// draws the first rows, and on a loaded machine that page, and the read again it may ask
-    /// for, come back while the driver waits for the rest.
+    /// for, come back while the driver waits for the rest. From the start the refreshes are only those
+    /// the app asks for ([`Self::only_refreshes_asked_for`]).
     fn open_with_config_and_its_read(repo: &Path, config: CtrlGitConfig) -> (Self, u64) {
-        let (driver, refresh_epoch, _) = Self::open_with_config_and_its_rows(repo, config);
+        let (driver, refresh_epoch, _) = Self::opened_with_config(repo, config, true);
         (driver, refresh_epoch)
     }
 
     /// [`Self::open_with_config_and_its_read`], with the `graph_rows_epoch` the rows of that read
     /// are shown with: one more for each page appended to them since, as for any read again.
-    fn open_with_config_and_its_rows(repo: &Path, mut config: CtrlGitConfig) -> (Self, u64, u64) {
+    fn open_with_config_and_its_rows(repo: &Path, config: CtrlGitConfig) -> (Self, u64, u64) {
+        Self::opened_with_config(repo, config, true)
+    }
+
+    fn opened_with_config(
+        repo: &Path,
+        mut config: CtrlGitConfig,
+        counted: bool,
+    ) -> (Self, u64, u64) {
         if config.editor_command == CtrlGitConfig::default().editor_command {
             config.editor_command = NO_EDITOR.into();
         }
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         // One app only: it saves the settings as it opens a repository it was asked for.
-        let app = CtrlGitApp::started(&ctx, Some(repo.to_path_buf()), config);
+        let mut app = CtrlGitApp::started(&ctx, Some(repo.to_path_buf()), config);
+        if counted {
+            only_refreshes_asked_for(&mut app);
+        }
         // The read started, or, when the look at the repository's commands outlasted
         // `started`'s wait, the next one: the open waits for the look, then reads. The rows
         // are shown one epoch past the open's (applying the read), which comes with the
@@ -809,6 +828,14 @@ impl Driver {
                 0
             };
         }
+    }
+
+    /// No refresh from here on but those the test asks for, for a test that counts them (`refresh_epoch`):
+    /// not the periodic one, every 5 s, which a slow machine reaches in the middle of a test, nor one for
+    /// what the watcher says, which the system may tell late, of the files made before the app started.
+    fn only_refreshes_asked_for(&mut self) {
+        only_refreshes_asked_for(&mut self.app);
+        self.run_until("the refresh under way", |app| !app.is_refreshing);
     }
 
     /// Steps frames until `done` holds. The deadline is generous because git runs on background
@@ -2407,6 +2434,7 @@ mod config_file;
 mod conflicts;
 mod dialogs;
 mod diffs;
+mod double_clicks;
 mod external_tools;
 mod file_views;
 mod graph;

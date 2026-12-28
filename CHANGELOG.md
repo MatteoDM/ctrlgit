@@ -13,16 +13,24 @@ and stops if the section is missing.
 
 ## [Unreleased]
 
+What you will notice most:
+
+- With a merge, a rebase or a cherry-pick stopped, what would end it unsaid (*Stash*, *Reset*, *Pull*…) is off and says how to go on.
+- The search finds more, looks through the whole history, and says when a question is wrong.
+- Work that an action took away without a word (a file saved meanwhile, a tag only here, a submodule's changes) is now kept, or the
+  action is refused and names it. What is left is in *Known issues*.
+
 ### Changed
 - **A merge, a rebase, a cherry-pick, a revert or a patch that is stopped is no longer ended by something else.**
   *Stash*, *Reset* (soft, mixed and hard), *Pull*, *Merge*, *Rebase*, *Fast-forward*, *Cherry-Pick*, *Revert*, *Apply as
   Commit*, *Amend* and *Create fixup!* or *squash! Commit* are off while one is stopped, and say how to get out: *A merge
   is in progress: Continue or Abort it first, then stash*. Git runs most of them, forgets the merge and says nothing: the
-  commit made after had one parent, or the wrong author. A bisect stops none of them. At a rebase's *Edit* stop *Reset*
-  and *Amend* still run, to change or split the commit.
-- **Update a submodule** waits too while a merge or a rebase is stopped inside it: it was forgotten, and *Continue* in the
+  commit made after had one parent, or the wrong author. A bisect stops none of them. At a rebase's *Edit* stop *Reset*,
+  *Amend* and *Stash* still run, to change or split the commit, or to put aside what is not for it.
+- **Update a submodule** is refused too while a merge or a rebase is stopped inside it: it was forgotten, and *Continue* in the
   submodule then took commits off its branch.
-
+- **Pruning the Git LFS cache needs Git LFS 3.5 or newer and a server.** It asks the server for each file before it deletes the copy
+  here, and is refused, saying why, with an older Git LFS or a remote in a folder.
 - **The funnel of the graph's search finds more**: every word in any order, as *Find* does. `usb fix` was looked for as that
   phrase; for the phrase, write it in quotes: `"usb fix"`. A hash counts only from its start and from 4 characters, so
   `add` or `123` no longer light up commits with those letters inside their hash.
@@ -51,11 +59,10 @@ and stops if the section is missing.
   - When Git fails halfway, what it found stays and the failure is said. It showed *0*.
 - **With the funnel on, a stage or a refresh no longer closes the diff you have open**, or goes back to the first commit
   found. Closing the search stays on the commit you chose and scrolls to it; it could end on another one.
-- **The guide and Settings no longer say that the graph uses Git's commit-graph file.** `git log` and a file's history do;
-  the graph reads the commits themselves.
 - **A branch that can't be read no longer counts as one with no commit.** With the file of the branch (or `packed-refs`)
-  left empty or damaged by a power cut, or held by another program, *Discard all changes* deleted every committed file. *Discard*, *Unstage* and *Hard
-  Reset* are now refused before anything is touched, and say which file it is and the commit to write in it.
+  left empty or damaged by a power cut, or held by another program, *Discard all changes* deleted every committed file. *Discard*, *Unstage*, *Hard
+  Reset* and *Amend* are now refused before anything is touched, and say which file it is and the commit to write in it. So is
+  *Commit*, which made a first commit of everything, with no parent.
 - **The tab of a repository whose `.git` is gone no longer acts on the one above it.** After `git submodule deinit` in a
   terminal, the submodule's tab showed the parent repository (and its pull requests), and *Hard Reset* threw the parent's changes away saying
   that nothing would go. The status bar now says that the repository is gone, and every action there is refused.
@@ -79,7 +86,8 @@ and stops if the section is missing.
   goes back. *Continue* also said *completed* for a rebase stopped before its first commit, which had moved nothing.
 - **Staging, unstaging and discarding lines and hunks changes only what you picked, byte for byte.** The patch was made from
   the text on screen. Now the change is read again from the file, and if the lines are not there any more nothing is
-  touched and the diff is shown again. What went wrong, without a word:
+  touched and the diff is shown again. With `core.autocrlf=true` a discard still gives a file with `\n` line endings back with
+  `\r\n`, as Git does. What went wrong, without a word:
   - a last line with no line break was joined to the line staged after it (`requestspandas`);
   - in a file with equal blocks, *Unstage Hunk* and *Discard Hunk* could change another one;
   - side by side, with a line added above two changed ones, the line staged could land below the next one;
@@ -91,12 +99,13 @@ and stops if the section is missing.
 - **Apply This File from Stash and Stash Staged Changes Only no longer take the first block that looks right.** In a file of
   equal blocks (YAML, JSON, tests) the change could go in another one, and nothing said so. A stashed change is now merged as
   `git stash apply` merges it, with Git 2.38 or newer, and is no longer staged. A staged one is taken out of the file line by
-  line; where your other changes touch the same lines, nothing is stashed and the status bar names the file.
+  line; where your other changes touch the same lines, or are in a file Git takes back only whole (a new, a renamed or a binary
+  one), nothing is stashed and the status bar names the file. Git saved the stash, and left every file as it was.
 - **The merge tool keeps the bytes, the permission and the line breaks of the side you take.** *Take all of B* of a side that is
   not UTF-8 (UTF-16, Latin-1) saved `�` for its letters: such a file now offers *Use current version* and *Use incoming
   version*, which Git writes. *Overwrite* took the executable permission off a script. On Windows, a script the other branch
   had made executable lost that in the commit.
-- **A private file stays private** (Linux and macOS): a checkout that sets your changes aside, *Discard Hunk*, *Apply Patch*
+- **A checkout, Discard Hunk, Apply Patch and Apply This File from Stash keep a file's permissions** (Linux and macOS): a checkout that sets your changes aside, *Discard Hunk*, *Apply Patch*
   and *Apply This File from Stash* gave a file of permissions `0600` back as `0644`, readable by everyone.
 - **A patch exported with `diff.context=0` in the Git configuration can be applied**: it had no line around its changes.
 - **A patch says which files of Git LFS it has only the pointer of**, and *Save This Version As…* no longer saves a pointer in
@@ -119,7 +128,7 @@ and stops if the section is missing.
   there with several files.
 - **A discard, a restore or a Hard Reset that stops part way** says which files were already put back, or that the branch has
   not moved. A Trash on another disk that stopped inside a folder was said to have taken nothing.
-- **Delete Submodule and Sparse Checkout** wait for another Git at work before they begin: the first emptied the folder, then
+- **Delete Submodule and Sparse Checkout** are refused while another Git is at work, before they begin: the first emptied the folder, then
   failed; the second left the sparse checkout on with no folder.
 - **A Hard Reset to a commit Git refuses to write here** is refused before your changes go to the bin.
 - **Cancel** gives a hook set in Git's settings the time to put your changes back, as one of the hooks folder; and on Windows
@@ -138,10 +147,14 @@ and stops if the section is missing.
 - **A pull cancelled while its `post-merge` hook ran** says that it pulled. It said *cancelled*.
 - **Find dropped stashes** works again after the server renamed its default branch, and in a repository with a damaged
   reference: it lists what Git found and says that some may be missing. It listed nothing.
-- **Pruning the Git LFS cache**, by hand or automatically, waits while a merge, a pull or a rebase that stopped has your
+- **Pruning the Git LFS cache**, by hand or automatically, does not run while a merge, a pull or a rebase that stopped has your
   uncommitted changes set aside. It deleted the changed LFS files, and nothing else had them.
 - **Unstage All during a merge, a cherry-pick or a revert** takes the files out of the staging area and leaves the
   operation, its message and its conflicts as they were. It ended the operation without a word.
+- **A command of a rebase's plan (*+ exec*) that failed no longer asks for a commit message**, which was then ignored, nor speaks of
+  conflicts: *Continue Rebase* goes on at once, at a `break` too. With changed files there it says to commit, stash or discard them first: so it does
+  at an *Edit* stop, in place of Git's *You must edit all merge conflicts*.
+- **Abort of a rebase stopped before it had set your changes aside** no longer says that they are in the stash: they are in the files.
 - **Skip at a rebase's *Edit* stop** is off and says why. It kept the commit, threw your uncommitted changes away and said
   *Skipped commit*.
 - **Abort Rebase names the commits made during the rebase beside those it replayed**, such as yours at an *Edit* stop, which
@@ -163,12 +176,14 @@ and stops if the section is missing.
 - **A fetch no longer deletes a tag, a note or a branch that is only here.** With *Auto-Prune* on, as it is from the start, and
   `fetch.pruneTags` in your Git settings, or a remote that also fetches tags, notes or branches of yours, every fetch, the one
   every few minutes too, deleted those never pushed and said nothing. CtrlGit now asks Git to forget only the remote branches the
-  remote no longer has, in the submodules too; *Prune Stale Branches* and *Prune All Remotes* do the same. What your own
-  `fetch.prune` says still counts for a fetch or a pull you ask for, never for the background one.
+  remote no longer has, in the submodules too; *Prune Stale Branches* and *Prune All Remotes* do the same. With `fetch.prune`
+  on in your Git settings, and `fetch.pruneTags` too or a remote that also fetches tags, notes or branches of yours, *Fetch* and
+  *Pull* still delete those you never pushed, as Git does; the background fetch does not.
 - **Work in a submodule no longer goes away with an action on the repository around it.** With `submodule.recurse=true` in the
   Git settings, a merge or a pull Git refused, *Abort* and *Skip* took every submodule back to its last commit, with the
   uncommitted changes in it, and said nothing: they now leave the submodules alone. A checkout, *Reset Local to Here*, *Undo* or
-  a bisect that would move a submodule over such changes is refused, and names the files.
+  a bisect that would move a submodule over such changes is refused, and names the files; so is one that brings a submodule back
+  over changes left in its folder.
 - **Files put by hand in the folder of a submodule that is not checked out are kept.** Where the branch has a file there Git deletes
   the folder, and no list ever showed them: a checkout, a merge, a pull, a rebase, a cherry-pick or a *Pop* is now refused, and
   names them. So is a checkout over a repository made with `git init` in a folder of tracked files, over a submodule whose name is
@@ -207,17 +222,48 @@ and stops if the section is missing.
 - **Stash** names the files Git keeps in no stash for their name (`aux.h`, `com1.log` on Windows; `git~1` everywhere) before it
   deletes them; a stash of chosen files and a checkout that would stash your changes are refused over one.
 - **Discard** of a file such as `odd.`, which Windows reads as `odd`, is refused: with the bin off Git deleted `odd` instead.
-- **Pruning the Git LFS cache** asks the server for each file before deleting the copy here, and keeps those it does not have: a
-  prune deleted the only copy of files in commits no branch reaches, such as the one *Undo* would bring back or those of a
-  worktree on no branch. Without an answer it deletes nothing. It is refused, and says why, with Git LFS before 3.5 and with a
-  remote in a folder, which Git LFS deletes for without looking.
+- **Pruning the Git LFS cache no longer deletes the only copy of a file**: one in a commit no branch reaches, such as the one *Undo*
+  would bring back, or those of a worktree on no branch. What the server does not have stays, and without an answer nothing goes.
 - **Push without hooks** uploads the Git LFS files first also when only a folder's `.gitattributes` names them.
 - **Quick Stash File** and **Stash File…** on a renamed file put the old file back as committed: it stayed deleted and staged, so
   neither file was on disk and the next commit deleted it. The stash brings the rename back.
 - **Cancel** of a clone takes away only what Git wrote: a file you put in the folder meanwhile stays, and the message names it.
 - **Add to .gitignore** and **Track with Git LFS** keep the other lines of the file when a sparse checkout left it out of the disk.
+- **A double click that opens a repository or a submodule, closes a menu or moves the rows of a list no longer checks out the branch
+  whose row is then under the pointer.** The second click counted as a double click on that row; now both are to be on the same
+  branch, tag, pull request, worktree or file. One on a branch right after a click on a tab checks it out, too.
+- **A file named `HEAD` at the top of a repository, or on Windows and macOS a folder named `head`,** no longer stops *Discard all
+  changes*, *Hard Reset*, *Undo*, *Redo*, *Drop Commit*, *Stash Staged Changes Only* and a comparison with `HEAD`: Git asked which of
+  the two was meant.
+- **Add to .gitignore** and **Track with Git LFS** refuse a `.gitignore` or a `.gitattributes` that is a link, which Git does not
+  follow: the line went into the file it leads to, and changed nothing here.
+- **What CtrlGit reads in a repository's Git directory is checked before it is used**: a value that neither Git nor CtrlGit writes
+  there counts as missing.
 - **Import Settings** refuses a JSON file with no setting of CtrlGit in it, such as a `package.json`, which set every preference
   back to its default.
+
+### Known issues
+- **On macOS, `⌘Q` quits without asking about work that is not saved** (picks in the merge tool, a rebase plan, the edited
+  message of a merge). Close the window instead: that asks.
+- **A commit message being written is lost, without a question, when its tab or CtrlGit is closed**, on every system.
+- **With a clone that has hooks or commands of its own in one of the folders** (`tools/`, `vendor/`), in a repository you have
+  not trusted, a merge, a pull, a rebase or a cherry-pick does not follow a folder that one side renamed, and with
+  `submodule.recurse` on a checkout leaves the submodules where they were. Keep such a clone out of the repository's folder.
+- **A repository made with `git init` in a folder of tracked files can be deleted** by a merge, a pull, a rebase or a
+  cherry-pick that has a file in place of that folder, as Git does. Only a checkout refuses. Move it elsewhere first.
+- **In a sparse checkout, a file you have not added can still be written over** by a pull request that `gh`, `glab` or `az`
+  checks out, and by a rebase or a series of commits that renames its folder, past 50 commits or with Git before 2.45.
+- **When the Git LFS server, or the server of a partial clone, can't be reached**, *Restore*, *Discard* and *Hard Reset* can
+  leave files empty or missing. Try again once it answers.
+- **With `fetch.prune` on in your Git settings**, and `fetch.pruneTags` too or a remote that also fetches tags, notes or branches of
+  yours, *Fetch* and *Pull* delete those you never pushed, as Git does. The background fetch does not.
+- **With `fetch.pruneTags` on, the tags of commits on no branch** do not arrive while *Auto-Prune* is on. `git fetch --tags` brings them.
+- **On Linux and macOS, a file only you can read (`0600`) becomes readable by the other users** after a *Stash* and its *Pop*, a
+  pull, a merge or a rebase that sets your changes aside, or a *Discard* or a *Restore* of the whole file, as with Git.
+- **With Git 2.39, a merge that Git refuses** can take a file marked *Assume Unchanged* back to the last commit, with its changes.
+  A newer Git does not.
+- **With `core.autocrlf=true`, discarding a hunk or some lines** gives a file with `\n` line endings back with `\r\n`, as Git does.
+- **In a shallow clone, *Pull (Rebase)* onto another branch** can bring back files that branch deleted. Fetch the full history first.
 
 ## [0.35.0] - 2026-12-25
 

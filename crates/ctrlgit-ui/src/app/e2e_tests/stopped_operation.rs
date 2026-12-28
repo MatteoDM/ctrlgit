@@ -244,6 +244,38 @@ fn operation_skip__e2e_is_off_at_an_edit_stop_and_the_commit_is_split_there() {
     );
 }
 
+/// The toolbar's *Stash* and the palette's two at an `edit`: the rebase stays, and *Continue* ends it.
+#[test]
+fn stash_save__e2e_runs_at_an_edit_stop_and_continue_ends_the_rebase() {
+    run_isolated!(
+        "stash_save__e2e_runs_at_an_edit_stop_and_continue_ends_the_rebase",
+        |area| {
+            let repo = stopped_to_edit(area);
+            fs::write(repo.join("base.txt"), "mine\n").unwrap();
+            git(&repo, &["add", "base.txt"]);
+            let mut d = Driver::open(&repo);
+            d.run_until("the stop", |app| operation(app) == Some("rebase"));
+            on_the_working_tree(&mut d);
+            let context = d.app.palette_context();
+            for command in [PaletteCommand::StashSave, PaletteCommand::StashStaged] {
+                assert_eq!(command.unavailable(&context), None, "{command:?}");
+            }
+            d.click_label("Stash");
+            d.run_until("the stash", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.changes == 0) && quiet(app)
+            });
+            assert_eq!(operation(&d.app), Some("rebase"));
+            assert_eq!(git_stdout(&repo, &["stash", "list"]).lines().count(), 1);
+            on_the_working_tree(&mut d);
+            d.click_label("Continue Rebase");
+            d.run_until("the end", |app| operation(app).is_none() && quiet(app));
+            assert_eq!(subjects(&repo), "three two one base");
+            git(&repo, &["stash", "pop", "-q"]);
+            assert_eq!(fs::read_to_string(repo.join("base.txt")).unwrap(), "mine\n");
+        }
+    );
+}
+
 #[test]
 fn operation_abort__e2e_the_question_names_the_commits_made_at_the_stop() {
     run_isolated!(
@@ -466,6 +498,29 @@ fn operation_continue__e2e_a_commit_git_was_stopped_in_is_said_and_applied_again
 
             // Its message is its own: none to write.
             assert_eq!(d.enabled("Continue Rebase"), Some(true), "{labels:?}");
+            // With a part of it staged too: *Continue commits them*, it said, and refused.
+            fs::write(repo.join("part.txt"), "part\n").unwrap();
+            git(&repo, &["add", "part.txt"]);
+            d.app.refresh_incremental();
+            d.run_until("the file staged", |app| {
+                quiet(app) && (app.repo_state.as_ref()).is_some_and(|r| r.working.staged.len() == 1)
+            });
+            d.settle();
+            assert!(
+                d.has_text_starting_with(&format!(
+                    "Git was stopped while it was applying commit {two}"
+                )),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(d.enabled("Continue Rebase"), Some(true));
+            git(&repo, &["reset", "-q"]);
+            fs::remove_file(repo.join("part.txt")).unwrap();
+            d.app.refresh_incremental();
+            d.run_until("the file gone", |app| {
+                quiet(app) && (app.repo_state.as_ref()).is_some_and(|r| r.working.staged.is_empty())
+            });
+            d.settle();
             d.click_label("Continue Rebase");
             d.run_until("the end", |app| quiet(app) && operation(app).is_none());
             assert_eq!(subjects(&repo), "three two one elsewhere base");

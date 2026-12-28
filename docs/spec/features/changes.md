@@ -312,7 +312,7 @@ cherry-pick or revert it also ends that operation.
   changed one does not. To keep them, take the .gitignore back first.* (`WorkingTreePreview::no_longer_ignored`, for the
   other discards of files too; read in process, so not with `ctrlgit.git.inProcessReads` off).
 - **Plan**, the clean last, first or not at all as `changes.discard`:
-  `git -c core.quotePath=false reset --no-quiet HEAD`, `git checkout --no-recurse-submodules -- .`, `git clean -fd`
+  `git -c core.quotePath=false reset --no-quiet HEAD --`, `git checkout --no-recurse-submodules -- .`, `git clean -fd`
   (repositories kept out), then `git submodule update --checkout -- <paths>`; before the first commit
   `git read-tree --empty`. With the bin on, what is thrown away goes there first; what is saved meanwhile is looked for
   between the `reset` and the `checkout`, and left as saved (`changes.discard`).
@@ -345,7 +345,8 @@ cherry-pick or revert it also ends that operation.
   and is discarded as its unstaged change is.
 - **Settings**: `ctrlgit.confirm.discardAll`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.discard`, `operation.abort`.
-- **Tested by**: `crates/ctrlgit-core/tests/discard_keeps_ignored.rs::changes_discard_all__keeps_the_files_a_gitignore_not_committed_ignores`,
+- **Tested by**: `crates/ctrlgit-core/tests/named_like_head.rs::changes_discard_all__goes_to_the_end_with_a_file_named_head`,
+  `crates/ctrlgit-core/tests/discard_keeps_ignored.rs::changes_discard_all__keeps_the_files_a_gitignore_not_committed_ignores`,
   `discard_keeps_ignored.rs::changes_discard_all__names_what_the_changed_gitignore_no_longer_ignores`,
   `discard_keeps_ignored.rs::changes_discard_all__keeps_what_a_new_folder_ignores_by_itself`,
   `discard_keeps_ignored.rs::changes_discard_all__takes_what_leaves_the_index_with_the_reset`,
@@ -396,6 +397,7 @@ Acceptance:
 - [ ] With `.git/refs/heads/main` empty, *Discard all changes* is refused naming the file and the commit to write in it,
       no file, index entry or bin changed; once written, it works. Before the first commit, on an orphan branch, with
       `HEAD` detached, with refs only in `packed-refs`, with reftable and in a linked worktree it runs.
+- [ ] With a file named `HEAD` at the top of the repository, or a folder `head` on Windows, it goes to the end.
 
 ### `changes.stage-lines` — Stage or unstage selected lines and hunks
 
@@ -435,12 +437,14 @@ rest where it is.
   before the diff is read again a second click on the same block of changes, or a discard and then a stage: *Nothing was
   staged: '<path>' changed since its changes were read. They are shown again: choose the lines again.*; one of the two
   lines of a symbolic link: *Nothing was staged: '<path>' is a symbolic link, which leads to one place: choose the whole hunk.*
+  An unstage with a branch that can't be read is refused as `changes.unstage`.
   The buttons and the menu entries of the whole diff are off, with the reason, when it shows what the file's `textconv`
   program makes of it, when the encoding picked for it moves the lines (UTF-16), and for a file that became a link or a
   link that became a file. *"No valid changes selected to stage"* / *"… to unstage"*; git's error as *Stage selected
   failed: …*.
 - **Uses**: `changes.selected-patch`, `diff.show`.
-- **Tested by**: `crates/ctrlgit-core/tests/lines_like_git.rs::changes_stage_lines__generated_choices_give_what_git_gives`
+- **Tested by**: `crates/ctrlgit-core/tests/read_before_discarding.rs::changes_unstage__lines_with_a_broken_branch_ref_are_refused`,
+  `crates/ctrlgit-core/tests/lines_like_git.rs::changes_stage_lines__generated_choices_give_what_git_gives`
   (generated files, choices, names and settings against `git add -p`, `reset -p` and `checkout -p`),
   `crates/ctrlgit-core/tests/lines_keep_their_bytes.rs::changes_stage_lines__a_file_not_utf8_keeps_its_bytes`,
   `lines_keep_their_bytes.rs::changes_stage_lines__a_last_line_without_newline_is_not_joined`,
@@ -812,7 +816,8 @@ Keeps a file, every file of its extension, or a folder out of the repository's c
   a nested repository's row.
 - **Plan**: no git: reads `.gitignore`, appends each pattern not already on a line, writes it back (created if
   missing; CRLF kept when the file uses it). One the sparse checkout left out of the disk (`git ls-files -v`, only when it
-  is not there) is started from its version in the index.
+  is not there) is started from its version in the index. One that is a link is refused, with nothing written: git does
+  not follow it.
 - **Thread**: *background*, the repository's job queue.
 - **Danger**: None.
 - **Undo**: none; edit `.gitignore`.
@@ -823,7 +828,8 @@ Keeps a file, every file of its extension, or a folder out of the repository's c
   `src/ops/tests.rs::gitignore_patterns_name_one_file_literally`,
   `src/ops/tests.rs::test_add_to_gitignore_creates_and_appends`,
   `src/ops/tests.rs::test_gitignore_options_for_various_paths`,
-  `crates/ctrlgit-core/tests/small_losses.rs::changes_add_to_gitignore__keeps_the_lines_of_one_the_sparse_checkout_left_out`.
+  `crates/ctrlgit-core/tests/small_losses.rs::changes_add_to_gitignore__keeps_the_lines_of_one_the_sparse_checkout_left_out`,
+  `crates/ctrlgit-core/tests/state_files.rs::changes_add_to_gitignore__a_gitignore_that_is_a_link_is_refused`.
 
 Acceptance:
 
@@ -831,6 +837,7 @@ Acceptance:
 - [ ] Adding a pattern already present leaves `.gitignore` unchanged.
 - [ ] A `.gitignore` with CRLF line endings gets the new line with `\r\n`.
 - [ ] *All '*.log' Files* hides every untracked `.log` file from Unstaged after the refresh.
+- [ ] With a `.gitignore` that is a link, the file it leads to stays as it is, and the status bar says why.
 
 ### `changes.refresh-git-view` — Repair Git's file status
 

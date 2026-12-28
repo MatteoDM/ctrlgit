@@ -971,15 +971,20 @@ pub fn gitmodules_output(root: &str) -> InprocResult<String> {
 }
 
 /// [`gitmodules_output`] of the `.gitmodules` the commit `reference` (a full name, such as
-/// `refs/heads/main`) points to has, as `git config -z --blob <reference>:.gitmodules
+/// `refs/heads/main`, or a full id) points to has, as `git config -z --blob <reference>:.gitmodules
 /// --get-regexp ^submodule\.` lists it; `None` when that commit has no `.gitmodules` file.
 pub fn gitmodules_at(root: &str, reference: &str) -> InprocResult<Option<String>> {
     require_enabled()?;
     let repo = open(root)?;
-    let Some(mut found) = repo.try_find_reference(reference).map_err(err)? else {
-        return Err(format!("no reference '{reference}'"));
+    let id = match gix::ObjectId::from_hex(reference.as_bytes()) {
+        Ok(id) => id,
+        Err(_) => {
+            let Some(mut found) = repo.try_find_reference(reference).map_err(err)? else {
+                return Err(format!("no reference '{reference}'"));
+            };
+            found.peel_to_id().map_err(err)?.detach()
+        }
     };
-    let id = found.peel_to_id().map_err(err)?.detach();
     let tree = repo.find_commit(id).map_err(err)?.tree().map_err(err)?;
     let Some(entry) = tree.lookup_entry_by_path(".gitmodules").map_err(err)? else {
         return Ok(None);

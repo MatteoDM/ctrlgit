@@ -562,8 +562,9 @@ Three things are not refused. A **bisect** is made of checkouts and stops nothin
 cherry-picks or reverts a stash runs: git forgets nothing, and says itself to stash the changes in the way of the next one (whose
 *Continue* CtrlGit refuses, as git would leave that commit out).
 At a **stop of a rebase whose commit is already in the branch** (an `edit`, a `break`, an `exec` that failed, a commit made
-by hand at a conflict; never a `squash` or a `fixup` in conflict) a reset, an amend and a commit run: that is what the
-stop is for, `git reset HEAD^` is how a commit is split, and git forgets nothing there. *Discard all changes* ends a
+by hand at a conflict; never a `squash` or a `fixup` in conflict) a reset, an amend, a commit and a stash run: that is
+what the stop is for, `git reset HEAD^` is how a commit is split, `git help rebase` says to stash what is not committed yet to
+test each part, and git forgets nothing there: the rebase waits where it was. *Discard all changes* ends a
 merge, a cherry-pick or a revert because its question says so.
 
 Why: `git reset`, `git stash` and a rebase with an autostash forget a merge, a cherry-pick or a revert and say nothing;
@@ -573,9 +574,11 @@ the branch at the next *Continue* (roots R5 and R6 of `docs/reviews/PIANO_PER_RA
 Rejected: asking (one more question answered without reading); git's own behaviour, which is silent; refusing at an
 `edit` stop too (the guide's way to split a commit would be gone).
 
-Cost: stricter than git: a stash in the middle of a merge, or of a rebase stopped to edit, needs a terminal.
+Cost: stricter than git: a stash in the middle of a merge, or at a conflict of a rebase, needs a terminal.
 
-*Matteo, 24/12/2026 (plan by roots, question 3; phase 1 of the 0.36).*
+*Matteo, 24/12/2026 (plan by roots, question 3; phase 1 of the 0.36). The stash at a stop of a rebase whose commit is in the
+branch: Matteo, 28/12/2026; refused until then, it left no way out in the window but a commit or a discard, as* Continue
+*does not go on over changed files.*
 
 ## Open questions
 

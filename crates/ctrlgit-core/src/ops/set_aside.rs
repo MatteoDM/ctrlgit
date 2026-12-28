@@ -381,22 +381,29 @@ fn restore_unlocked(root: &str) -> AppResult<Restored> {
     let Some(base) = set_aside_base(root) else {
         return Ok(Restored::default());
     };
-    if !base.is_dir() || crate::git::gitdir::rebase_in_progress(top) {
+    if !is_a_folder(&base) || crate::git::gitdir::rebase_in_progress(top) {
         return Ok(Restored::default());
     }
     let mut put_back = 0;
     let mut kept_all = Kept::default();
+    let git_folders = git_folders(top);
     for run in pending_runs(&base) {
         let files = run.join(FILES);
-        let Ok(list) = std::fs::read(run.join(LIST)) else {
+        let ours = |list: &Vec<String>| {
+            let folders: HashSet<&Path> = (list.iter())
+                .filter_map(|path| Path::new(path).parent())
+                .collect();
+            !folders
+                .iter()
+                .any(|folder| is_in_one_of(&git_folders, &top.join(folder)))
+        };
+        let Some(listed) = listed_in(&run).filter(ours) else {
             // Nothing says what the folder holds: left as it is, never deleted.
-            let _ = std::fs::write(run.join(KEPT), b"");
+            mark_kept(&run, "");
             continue;
         };
-        let paths: Vec<String> = list
-            .split(|byte| *byte == 0)
-            .filter(|path| !path.is_empty())
-            .map(|path| String::from_utf8_lossy(path).into_owned())
+        let paths: Vec<String> = listed
+            .into_iter()
             .filter(|path| std::fs::symlink_metadata(files.join(path)).is_ok())
             .collect();
         let missing: Vec<String> = paths
@@ -412,10 +419,18 @@ fn restore_unlocked(root: &str) -> AppResult<Restored> {
         let mut kept = Vec::new();
         let mut folders = HashSet::new();
         let mut disk = Disk::new(top);
+        // A file set aside by another run never comes back among the hooks: it is named instead.
+        let hooks = match runs_of_this_process().remove(&run) {
+            true => Vec::new(),
+            false => hooks_folders(root),
+        };
         for path in paths {
             let aside = files.join(&path);
             let target = top.join(&path);
-            if std::fs::symlink_metadata(&target).is_ok() {
+            if hooks.iter().any(|hooks| is_below(hooks, &target)) {
+                kept_all.hooks += 1;
+                kept.push(path);
+            } else if std::fs::symlink_metadata(&target).is_ok() {
                 if same_content(&aside, &target) {
                     let _ = std::fs::remove_file(&aside);
                     put_back += 1;
@@ -454,7 +469,7 @@ fn restore_unlocked(root: &str) -> AppResult<Restored> {
             let _ = std::fs::remove_dir_all(&run);
         } else {
             remove_empty_folders(&files);
-            let _ = std::fs::write(run.join(KEPT), kept.join("\n"));
+            mark_kept(&run, &kept.join("\n"));
             kept_all.runs.push((files, kept));
         }
     }
@@ -463,6 +478,125 @@ fn restore_unlocked(root: &str) -> AppResult<Restored> {
         put_back,
         kept: kept_all.message(),
     })
+}
+
+/// The files the run in the folder `run` set aside, as its list names them; `None` without a list, or
+/// with one CtrlGit did not write: it lists files of the working tree, and keeps them in a folder of
+/// its own, neither of them reached through a link.
+fn listed_in(run: &Path) -> Option<Vec<String>> {
+    let (list, files) = (run.join(LIST), run.join(FILES));
+    let is_file = std::fs::symlink_metadata(&list).is_ok_and(|meta| meta.is_file());
+    if !is_file {
+        return None;
+    }
+    // CtrlGit stopped after the list, before it moved the first file: nothing is there.
+    if std::fs::symlink_metadata(&files).is_err() {
+        return Some(Vec::new());
+    }
+    if !is_a_folder(&files) {
+        return None;
+    }
+    let mut plain = HashSet::new();
+    std::fs::read(&list)
+        .ok()?
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .map(|path| {
+            let ours = super::is_a_path_of_the_working_tree(&path)
+                && plain_folders_to(&files, &path, &mut plain);
+            ours.then_some(path)
+        })
+        .collect()
+}
+
+/// The Git folders of the working tree at `top`, its own and the shared one, as the disk names them.
+fn git_folders(top: &Path) -> Vec<PathBuf> {
+    crate::git::gitdir::resolve_git_dirs(top)
+        .into_iter()
+        .flat_map(|dirs| [dirs.git_dir, dirs.common_dir])
+        .filter_map(|dir| dir.canonicalize().ok())
+        .collect()
+}
+
+/// Whether `folder`, or the nearest folder above it that is there, is in one of `git_folders`: asked to
+/// the disk, as a Git folder may have any name (a `.git` file says where it is), and a name another
+/// spelling (`GIT~2` on Windows).
+fn is_in_one_of(git_folders: &[PathBuf], folder: &Path) -> bool {
+    folder
+        .ancestors()
+        .find_map(|above| above.canonicalize().ok())
+        .is_some_and(|real| git_folders.iter().any(|dir| real.starts_with(dir)))
+}
+
+/// The runs this CtrlGit set aside, of any repository.
+fn runs_of_this_process() -> MutexGuard<'static, HashSet<PathBuf>> {
+    static RUNS: std::sync::LazyLock<Mutex<HashSet<PathBuf>>> =
+        std::sync::LazyLock::new(Mutex::default);
+    RUNS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The folder `core.hooksPath` names, from the top of the working tree when it is relative, and with husky
+/// 9 (`.husky/_`) the one above it, whose scripts its hooks run: at the top of the working tree, each hook's
+/// alone. None when it is not set: the hooks are then in the Git folder, where nothing is put back.
+fn hooks_folders(root: &str) -> Vec<PathBuf> {
+    let asked = |args: &[&str]| git_exec(root, args).map(|set| set.trim().to_string());
+    let named = asked(&["config", "--type=path", "--get", "core.hooksPath"]);
+    let named = match named {
+        Ok(set) if !set.is_empty() => Ok(set),
+        // Not set, or an optional folder (`:(optional)`) that is not there yet: git gives nothing for it.
+        _ => asked(&["config", "--get", "core.hooksPath"]),
+    };
+    let named = named.unwrap_or_default();
+    let set = named.strip_prefix(":(optional)").unwrap_or(&named);
+    if set.is_empty() {
+        return Vec::new();
+    }
+    let top = Path::new(root);
+    let folder = top.join(crate::ssh::expand_home(set));
+    let mut folders = vec![folder.clone()];
+    if folder.file_name().is_some_and(|name| name == "_")
+        && let Some(above) = folder.parent()
+    {
+        match is_below(above, top) {
+            false => folders.push(above.to_path_buf()),
+            true => folders.extend(crate::trust::HOOK_NAMES.iter().map(|hook| above.join(hook))),
+        }
+    }
+    folders
+}
+
+/// Whether `file` is, or is in, `folder`, neither of them there yet perhaps: the names on disk of what is
+/// there, and the case of letters aside.
+fn is_below(folder: &Path, file: &Path) -> bool {
+    let named = |path: &Path| -> PathBuf {
+        let there = path
+            .ancestors()
+            .find_map(|above| Some((above.canonicalize().ok()?, path.strip_prefix(above).ok()?)));
+        let whole = there.map_or_else(|| path.to_path_buf(), |(above, rest)| above.join(rest));
+        // `./hooks/` too.
+        let plain: PathBuf = (whole.components())
+            .filter(|part| !matches!(part, std::path::Component::CurDir))
+            .collect();
+        PathBuf::from(plain.to_string_lossy().to_lowercase())
+    };
+    named(file).starts_with(named(folder))
+}
+
+/// Whether `path` is a folder itself, not a link to one.
+fn is_a_folder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+/// Says that the files of `run` stay there: [`pending_runs`] passes it over. A file of its own, never
+/// written over what is there.
+fn mark_kept(run: &Path, names: &str) {
+    use std::io::Write;
+    let _ = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(run.join(KEPT))
+        .and_then(|mut file| file.write_all(names.as_bytes()));
 }
 
 /// Whether files wait to be put back: one look at the Git directory, for the refresh that sees
@@ -642,6 +776,10 @@ fn runs_holding_files(base: &Path, clean: bool) -> bool {
             }
         })
     }
+    // A link is no folder CtrlGit made: what it leads to is not looked at, nor cleaned.
+    if std::fs::symlink_metadata(base).is_ok_and(|meta| meta.is_symlink()) {
+        return false;
+    }
     let runs = match std::fs::read_dir(base) {
         Ok(runs) => runs,
         Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
@@ -653,7 +791,7 @@ fn runs_holding_files(base: &Path, clean: bool) -> bool {
             continue;
         };
         let path = run.path();
-        if path.is_dir() {
+        if is_a_folder(&path) {
             if holds_a_file(&path.join(FILES)) {
                 left = true;
             } else if clean {
@@ -689,11 +827,13 @@ struct Kept {
     tracked: usize,
     /// They could not be moved back (a file in use, a folder git or a link put in the way).
     failed: usize,
+    /// git would run them (`core.hooksPath`), and this CtrlGit did not set them aside.
+    hooks: usize,
 }
 
 impl Kept {
     fn message(&self) -> Option<String> {
-        let count = self.taken + self.tracked + self.failed;
+        let count = self.taken + self.tracked + self.failed + self.hooks;
         if count == 0 {
             return None;
         }
@@ -713,6 +853,10 @@ impl Kept {
             (self.taken, "another file is in their place now"),
             (self.tracked, "the branch tracks their path now"),
             (self.failed, "they could not be moved back"),
+            (
+                self.hooks,
+                "Git would run them as hooks: look at them first",
+            ),
         ]
         .into_iter()
         .filter(|(count, _)| *count > 0)
@@ -740,6 +884,9 @@ fn set_aside_base(root: &str) -> Option<PathBuf> {
 
 /// The runs whose files have not been put back yet, oldest first.
 fn pending_runs(base: &Path) -> Vec<PathBuf> {
+    if !is_a_folder(base) {
+        return Vec::new();
+    }
     let Ok(entries) = std::fs::read_dir(base) else {
         return Vec::new();
     };
@@ -748,7 +895,8 @@ fn pending_runs(base: &Path) -> Vec<PathBuf> {
         .filter_map(|entry| {
             let number = entry.file_name().to_str()?.parse::<u64>().ok()?;
             let path = entry.path();
-            (path.is_dir() && !path.join(KEPT).exists()).then_some((number, path))
+            let waits = std::fs::symlink_metadata(path.join(KEPT)).is_err();
+            (is_a_folder(&path) && waits).then_some((number, path))
         })
         .collect();
     runs.sort();
@@ -759,6 +907,12 @@ fn new_run_dir(root: &str) -> AppResult<PathBuf> {
     let base = set_aside_base(root)
         .ok_or_else(|| AppError::General("No Git directory to set files aside in.".into()))?;
     std::fs::create_dir_all(&base)?;
+    if !is_a_folder(&base) {
+        return Err(AppError::General(format!(
+            "'{}' is a link, not a folder of this repository",
+            base.display()
+        )));
+    }
     let next = std::fs::read_dir(&base)?
         .flatten()
         .filter_map(|entry| entry.file_name().to_str()?.parse::<u64>().ok())
@@ -766,6 +920,7 @@ fn new_run_dir(root: &str) -> AppResult<PathBuf> {
         .map_or(1, |last| last + 1);
     let run = base.join(next.to_string());
     std::fs::create_dir(&run)?;
+    runs_of_this_process().insert(run.clone());
     Ok(run)
 }
 

@@ -1338,6 +1338,7 @@ fn git_command(
     envs: &[(&str, &str)],
     prompts: bool,
 ) -> AppResult<Command> {
+    refuse_options_never_given(str_args)?;
     let folder = folder_git_runs_in(repo_path, str_args);
     let dot_git = dot_git_of(&folder);
     if dot_git == DotGit::Absent {
@@ -1443,6 +1444,64 @@ fn git_command(
     Ok(cmd)
 }
 
+/// Refuses `args` when one of them, before `--`, is an option that makes git write a file of its
+/// choice (`--output`) or start a program (`--upload-pack`, `--receive-pack`, `--exec`): no command of
+/// CtrlGit's gives these, so it is a name or a revision git would take for an option. The callers
+/// look first ([`crate::ops::not_an_option`], [`super::gitdir::object_id`]): this is for one that did
+/// not. *Export Archive* alone names its file to git, and its revision is looked at there.
+fn refuse_options_never_given(args: &[&str]) -> AppResult<()> {
+    let Some(at) = subcommand_at(args) else {
+        return Ok(());
+    };
+    let writes = matches!(
+        args[at],
+        "blame"
+            | "diff"
+            | "diff-files"
+            | "diff-index"
+            | "diff-tree"
+            | "format-patch"
+            | "log"
+            | "range-diff"
+            | "reflog"
+            | "rev-list"
+            | "shortlog"
+            | "show"
+            | "whatchanged"
+    ) || (args[at] == "stash" && matches!(args.get(at + 1), Some(&"show" | &"list")));
+    let starts = matches!(
+        args[at],
+        "archive" | "clone" | "fetch" | "ls-remote" | "pull" | "push" | "remote" | "submodule"
+    );
+    if !writes && !starts {
+        return Ok(());
+    }
+    let mut before = "";
+    for arg in args[at + 1..].iter().copied() {
+        if matches!(arg, "--" | "--end-of-options") {
+            break;
+        }
+        // The text looked for, whatever it is.
+        let is_a_value = matches!(before, "-S" | "-G");
+        before = arg;
+        let name = arg.split_once('=').map_or(arg, |(name, _)| name);
+        let never_given = (writes && name == "--output")
+            // git takes these shortened too.
+            || (starts
+                && name.len() > 2
+                && ["--upload-pack", "--receive-pack", "--exec"]
+                    .iter()
+                    .any(|option| option.starts_with(name)));
+        if never_given && !is_a_value {
+            return Err(AppError::General(format!(
+                "'{}' is not a valid name or revision: git would read it as an option.",
+                without_url_password(arg)
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The commands that ask nothing of a repository, or make one.
 const WITHOUT_A_REPOSITORY: &[&str] = &[
     "check-ref-format",
@@ -1481,9 +1540,14 @@ fn refuse_without_a_repository(
     refuse_a_repository_gone(folder)
 }
 
+/// How [`refuse_a_repository_gone`] starts.
+pub const REPOSITORY_GONE: &str = "This is no longer a Git repository";
+
 /// Refuses when the working tree at `root` has no `.git` any more: what reads or runs something
 /// there by another way than git ([`refuse_without_a_repository`]). One `lstat`.
 pub fn refuse_a_repository_gone(root: &Path) -> AppResult<()> {
+    let shown = root.display();
+    // The path last: the status bar shows the start of a line.
     let why = match std::fs::symlink_metadata(root.join(".git")) {
         Ok(_) => return Ok(()),
         Err(error)
@@ -1492,13 +1556,16 @@ pub fn refuse_a_repository_gone(root: &Path) -> AppResult<()> {
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
             ) =>
         {
-            "is no longer a Git repository: its .git is gone. CtrlGit does nothing there: git would \
-             act on the repository above it, if there is one."
-                .to_string()
+            format!(
+                "{REPOSITORY_GONE}, its .git is gone: '{shown}'. CtrlGit does nothing there: git would \
+                 act on the repository above it, if there is one."
+            )
         }
-        Err(error) => format!("can't be read as a Git repository: its .git ({error}). Try again."),
+        Err(error) => {
+            format!("'{shown}' can't be read as a Git repository: its .git ({error}). Try again.")
+        }
     };
-    Err(AppError::Refused(format!("'{}' {why}", root.display())))
+    Err(AppError::Refused(why))
 }
 
 /// [`refuse_a_repository_gone`], and also when git skips the `.git` that is there (an empty folder, one
@@ -2853,6 +2920,46 @@ fn is_read_only(cmd: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The last look at what a command names: an option no command of CtrlGit's gives is a name taken for
+    /// one, wherever it stands before `--`. A text looked for, a path, a message are what they are.
+    #[test]
+    fn app_git_console__an_option_never_given_is_a_name_and_is_refused() {
+        let refused = |args: &[&str]| refuse_options_never_given(args).is_err();
+        for args in [
+            &["log", "-1", "--output=x"][..],
+            &["-c", "a.b=c", "diff", "--cached", "--output", "--"],
+            &["rev-list", "--count", "--output=x..HEAD"],
+            &["reflog", "show", "--output=x", "--"],
+            &["fetch", "origin", "--upload-pack=x"],
+            &["ls-remote", "--tags", "--upl=x"],
+            &["ls-remote", "--tags", "--u=x"],
+            &["push", "--receive-pack=x", "main"],
+            &["push", "--exec=x"],
+            &["stash", "show", "-p", "--output=x"],
+        ] {
+            assert!(refused(args), "{args:?}");
+        }
+        for args in [
+            &["log", "-S", "--output=x", "--"][..],
+            &["log", "--grep=--output=x", "HEAD", "--", "--output=x"],
+            &["log", "--end-of-options", "--output=x"],
+            &["commit", "-m", "--output=x"],
+            &["stash", "push", "-m", "--output=x"],
+            &["archive", "--format=zip", "--output=x", "HEAD"],
+            &[
+                "fetch",
+                "--update-head-ok",
+                "--recurse-submodules=no",
+                "--unshallow",
+            ],
+            &["push", "--force-with-lease=refs/heads/x:", "origin"],
+            &["rebase", "--exec", "make"],
+            &["--version"],
+        ] {
+            assert!(!refused(args), "{args:?}");
+        }
+    }
 
     /// Commands that finish at the same time on several threads join the log in the order of
     /// their ids, so its last entry has the highest: what the tests take as a mark to count the

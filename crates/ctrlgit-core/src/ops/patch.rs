@@ -1043,7 +1043,7 @@ pub fn export_archive(
     output_path: &Path,
     prefix: Option<&str>,
 ) -> AppResult<PathBuf> {
-    let tree_ish = tree_ish.trim();
+    let tree_ish = not_an_option(tree_ish.trim(), "revision")?;
     if tree_ish.is_empty() {
         return Err(AppError::General(
             "Tree-ish revision cannot be empty".to_string(),

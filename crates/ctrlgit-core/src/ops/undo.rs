@@ -28,7 +28,7 @@ fn last_head_action(root: &str) -> (String, usize) {
     let count = HEAD_ACTIONS_READ.to_string();
     let log = git_exec(
         root,
-        &["reflog", "-n", &count, "--format=%H%x00%gs", "HEAD"],
+        &["reflog", "-n", &count, "--format=%H%x00%gs", "HEAD", "--"],
     )
     .unwrap_or_default();
     let entries: Vec<(&str, &str)> = log
@@ -60,6 +60,8 @@ fn parse_checkout_entry(entry: &str) -> Option<(&str, &str)> {
 /// Checks out the branch a checkout entry moved away from, recording `tag` in the reflog. A
 /// file git could not replace makes it an error naming it ([`checkout_step`]).
 fn reverse_checkout(root: &str, from: &str, to: &str, tag: &str) -> AppResult<()> {
+    // Read in the reflog: what no branch can be named is no branch.
+    not_an_option(from, "branch or commit")?;
     let message = format!("checkout: moving from {to} to {from} {tag}");
     let back = if tag == UNDO_TAG { " back" } else { "" };
     let whose = if from.len() >= 7 && from.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -541,6 +543,7 @@ impl HeadMove {
                 "--ignore-submodules=none",
                 before,
                 "HEAD",
+                "--",
             ],
         )?);
         let staged = names(git_exec(
@@ -622,6 +625,7 @@ impl HeadMove {
                         "--ignore-submodules=none",
                         &before,
                         "HEAD",
+                        "--",
                     ],
                 )?;
                 if !changed.is_empty() {
@@ -661,6 +665,7 @@ impl HeadMove {
                         "--date=unix",
                         "--format=%H%x00%gs%x00%gd",
                         "HEAD",
+                        "--",
                     ],
                 )?;
                 let when = reflog_entries(&when).last().map_or(0, |entry| entry.2);

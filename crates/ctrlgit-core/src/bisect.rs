@@ -84,6 +84,9 @@ pub struct BisectView {
 /// stopped, as every checkout is: git starts it all the same, and the operation is lost or goes on
 /// where the bisect left `HEAD`.
 pub fn bisect_start(root: &str, bad: &str, good: Option<&str>) -> AppResult<String> {
+    for commit in std::iter::once(bad).chain(good) {
+        crate::ops::not_an_option(commit, "revision")?;
+    }
     crate::ops::refuse_checkout_during_operation(root)?;
     let mut args = vec!["bisect", "start", bad];
     if let Some(good) = good {
@@ -187,6 +190,7 @@ pub fn bisect_mark(root: &str, verdict: BisectVerdict, hash: Option<&str>) -> Ap
     refuse_during_operation(root)?;
     let mut args = vec!["bisect", verdict.command()];
     if let Some(hash) = hash {
+        crate::ops::not_an_option(hash, "revision")?;
         args.push(hash);
     }
     let out = step(root, &args)?;
@@ -291,11 +295,11 @@ pub fn bisect_view(root: &str) -> AppResult<Option<BisectView>> {
     if bad.is_none() && good.is_empty() && skipped.is_empty() {
         return Ok(None);
     }
-    let current = log(root, &["-1", "HEAD"])?.into_iter().next();
+    let current = log(root, &["-1", "HEAD", "--"])?.into_iter().next();
 
     let (phase, rows, more) = match &bad {
         None => {
-            let picks = log(root, &[&format!("--max-count={PICK_LIMIT}"), "HEAD"])?;
+            let picks = log(root, &[&format!("--max-count={PICK_LIMIT}"), "HEAD", "--"])?;
             (
                 BisectPhase::NeedBad,
                 mark_all(picks, BisectMark::Pickable),

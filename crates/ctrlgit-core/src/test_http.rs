@@ -46,8 +46,9 @@ impl Server {
                 }
                 let mut body = vec![0; length];
                 let _ = reader.read_exact(&mut body);
-                let _ = stream.write_all(answer.as_bytes());
+                // Recorded first: who has the answer may ask for the requests at once.
                 let _ = tx.send((lines, String::from_utf8_lossy(&body).into_owned()));
+                let _ = stream.write_all(answer.as_bytes());
             }
         });
         Self { base, asked }
@@ -80,10 +81,10 @@ impl Server {
                             lines.push(line.trim().to_string());
                         }
                         let answer = route(&lines);
-                        if stream.write_all(answer.as_bytes()).is_err() {
+                        if tx.send((lines, String::new())).is_err() {
                             return;
                         }
-                        if tx.send((lines, String::new())).is_err() {
+                        if stream.write_all(answer.as_bytes()).is_err() {
                             return;
                         }
                     }

@@ -128,14 +128,15 @@ const COMMANDS: &[(&str, &str, usize, &str)] = &[
     (
         "ctrlgit-core/ops/prune.rs",
         "\"--prune\"",
-        2,
+        1,
         "the one place that says what a fetch may delete (`Pruning`)",
     ),
     (
         "ctrlgit-core/ops/prune.rs",
         "\"prune\"",
-        4,
-        "three are settings; `remote prune` of a remote that fetches remote branches alone",
+        5,
+        "three are settings; `remote prune` of a remote that fetches remote branches alone; and its `--dry-run`, \
+         of whose list only what is under `refs/remotes/` is deleted",
     ),
     (
         "ctrlgit-core/ops/pull_steps.rs",
@@ -320,6 +321,11 @@ const DELETIONS: &[(&str, usize, &str)] = &[
         "ctrlgit-core/git/left_locks.rs",
         1,
         "the lock files of a git CtrlGit stopped, not one that another program holds",
+    ),
+    (
+        "ctrlgit-core/git/gitdir.rs",
+        1,
+        "a link where a file of CtrlGit's own in the Git directory goes",
     ),
     (
         "ctrlgit-core/interactive_rebase.rs",

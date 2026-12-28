@@ -472,6 +472,124 @@ fn stash_save_staged__changes_that_clash_are_refused_before_anything() {
     repo.nothing_left();
 }
 
+/// Files git takes back whole or not at all, with something else in them since: it saved the stash, left every
+/// file as it was, `a.txt` too, and said that the changes may be gone from the files.
+#[test]
+fn stash_save_staged__a_file_git_cannot_take_back_is_refused_before_anything() {
+    type Then = fn(&Repo);
+    let cases: [(&str, Then, &str); 6] = [
+        (
+            "new",
+            |repo| {
+                repo.write("new.txt", LINES);
+                repo.git(&["add", "-A"]);
+                repo.write("new.txt", &format!("{LINES}more\n"));
+            },
+            "new.txt",
+        ),
+        (
+            "new_gone",
+            |repo| {
+                repo.write("new.txt", LINES);
+                repo.git(&["add", "-A"]);
+                std::fs::remove_file(repo.0.join("new.txt")).unwrap();
+            },
+            "new.txt",
+        ),
+        (
+            "renamed",
+            |repo| {
+                repo.git(&["mv", "c.txt", "d.txt"]);
+                repo.write("d.txt", &format!("{LINES}more\n"));
+            },
+            "d.txt",
+        ),
+        (
+            "there_again",
+            |repo| {
+                repo.git(&["mv", "c.txt", "d.txt"]);
+                repo.write("c.txt", "again\n");
+            },
+            "c.txt",
+        ),
+        (
+            "binary",
+            |repo| {
+                repo.write("i.png", "\0\n1\n2\n3\n4\n5\n6\n7\n");
+                repo.git(&["add", "-A"]);
+                repo.git(&["commit", "-qm", "i"]);
+                repo.write("i.png", "\0\nA\n2\n3\n4\n5\n6\n7\n");
+                repo.git(&["add", "-A"]);
+                repo.write("i.png", "\0\nA\n2\n3\n4\n5\n6\nB\n");
+            },
+            "i.png",
+        ),
+        (
+            "gone",
+            |repo| {
+                repo.write("c.txt", &format!("{LINES}more\n"));
+                repo.git(&["add", "-A"]);
+                std::fs::remove_file(repo.0.join("c.txt")).unwrap();
+            },
+            "c.txt",
+        ),
+    ];
+    for (name, then, named) in cases {
+        let repo = Repo::new(&format!("staged_stuck_{name}"));
+        repo.commit("c.txt", LINES);
+        repo.commit("a.txt", "one\n");
+        then(&repo);
+        repo.write("a.txt", "two\n");
+        repo.git(&["add", "a.txt"]);
+        let before = repo.git(&["status", "--porcelain"]);
+        let why = stash_push(repo.root(), None, true, Some("m"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            why.starts_with(&format!(
+                "Nothing was stashed: git can't take the staged version of '{named}' back"
+            )),
+            "{name}: {why}"
+        );
+        assert_eq!(repo.git(&["stash", "list"]), "", "{name}");
+        assert_eq!(repo.git(&["status", "--porcelain"]), before, "{name}");
+        repo.nothing_left();
+    }
+}
+
+/// A folder moved, and a link to it where it was, all staged: git takes the link away, then puts the files
+/// back, which are not there but through the link.
+#[cfg(unix)]
+#[test]
+fn stash_save_staged__a_folder_moved_behind_a_link_is_gits_own_stash() {
+    let repo = Repo::new("staged_link");
+    repo.commit("d/c.txt", LINES);
+    std::fs::rename(repo.0.join("d"), repo.0.join("e")).unwrap();
+    std::os::unix::fs::symlink("e", repo.0.join("d")).unwrap();
+    repo.git(&["add", "-A"]);
+    stash_push(repo.root(), None, true, Some("m")).expect("git takes it back");
+    assert_eq!(repo.git(&["stash", "list"]).lines().count(), 1);
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    assert_eq!(repo.read("d/c.txt"), LINES);
+
+    // The link not staged: git saved the stash, then stopped at it, with every file as it was.
+    for ignored in [false, true] {
+        let repo = Repo::new("link_not_staged");
+        repo.commit("d/c.txt", LINES);
+        if ignored {
+            repo.commit(".gitignore", "/d\n/e\n");
+        }
+        repo.git(&["rm", "-r", "-q", "--cached", "d"]);
+        std::fs::rename(repo.0.join("d"), repo.0.join("e")).unwrap();
+        std::os::unix::fs::symlink("e", repo.0.join("d")).unwrap();
+        let why = stash_push(repo.root(), None, true, Some("m"))
+            .unwrap_err()
+            .to_string();
+        assert!(why.starts_with("Nothing was stashed"), "{ignored}: {why}");
+        assert_eq!(repo.git(&["stash", "list"]), "", "{ignored}");
+    }
+}
+
 /// Not refused, and with git's own stash: nothing else changed in the file, or a block that is there once.
 #[test]
 fn stash_save_staged__a_change_with_one_place_is_gits_own_stash() {

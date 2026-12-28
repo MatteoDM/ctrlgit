@@ -578,7 +578,7 @@ pub fn read_reflog(
     target_ref: Option<&str>,
     max_count: usize,
 ) -> AppResult<Vec<ReflogEntry>> {
-    let target = target_ref.unwrap_or("HEAD");
+    let target = not_an_option(target_ref.unwrap_or("HEAD"), "reference")?;
     let count_str = max_count.to_string();
     let format = "%gd%x00%h%x00%H%x00%gs%x00%gn%x00";
     let args = [

@@ -497,8 +497,11 @@ fn fetch_in(task: &Task, prune: bool, depth: usize, left: &mut NotEntered) -> Ap
     if !task.always && has_commits(&sub, before, &task.commits) {
         return Ok(());
     }
-    let pruning = super::prune::Pruning::in_submodule(&sub, before, prune);
+    let pruning = super::prune::Pruning::in_submodule(&sub, before, prune)
+        // `git fetch` alone: of one remote.
+        .of_remote(|| super::remote::pull_remote(&sub));
     let fetch = pruning.given_to(&["fetch"]);
+    pruning.before_the_fetch(&sub, before, false)?;
     let run = |more: &[&str]| git_exec(&sub, &[before, &fetch, more].concat()).map(drop);
     match &task.place {
         Place::Folder(_) => {

@@ -387,7 +387,8 @@ Opens a submodule in CtrlGit, in a tab of its own, cloning it first when it is n
   checked out, and its folder holds files of yours (…)…*; a failed clone: *Could not initialize submodule '<path>':
   <error>*.
 - **Uses**: `submodule.update`, `repo.open`, `submodule.return-to-parent`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_a_submodule_is_opened_and_deinitialized_from_the_palette`,
+- **Tested by**: `app/e2e_tests/double_clicks.rs::submodule_open__a_double_click_checks_out_nothing_in_the_submodule`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_a_submodule_is_opened_and_deinitialized_from_the_palette`,
   `submodules.rs::e2e_a_commit_in_an_opened_submodule_is_made_there`,
   `submodules.rs::e2e_opening_a_submodule_not_checked_out_with_files_in_its_folder_says_what_to_do`.
 

@@ -237,6 +237,19 @@ pub fn stopped_without_conflicts(repo: &RepoState) -> bool {
             .operation_detail
             .as_ref()
             .is_some_and(|detail| detail.waits_for_user && !detail.staged_are_resolutions)
+        || (repo.working.conflicts.is_empty() && after_a_command(repo))
+}
+
+/// Whether the rebase in `repo` is at a `break`, or at a command of its plan (`exec`) that failed or that
+/// a terminal still runs: no commit waits there, so there is no message to write and nothing to resolve.
+/// Not at a reword of CtrlGit's that failed, which has its message.
+pub(crate) fn after_a_command(repo: &RepoState) -> bool {
+    repo.operation_detail.as_ref().is_some_and(|detail| {
+        detail.kind == "rebase"
+            && detail.step_applied
+            && detail.commit.is_none()
+            && detail.message.is_none()
+    })
 }
 
 /// Commits what is staged at a stop of a rebase whose commit is in the branch, and stays there.
@@ -271,7 +284,7 @@ pub(crate) fn not_resolved(repo: &RepoState) -> Option<String> {
         ));
     }
     if let Some(commit) = applied_again(repo) {
-        return Some(if repo.working.staged.is_empty() {
+        return Some(if applied_from_the_start(repo) {
             format!(
                 "Git was stopped while it was applying commit {commit}: it is not in the branch yet. \
                  Discard the files it left, if any, then Continue applies it again."
@@ -282,6 +295,18 @@ pub(crate) fn not_resolved(repo: &RepoState) -> Option<String> {
                  commits them."
             )
         });
+    }
+    if after_a_command(repo) && repo.working.staged.is_empty() {
+        return Some(
+            if repo.working.unstaged.iter().any(|file| file.status != "?") {
+                "The plan stops here, or a command of it failed. Files are changed: commit, stash or discard them, \
+             then Continue goes on with the rest of it."
+                .to_string()
+            } else {
+                "The plan stops here, or a command of it failed. Continue goes on with the rest of it."
+                .to_string()
+            },
+        );
     }
     detail.leaves_commit_out.then(|| {
         format!(
@@ -319,6 +344,13 @@ pub(crate) fn applied_again(repo: &RepoState) -> Option<&str> {
         ctrlgit_core::types::CutAt::Commit(commit) => Some(commit),
         _ => None,
     }
+}
+
+/// Whether *Continue* applies the commit git was stopped in from the start, with no message to write:
+/// not where git had merged it, and what is staged is committed as it is.
+pub(crate) fn applied_from_the_start(repo: &RepoState) -> bool {
+    let merged = (repo.operation_detail.as_ref()).is_some_and(|detail| detail.cut_merged);
+    applied_again(repo).is_some() && (repo.working.staged.is_empty() || !merged)
 }
 
 /// Whether the step the operation in `repo` stopped at has nothing to resolve and never had: a
@@ -544,7 +576,8 @@ pub fn render_operation_panel(
             .min_scrolled_height(0.0)
             .max_height((ui.available_height() - buttons_height - spacing_y).max(0.0))
             .show(ui, |ui| {
-            let can_continue = conflicts.is_empty() && !state.operation_summary.trim().is_empty();
+            let can_continue = conflicts.is_empty()
+                && (after_a_command(repo) || !state.operation_summary.trim().is_empty());
             // A hook stopped the last Continue: said first, where the user looks, with the
             // way on. A conflict is never a hook's doing.
             // *Dismiss* hides the note alone: the step is still the hook's.
@@ -780,9 +813,10 @@ pub fn render_operation_panel(
             // `horizontal`, as tall as its buttons: a `left_to_right` layout would take the
             // whole height left and keep the panel as tall as it ever was.
             let buttons = |ui: &mut egui::Ui| {
-                // A commit applied again keeps its message: none to write.
+                // A commit applied again keeps its message, and a command has none: none to write.
                 let needs_message = !already_done(repo)
-                    && (applied_again(repo).is_none() || !repo.working.staged.is_empty());
+                    && !after_a_command(repo)
+                    && !applied_from_the_start(repo);
                 let can_finish = conflicts.is_empty()
                     && !half_made(repo)
                     && (!needs_message || !state.operation_summary.trim().is_empty());
@@ -934,7 +968,7 @@ pub fn render_operation_panel(
                         // A merge, a patch or a replayed commit alike: what finishing commits.
                         let said = if repo.working.staged.is_empty() {
                             not_resolved(repo).unwrap_or_else(|| "(none)".to_string())
-                        } else if repo.operation_detail.as_ref().is_some_and(|d| d.commit_split) {
+                        } else if repo.operation_detail.as_ref().is_some_and(|d| d.commit_split) || after_a_command(repo) {
                             // git refuses to go on with them: it does not know which commit's they are.
                             format!("Commit them first, with \"{COMMIT_AT_THE_STOP}\" below, then {finish_label}.")
                         } else {

@@ -994,26 +994,36 @@ impl CtrlGitApp {
                     let link = [SEARCH_ALL, SEARCH_ALL_SHORT]
                         .into_iter()
                         .find(|link| label.offer_all && said_width + width(link) <= room);
-                    let said = ui
-                        .scope(|ui| {
-                            ui.set_max_width(said_width.min(room.max(40.0)));
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&label.text)
-                                        .font(font_small())
-                                        .color(if label.bad { danger() } else { text_dim() }),
+                    // In a narrow window the way on alone, which says it by being there: the words are its hover.
+                    let alone =
+                        link.is_none() && label.offer_all && width(SEARCH_ALL_SHORT) <= room;
+                    let link = link.or(alone.then_some(SEARCH_ALL_SHORT));
+                    if !alone {
+                        let said = ui
+                            .scope(|ui| {
+                                ui.set_max_width(said_width.min(room.max(40.0)));
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&label.text)
+                                            .font(font_small())
+                                            .color(if label.bad { danger() } else { text_dim() }),
+                                    )
+                                    .truncate(),
                                 )
-                                .truncate(),
-                            )
-                        })
-                        .inner;
-                    if let Some(hover) = &label.hover {
-                        said.on_hover_text(hover);
+                            })
+                            .inner;
+                        if let Some(hover) = &label.hover {
+                            said.on_hover_text(hover);
+                        }
                     }
+                    let hover = match alone {
+                        true => format!("{}. {SEARCH_ALL_HOVER}", label.text),
+                        false => SEARCH_ALL_HOVER.to_string(),
+                    };
                     if let Some(link) = link
                         && ui
                             .link(egui::RichText::new(link).font(font_small()).color(info()))
-                            .on_hover_text(SEARCH_ALL_HOVER)
+                            .on_hover_text(hover)
                             .clicked()
                     {
                         self.set_graph_search_filter(true);

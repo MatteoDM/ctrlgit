@@ -3,8 +3,9 @@
 //! remote lacks: with `fetch.pruneTags`, or a remote that also fetches tags, notes or branches of
 //! this repository, the tags, notes and branches never published, unsaid (PUSH-1 of the search for
 //! lost work). `git fetch --all` alone keeps them. So CtrlGit asks for it only of a remote that
-//! writes under `refs/remotes/` alone, and never for the tags; for the others git's own settings
-//! decide. A background fetch, which nobody asked for, deletes nothing that is only here even
+//! writes under `refs/remotes/` alone, and never for the tags. For the others it asks git which are gone
+//! (`git remote prune --dry-run`) and forgets the remote branches among them before the fetch: one left
+//! there also stops every fetch once the remote has a branch `a/b` where `a` was. A background fetch, which nobody asked for, deletes nothing that is only here even
 //! where those settings say so (Matteo, 27/12/2026). No git process: the settings are read in
 //! process, or by one `git config` with the in-process reads off.
 
@@ -31,6 +32,22 @@ impl RemoteFetch {
         self.name_is_whole() && self.specs.iter().all(|spec| writes_remote_branches(spec))
     }
 
+    /// Whether one of its refspecs writes `refs/remotes/<branch>`: a remote that also fetches `refs/*` would
+    /// have git name the branches of every other remote as gone.
+    fn writes_branch(&self, branch: &str) -> bool {
+        self.specs
+            .iter()
+            .filter_map(|spec| into_remote_branches(spec))
+            .any(|to| match to.split_once('*') {
+                Some((start, end)) => {
+                    branch.len() >= start.len() + end.len()
+                        && branch.starts_with(start)
+                        && branch.ends_with(end)
+                }
+                None => branch == to,
+            })
+    }
+
     /// Whether its name is the one git has: read in process, one that is not UTF-8 has `\u{FFFD}` in it.
     fn name_is_whole(&self) -> bool {
         !self.name.contains('\u{FFFD}')
@@ -40,6 +57,10 @@ impl RemoteFetch {
 /// Whether the refspec `spec` writes nothing, or under `refs/remotes/`.
 fn writes_remote_branches(spec: &str) -> bool {
     let spec = spec.trim();
+    // Not a refspec: git would take it for an option.
+    if spec.starts_with('-') {
+        return false;
+    }
     if spec.starts_with('^') {
         return true;
     }
@@ -49,9 +70,21 @@ fn writes_remote_branches(spec: &str) -> bool {
     }
 }
 
-/// What a fetch gets on its command line.
+/// Where under `refs/remotes/` the refspec `spec` writes: `origin/*`.
+fn into_remote_branches(spec: &str) -> Option<&str> {
+    let spec = spec.trim();
+    if spec.starts_with(['^', '-']) {
+        return None;
+    }
+    spec.split_once(':')?.1.strip_prefix(REMOTE_BRANCHES)
+}
+
+/// What a fetch gets on its command line, and what goes before it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Pruning {
+    /// The remotes whose stale remote branches are to be forgotten, and that the fetch does not prune:
+    /// [`Pruning::before_the_fetch`].
+    first: Vec<RemoteFetch>,
     /// `-c <key>=<value>`, before the command.
     pub(crate) settings: Vec<String>,
     /// `--prune` or `--no-prune`, after it.
@@ -75,11 +108,17 @@ impl Pruning {
         let asked = Self::decided(&remotes, auto, false);
         // git goes into the submodules by itself in a repository the user trusts, and takes these
         // along: each has remotes of its own.
-        if asked != Self::default()
+        if (asked.option.is_some() || !asked.settings.is_empty())
             && crate::trust_nested::is_free(Path::new(root))
             && !submodules_keep_what_is_theirs(root, 0)
         {
-            return Self::default();
+            // Nor is it asked for here: the remotes git does not prune by itself are looked at first.
+            let mut first = remotes;
+            first.retain(|remote| !remote.prunes);
+            return Self {
+                first: wanted(&first, auto, false),
+                ..Self::default()
+            };
         }
         asked
     }
@@ -89,8 +128,8 @@ impl Pruning {
         match remotes(root, &[], None) {
             Some(remotes) => Self::decided(&remotes, auto, true),
             None => Self {
-                settings: Vec::new(),
                 option: Some("--no-prune"),
+                ..Self::default()
             },
         }
     }
@@ -120,6 +159,7 @@ impl Pruning {
             .any(|remote| !named(remote) && (never(remote) || (unasked && tags_too(remote))))
         {
             return Self {
+                first: wanted(remotes, auto, unasked),
                 settings: Vec::new(),
                 option: Some("--no-prune"),
             };
@@ -146,10 +186,66 @@ impl Pruning {
                 }
             }
         }
+        // Those the fetch prunes: by what it is given here, or by the settings.
+        let pruned = |name: &str| {
+            all || remotes.iter().any(|remote| {
+                remote.name == name
+                    && !never(remote)
+                    && (remote.prunes || (ours(remote) && named(remote)))
+            })
+        };
+        let mut first = wanted(remotes, auto, unasked);
+        first.retain(|remote| !pruned(&remote.name));
         Self {
+            first,
             settings,
             option: all.then_some("--prune"),
         }
+    }
+
+    /// For the fetch of one branch, which prunes nothing of any remote: git goes by the branch named.
+    pub(super) fn of_one_branch(self) -> Self {
+        Self {
+            first: Vec::new(),
+            ..self
+        }
+    }
+
+    /// For a fetch of the remote `name` alone, among those of the repository: the others are not asked.
+    pub(super) fn of_remote(mut self, name: impl FnOnce() -> String) -> Self {
+        if !self.first.is_empty() {
+            let name = name();
+            self.first.retain(|remote| remote.name == name);
+        }
+        self
+    }
+
+    /// Before the fetch this is for, in the repository at `root` (`before`: what names its Git directory to
+    /// git): forgets the stale branches of the remotes the fetch does not prune, none for an ordinary one.
+    /// One that can't be asked, or that needs an answer, keeps them, and the fetch says what is wrong; only a
+    /// *Cancel* stops here. `every`: the fetch is of every remote, and git passes over some (`skipFetchAll`).
+    pub(crate) fn before_the_fetch(
+        &self,
+        root: &str,
+        before: &[&str],
+        every: bool,
+    ) -> AppResult<()> {
+        if self.first.is_empty() {
+            return Ok(());
+        }
+        let skipped = match every {
+            true => crate::remote_tags::skipped_by_fetch_all(root),
+            false => Default::default(),
+        };
+        for remote in (self.first.iter()).filter(|remote| !skipped.contains(&remote.name)) {
+            if let Err(error) = forget_stale_branches(root, before, remote, false) {
+                if crate::git::exec::is_cancelled(&error.to_string()) {
+                    return Err(error);
+                }
+                log::debug!("the stale branches of '{}' stay: {error}", remote.name);
+            }
+        }
+        Ok(())
     }
 
     /// `command`, with what this says added.
@@ -159,6 +255,23 @@ impl Pruning {
         args.extend(self.option);
         args
     }
+}
+
+/// Those of the `remotes` whose stale branches Auto-Prune (`auto`) forgets, or, for a fetch nobody asked
+/// for (`unasked`), git's own settings: those that write remote branches, by a name git takes as it is.
+fn wanted(remotes: &[RemoteFetch], auto: bool, unasked: bool) -> Vec<RemoteFetch> {
+    remotes
+        .iter()
+        .filter(|remote| auto || (unasked && remote.prunes))
+        .filter(|remote| remote.name_is_whole() && !remote.name.trim_start().starts_with('-'))
+        .filter(|remote| {
+            remote
+                .specs
+                .iter()
+                .any(|spec| into_remote_branches(spec).is_some())
+        })
+        .cloned()
+        .collect()
 }
 
 /// The remotes of the repository at `root`, or `only` one, as git's settings have them; `None` when
@@ -306,8 +419,7 @@ fn prunes_only_remote_branches(config: &Path) -> bool {
 
 /// Forgets the remote branches the remotes `names` no longer have, and nothing else, as *Prune* says:
 /// `git remote prune`, or, for a remote that also fetches tags, notes or branches of this repository,
-/// which that would delete, a pruning fetch of its remote branches alone. The output is `git remote
-/// prune`'s.
+/// which that would delete, [`forget_stale_branches`]. The output is `git remote prune`'s.
 pub(super) fn stale_branches(root: &str, names: &[&str]) -> AppResult<String> {
     let Some(remotes) = remotes(root, &[], None) else {
         return Err(AppError::Refused(
@@ -315,52 +427,63 @@ pub(super) fn stale_branches(root: &str, names: &[&str]) -> AppResult<String> {
                 .to_string(),
         ));
     };
-    let writes_more = |name: &&str| {
-        remotes
-            .iter()
-            .find(|remote| remote.name == **name)
-            .filter(|remote| !remote.only_remote_branches())
-    };
-    let plain: Vec<&str> = names
-        .iter()
-        .filter(|name| writes_more(name).is_none())
-        .copied()
-        .collect();
+    let (mut more, mut plain) = (Vec::new(), Vec::new());
+    for name in names {
+        match remotes.iter().find(|remote| remote.name == *name) {
+            Some(remote) if !remote.only_remote_branches() => more.push(remote),
+            _ => plain.push(*name),
+        }
+    }
     let mut out = String::new();
     if !plain.is_empty() {
         out = git_exec(root, &[&["remote", "prune"][..], &plain].concat())?;
     }
-    for remote in names.iter().filter_map(writes_more) {
-        // git prunes by the refspecs named, and by nothing else. `--refmap=`: without it git also writes
-        // what the settings fetch besides, and moved a branch of this repository back to the remote's.
-        let specs: Vec<&str> = remote
-            .specs
-            .iter()
-            .map(String::as_str)
-            .filter(|spec| writes_remote_branches(spec))
-            .collect();
-        if !specs.iter().any(|spec| spec.contains(REMOTE_BRANCHES)) {
-            continue;
-        }
-        let command = [
-            "fetch",
-            "--prune",
-            "--no-prune-tags",
-            "--no-tags",
-            "--no-recurse-submodules",
-            "--no-write-fetch-head",
-            "--refmap=",
-            &remote.name,
-        ];
-        let command = [&command[..], &specs].concat();
-        let (_, said) = crate::git::exec::git_exec_with_stderr(root, &command)?;
-        // ` - [deleted]         (none)     -> origin/gone`
-        let gone = said.lines().filter(|line| line.contains("[deleted]"));
-        for (_, branch) in gone.filter_map(|line| line.rsplit_once("-> ")) {
-            out += &format!(" * [pruned] {}\n", branch.trim());
+    for remote in more {
+        for branch in forget_stale_branches(root, &[], remote, true)? {
+            out += &format!(" * [pruned] {branch}\n");
         }
     }
     Ok(out)
+}
+
+/// Deletes the remote branches `remote` no longer has, moves none, and returns them (`origin/gone`): what
+/// `git remote prune --dry-run` names, but for the tags, notes and branches of this repository its settings
+/// write too, and the branches of another remote, which a mirror (`refs/*`) has it name. One git process,
+/// that asks the remote; a second only with something to delete. `asks`: git may ask for a password.
+fn forget_stale_branches(
+    root: &str,
+    before: &[&str],
+    remote: &RemoteFetch,
+    asks: bool,
+) -> AppResult<Vec<String>> {
+    if !remote
+        .specs
+        .iter()
+        .any(|spec| into_remote_branches(spec).is_some())
+    {
+        return Ok(Vec::new());
+    }
+    let look = [before, &["remote", "prune", "--dry-run", &remote.name]].concat();
+    let said = match asks {
+        true => git_exec(root, &look)?,
+        false => crate::git::exec::git_exec_without_prompts(root, &look)?,
+    };
+    // ` * [would prune] origin/gone`: one elsewhere has its name in full, `refs/tags/v1`.
+    let gone: Vec<String> = said
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("* [would prune] "))
+        .filter(|name| !name.starts_with("refs/") && !name.contains('\u{FFFD}'))
+        .filter(|name| remote.writes_branch(name))
+        .map(str::to_string)
+        .collect();
+    if !gone.is_empty() {
+        let deletions: String = (gone.iter())
+            .map(|name| format!("delete {REMOTE_BRANCHES}{name}\n"))
+            .collect();
+        let delete = [before, &["update-ref", "--no-deref", "--stdin"]].concat();
+        git_exec_stdin(root, &delete, &deletions)?;
+    }
+    Ok(gone)
 }
 
 #[cfg(test)]
@@ -424,6 +547,52 @@ mod tests {
             said(Pruning::decided(&odd(true), true, true)),
             "fetch --no-prune"
         );
+    }
+
+    /// The remotes asked first which branches are gone: none that the fetch prunes itself.
+    #[test]
+    fn sync_fetch__asks_first_only_of_a_remote_it_does_not_prune() {
+        let first = |remotes: &[RemoteFetch], auto, unasked| {
+            let first = Pruning::decided(remotes, auto, unasked).first;
+            let names: Vec<_> = first.into_iter().map(|remote| remote.name).collect();
+            names.join(" ")
+        };
+        let plain = remote("origin", &[BRANCHES], false, false);
+        let tags_too = remote(
+            "tags",
+            &["+refs/heads/*:refs/remotes/tags/*", TAGS],
+            false,
+            false,
+        );
+        let by_settings = RemoteFetch {
+            prunes: true,
+            ..tags_too.clone()
+        };
+        for unasked in [false, true] {
+            assert_eq!(first(std::slice::from_ref(&plain), true, unasked), "");
+            let two = [plain.clone(), tags_too.clone()];
+            assert_eq!(first(&two, true, unasked), "tags");
+            assert_eq!(first(&two, false, unasked), "", "Auto-Prune is off");
+        }
+        let by_settings = std::slice::from_ref(&by_settings);
+        assert_eq!(first(by_settings, true, false), "", "git prunes it");
+        assert_eq!(first(by_settings, true, true), "tags");
+        assert_eq!(
+            first(by_settings, false, true),
+            "tags",
+            "as the settings say"
+        );
+        // A name `-c` cannot carry, beside one the fetch is not to prune.
+        let equals = remote("a=b", &["+refs/heads/*:refs/remotes/a=b/*"], false, false);
+        assert_eq!(first(&[equals, tags_too], true, false), "a=b tags");
+        // No remote branch of its own, or a name that is not whole or reads as an option.
+        for odd in [
+            remote("mirror", &["+refs/*:refs/*"], false, false),
+            remote("a\u{FFFD}", &[BRANCHES, TAGS], false, false),
+            remote("-x", &[BRANCHES, TAGS], false, false),
+        ] {
+            assert_eq!(first(&[odd], true, false), "");
+        }
     }
 
     /// git reads a section and its first setting on one line too.

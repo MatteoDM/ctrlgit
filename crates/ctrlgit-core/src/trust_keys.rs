@@ -1278,7 +1278,7 @@ pub(crate) fn runs_a_command_in(
     }
     let (section, subsection, name) = split(key);
     if SUBSECTION_READS_AS_AN_OPTION.contains(&section.as_ref())
-        && subsection.is_some_and(|written| written.starts_with('-'))
+        && subsection.is_some_and(|written| written.trim_start().starts_with('-'))
     {
         return true;
     }

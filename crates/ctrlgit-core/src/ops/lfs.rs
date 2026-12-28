@@ -462,6 +462,15 @@ pub fn get_lfs_state(root: &str) -> LfsState {
 /// Tracks `pattern`: `git lfs track`, which writes the top-level `.gitattributes`. One the sparse checkout
 /// left out is put on disk first: Git LFS makes a new one with this line alone.
 pub fn lfs_track(root: &str, pattern: &str) -> AppResult<String> {
+    // As *Add to .gitignore*: git reads none through a link, and Git LFS writes where it leads.
+    let attributes = Path::new(root).join(".gitattributes");
+    if std::fs::symlink_metadata(attributes).is_ok_and(|meta| meta.is_symlink()) {
+        return Err(AppError::Refused(
+            "Nothing was tracked: '.gitattributes' is a link here, and git does not follow it. Put a \
+             file in its place first."
+                .to_string(),
+        ));
+    }
     if let Some(bytes) = super::gitignore::left_out_by_the_sparse_checkout(root, ".gitattributes")?
     {
         crate::whole_files::write(root, &Path::new(root).join(".gitattributes"), &bytes)?;

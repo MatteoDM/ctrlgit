@@ -195,7 +195,8 @@ const STOPPED: [&str; 7] = [
 
 #[test]
 fn stash_save__is_refused_while_an_operation_is_stopped() {
-    for how in STOPPED {
+    // At an `edit` it runs: see the next test.
+    for how in STOPPED.into_iter().filter(|how| *how != "edit") {
         let repo = repo();
         repo.stop(how);
         repo.write("g.txt", "mine\n");
@@ -205,6 +206,81 @@ fn stash_save__is_refused_while_an_operation_is_stopped() {
         repo.git(&["add", "g.txt"]);
         repo.refuses(how, |root| ops::stash_push(root, None, true, None));
     }
+}
+
+/// git's own advice to test each part of a commit split at an `edit` (`git help rebase`): all the
+/// changes, the staged ones and chosen files.
+#[test]
+fn stash_save__runs_at_an_edit_stop_and_the_rebase_goes_on() {
+    for what in ["all", "staged", "chosen"] {
+        let case = what;
+        let repo = repo();
+        let subjects = repo.git(&["log", "--format=%s"]);
+        repo.stop("edit");
+        let stopped = repo.head();
+        repo.write("g.txt", "mine\n");
+        repo.git(&["add", "g.txt"]);
+        let chosen = ["g.txt".to_string()];
+        let paths = (what == "chosen").then_some(&chosen[..]);
+        ops::stash_push(repo.root(), paths, what == "staged", None).expect(case);
+        assert_eq!(repo.operation().as_deref(), Some("rebase"), "{case}");
+        assert_eq!(repo.head(), stopped, "{case}");
+        assert_eq!(repo.read("g.txt"), "g\n", "{case}");
+        ops::continue_operation(repo.root(), "rebase", None).expect(case);
+        assert_eq!(repo.operation(), None, "{case}");
+        assert_eq!(repo.git(&["log", "--format=%s"]), subjects, "{case}");
+        assert_eq!(repo.git(&["branch", "--show-current"]), "main", "{case}");
+        ops::stash_pop(repo.root(), "stash@{0}").expect(case);
+        assert_eq!(repo.read("g.txt"), "mine\n", "{case}");
+    }
+}
+
+/// A `reword` in conflict on the empty commit a rebase with `--root` begins from, resolved: git says there
+/// what it says at an `edit`, but the commit is not in the branch, and *Continue* would leave it out.
+#[test]
+fn stash_save__is_refused_at_a_reword_in_conflict_at_the_root() {
+    let repo = repo();
+    let second = repo.git(&["rev-parse", "HEAD~1"]);
+    let todo = format!("printf 'reword {second}\\npick HEAD\\n' >");
+    let out = common::git()
+        .current_dir(&repo.0)
+        .env("GIT_SEQUENCE_EDITOR", todo)
+        .env("GIT_EDITOR", "true")
+        .args(["rebase", "-i", "--root"])
+        .output()
+        .expect("git");
+    assert!(!out.status.success(), "{out:?}");
+    repo.resolve();
+    repo.write("mine.txt", "mine\n");
+    for staged in [false, true] {
+        repo.refuses("reword", |root| ops::stash_push(root, None, staged, None));
+    }
+    repo.refuses("reword", |root| ops::reset(root, "HEAD", "mixed"));
+    ops::continue_operation(repo.root(), "rebase", Some("m1, reworded")).expect("it goes on");
+    let subjects = repo.git(&["log", "--format=%s"]);
+    assert!(subjects.contains("m1, reworded"), "{subjects}");
+}
+
+/// A commit split with a stash: half of it committed, the rest put aside and back, then committed.
+#[test]
+fn stash_save__puts_the_rest_of_a_split_commit_aside_and_back() {
+    let repo = repo();
+    repo.stop("edit");
+    ops::reset(repo.root(), "HEAD~1", "mixed").expect("the reset of a split");
+    repo.write("half.txt", "1\n");
+    repo.git(&["add", "half.txt"]);
+    ops::commit_changes(repo.root(), "first half", false).expect("a commit at the stop");
+    ops::stash_push(repo.root(), None, false, None).expect("the rest aside");
+    assert_eq!(repo.read("f.txt"), "zero\n");
+    ops::stash_pop(repo.root(), "stash@{0}").expect("the rest back");
+    assert_eq!(repo.read("f.txt"), "main\n");
+    repo.git(&["add", "f.txt"]);
+    ops::commit_changes(repo.root(), "second half", false).expect("another");
+    ops::continue_operation(repo.root(), "rebase", None).expect("it goes on");
+    assert_eq!(
+        repo.git(&["log", "--format=%s", "-4"]),
+        "m2\nsecond half\nfirst half\nc0"
+    );
 }
 
 #[test]

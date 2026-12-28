@@ -170,18 +170,120 @@ fn sync_background_fetch__keeps_what_exists_only_here() {
     }
 }
 
-#[test]
-fn sync_background_fetch__still_forgets_a_branch_the_remote_deleted() {
-    for setting in [&[][..], &["fetch.pruneTags", "true"]] {
-        let area = Area::new("stale");
-        let me = clone_with_work_of_its_own(&area.0);
-        if !setting.is_empty() {
-            set(&me, setting);
-        }
-        fetch_in_background(text(&me), true).expect("background fetch");
-        assert!(!stale(&me), "{setting:?}");
-        assert_only_here_is_kept(&me, &format!("{setting:?}"));
+/// The ways to fetch, each with Auto-Prune on; the last, of one branch, prunes nothing, as git.
+const WAYS: [&str; 5] = ["background", "fetch", "one remote", "pull", "pull from"];
+
+fn fetch_by(way: &str, root: &str) -> Result<(), ctrlgit_core::AppError> {
+    match way {
+        "background" => fetch_in_background(root, true),
+        "fetch" => fetch(root, true).map(drop),
+        "one remote" => fetch_remote_named(root, "origin", true).map(drop),
+        "pull" => pull(root, PullMode::Merge, PRUNE).map(drop),
+        _ => pull_from(root, PullMode::Merge, PRUNE, "origin", "main").map(drop),
     }
+}
+
+/// Also of a remote that fetches tags, notes or branches of this repository, which git is not asked to
+/// prune, and with a branch of this repository of the same name.
+#[test]
+fn sync_background_fetch__sync_fetch__sync_pull__forget_a_branch_the_remote_deleted() {
+    for setting in std::iter::once(&("none", &[][..])).chain(SETTINGS) {
+        for way in WAYS {
+            let area = Area::new("stale");
+            let me = clone_with_work_of_its_own(&area.0);
+            if !setting.1.is_empty() {
+                set(&me, setting.1);
+            }
+            git(&me, &["branch", "gone"]);
+            let what = format!("{}, {way}", setting.0);
+            fetch_by(way, text(&me)).unwrap_or_else(|error| panic!("{what}: {error}"));
+            assert_eq!(stale(&me), way == "pull from", "{what}");
+            assert!(refs(&me).contains(&"refs/heads/gone".to_string()), "{what}");
+            assert_only_here_is_kept(&me, &what);
+        }
+    }
+}
+
+/// The remote has a branch `gone/for/good` where `gone` was: with `origin/gone` still here git can't write
+/// it, and every fetch and pull failed.
+#[test]
+fn sync_fetch__sync_pull__a_branch_in_the_place_of_one_deleted_stops_nothing() {
+    for setting in SETTINGS {
+        for way in WAYS {
+            let area = Area::new("clash");
+            let me = clone_with_work_of_its_own(&area.0);
+            set(&me, setting.1);
+            let other = area.0.join("other");
+            git(&area.0, &["clone", "-q", "origin.git", text(&other)]);
+            identity(&other);
+            commit(&other, "b.txt", "two");
+            git(
+                &other,
+                &["push", "-q", "origin", "main", "main:gone/for/good"],
+            );
+            let main = git(&other, &["rev-parse", "main"]);
+
+            let what = format!("{}, {way}", setting.0);
+            fetch_by(way, text(&me)).unwrap_or_else(|error| panic!("{what}: {error}"));
+            let here = refs(&me);
+            assert_eq!(
+                here.contains(&"refs/remotes/origin/gone/for/good".to_string()),
+                way != "pull from",
+                "{what}: {here:?}"
+            );
+            assert_eq!(git(&me, &["rev-parse", "origin/main"]), main, "{what}");
+            if way.starts_with("pull") {
+                assert_eq!(git(&me, &["rev-parse", "main"]), main, "{what}");
+            }
+            assert_only_here_is_kept(&me, &what);
+        }
+    }
+}
+
+/// The commands of git run in `repo` since the log had `from` entries.
+fn commands(repo: &Path, word: &str) -> usize {
+    ctrlgit_core::git::exec::get_git_command_log()
+        .iter()
+        .filter(|entry| entry.repo_path == text(repo) && entry.command.contains(word))
+        .count()
+}
+
+/// An ordinary remote costs nothing more: git prunes it in the fetch. One that is skipped by `git fetch
+/// --all`, or can't be reached, stops nothing and keeps its branches.
+#[test]
+fn sync_fetch__only_a_remote_that_fetches_more_is_asked_first() {
+    const ASKED: &str = "remote prune --dry-run";
+    for way in WAYS {
+        let area = Area::new("asked");
+        let me = clone_with_work_of_its_own(&area.0);
+        fetch_by(way, text(&me)).expect(way);
+        assert_eq!(stale(&me), way == "pull from", "{way}");
+        assert_eq!(commands(&me, ASKED), 0, "{way}");
+        assert_eq!(commands(&me, "update-ref"), 0, "{way}");
+    }
+    let area = Area::new("skipped");
+    let me = clone_with_work_of_its_own(&area.0);
+    set(&me, SETTINGS[2].1);
+    git(&me, &["config", "remote.origin.skipFetchAll", "true"]);
+    fetch(text(&me), true).expect("fetch");
+    assert!(stale(&me), "not fetched, nor pruned");
+    assert_eq!(commands(&me, ASKED), 0);
+    git(&me, &["config", "--unset", "remote.origin.skipFetchAll"]);
+    let nowhere = area.0.join("nowhere.git");
+    git(&me, &["remote", "add", "nowhere", text(&nowhere)]);
+    git(
+        &me,
+        &[
+            "config",
+            "--add",
+            "remote.nowhere.fetch",
+            "+refs/tags/*:refs/tags/*",
+        ],
+    );
+    let error = fetch(text(&me), true).expect_err("one remote is nowhere");
+    assert!(error.to_string().contains("nowhere"), "{error}");
+    assert!(!stale(&me), "the other is fetched");
+    assert_only_here_is_kept(&me, "beside one that can't be reached");
 }
 
 #[test]
@@ -338,6 +440,22 @@ fn sync_fetch__keeps_what_exists_only_in_a_submodule() {
         identity(&lib);
         only_here(&lib);
         set(&lib, SETTINGS[3].1);
+        // What the repository around it fetches does not keep git, or CtrlGit, out of the submodule.
+        set(&me, SETTINGS[2].1);
+        git(&me, &["update-ref", "refs/remotes/origin/gone", "HEAD"]);
+        git(&lib, &["update-ref", "refs/remotes/origin/gone", "HEAD"]);
+        // A remote of the submodule that its `git fetch` does not take is not asked either.
+        git(&lib, &["remote", "add", "fork", text(&sub)]);
+        git(
+            &lib,
+            &[
+                "config",
+                "--add",
+                "remote.fork.fetch",
+                "+refs/tags/*:refs/tags/*",
+            ],
+        );
+        git(&lib, &["update-ref", "refs/remotes/fork/gone", "HEAD"]);
         // A new commit of the submodule, so that the fetch goes into it.
         commit(&sub, "s.txt", "s2");
         git(&origin.join("lib"), &["pull", "-q", "origin", "main"]);
@@ -358,5 +476,46 @@ fn sync_fetch__keeps_what_exists_only_in_a_submodule() {
             "the submodule was fetched"
         );
         assert_only_here_is_kept(&lib, &format!("trusted {trusted}"));
+        assert!(refs(&lib).contains(&"refs/remotes/fork/gone".to_string()));
+        assert!(!stale(&me), "trusted {trusted}");
+        // git goes there by itself in a repository the user trusts, and is not told to prune.
+        assert_eq!(stale(&lib), trusted);
+    }
+}
+
+/// A remote that fetches `refs/*` too, or alone (a mirror kept beside `origin`): git would name every branch
+/// of the other remotes as gone.
+#[test]
+fn remote_prune__sync_fetch__a_mirror_takes_no_branch_of_another_remote() {
+    for branches in [false, true] {
+        let area = Area::new("mirror");
+        let me = clone_with_work_of_its_own(&area.0);
+        let backup = area.0.join("backup.git");
+        git(&area.0, &["init", "-q", "--bare", text(&backup)]);
+        git(
+            &me,
+            &["push", "-q", text(&backup), "main:kept", "main:left"],
+        );
+        git(&me, &["remote", "add", "backup", text(&backup)]);
+        git(&me, &["fetch", "-q", "backup"]);
+        git(&backup, &["branch", "-D", "left"]);
+        if branches {
+            set(&me, &["--add", "remote.backup.fetch", "+refs/*:refs/*"]);
+        } else {
+            set(&me, &["remote.backup.fetch", "+refs/*:refs/*"]);
+        }
+        // What is `origin`'s stays, stale or not: `backup` says nothing of it.
+        let _ = fetch_remote_named(text(&me), "backup", true);
+        prune_remote(text(&me), "backup").expect("prune");
+        let here = refs(&me);
+        for kept in ["origin/main", "origin/gone", "backup/kept"] {
+            assert!(
+                here.contains(&format!("refs/remotes/{kept}")),
+                "{kept}: {here:?}"
+            );
+        }
+        let left = here.contains(&"refs/remotes/backup/left".to_string());
+        assert_eq!(left, !branches, "{here:?}");
+        assert_only_here_is_kept(&me, "a mirror");
     }
 }

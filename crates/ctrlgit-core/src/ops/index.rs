@@ -1764,6 +1764,9 @@ fn commit_with(
         refuse_but_at_an_applied_step(root, "amend the last commit")?;
         let last = commit_checked_out(root, "Nothing was amended")?;
         refuse_where_history_stops(root, last.as_deref(), "Nothing was amended")?;
+    } else {
+        // git takes a branch that is lost for one with no commit yet, and makes a first commit of it all.
+        commit_checked_out(root, "Nothing was committed")?;
     }
     let mut args = vec!["commit", "--cleanup=whitespace", "-m", message];
     args.extend_from_slice(extra);

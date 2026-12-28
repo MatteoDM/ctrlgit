@@ -179,6 +179,9 @@ fn operation_continue__asks_to_discard_the_files_of_the_commit_it_applies_again(
     repo.three_commits();
     repo.cut("true", &[]);
     repo.write("a.txt", "changed\n");
+    repo.git(&["add", "a.txt"]);
+    let detail = operation_detail(repo.root(), "rebase").unwrap();
+    assert!(!detail.cut_merged, "what is staged is not all of it");
 
     let why = refused(repo.go_on());
 
@@ -432,6 +435,7 @@ fn operation_continue__a_commit_cancelled_in_its_hook_is_not_left_out() {
             "{:?}",
             repo.cut_at()
         );
+        assert!(operation_detail(repo.root(), "rebase").unwrap().cut_merged);
 
         if discard {
             repo.git(&["reset", "-q", "--", "."]);
@@ -775,4 +779,139 @@ fn operation_continue__a_pick_refused_after_a_label_keeps_the_merge() {
     assert!(!repo.rebasing());
     assert_eq!(repo.subjects("topic")[0], "merged");
     assert_eq!(repo.git(&["rev-list", "--merges", "--count", "topic"]), "1");
+}
+
+/// git was stopped with the pick of a *Reword* made and its message still to change: *Continue*, and a
+/// *Skip*, which there goes on, give the commit its message. It was taken for a commit left out, whose
+/// message must not go on the commit before.
+#[test]
+fn operation_continue__operation_skip__a_reword_not_done_yet_keeps_its_message() {
+    for skip in [false, true] {
+        let repo = Repo::new("reword");
+        repo.three_commits();
+        repo.stop("sed -i.bak '2a\\\nbreak'", &[]);
+        let folder = repo.0.join(".git/ctrlgit-rebase");
+        fs::create_dir_all(&folder).unwrap();
+        let message = folder.join("message-1");
+        fs::write(&message, "bin, in new words\n").unwrap();
+        let message = message.to_string_lossy().replace('\\', "/");
+        repo.list("done", |done| drop(done.pop()));
+        repo.list("git-rebase-todo", |todo| {
+            todo.insert(
+                0,
+                format!(
+                    "exec GIT_REFLOG_ACTION='rebase (reword)' git commit --amend --allow-empty \
+                     --cleanup=whitespace --no-verify -F '{message}'"
+                ),
+            );
+        });
+        repo.count_the_steps();
+
+        assert_eq!(repo.cut_at(), None);
+        if skip {
+            ops::skip_operation(repo.root(), "rebase").unwrap();
+        } else {
+            repo.go_on().unwrap();
+        }
+        assert_eq!(
+            repo.subjects("topic"),
+            ["last", "bin, in new words", "first", "main moves", "base"],
+            "skip {skip}"
+        );
+    }
+}
+
+/// The same with a real *Cancel*, in the hook git runs after the commit of the second *Reword*.
+#[cfg(unix)]
+#[test]
+fn operation_continue__a_reword_cancelled_in_the_post_commit_hook_keeps_its_message() {
+    use ctrlgit_core::git::exec::cancellable;
+    use ctrlgit_core::interactive_rebase::{
+        PlanStep, RebaseAction, RebaseTarget, run_interactive_rebase,
+    };
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    let repo = Repo::new("rewordhook");
+    repo.three_commits();
+    let hook = repo.0.join(".git/hooks/post-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    common::write_executable(
+        &hook,
+        "#!/bin/sh\n[ \"$(git log -1 --format=%s)\" = bin ] || exit 0\n\
+         touch \"$(git rev-parse --git-dir)/running\"\nexec sleep 20\n",
+    );
+    let step = |rev: &str, message: Option<&str>| PlanStep {
+        hash: repo.git(&["rev-parse", rev]),
+        action: match message {
+            Some(_) => RebaseAction::Reword,
+            None => RebaseAction::Pick,
+        },
+        message: message.map(str::to_string),
+        exec: None,
+    };
+    let steps = [
+        step("topic~2", Some("first, in new words")),
+        step("topic~1", Some("bin, in new words")),
+        step("topic", None),
+    ];
+    let target = RebaseTarget::Branch {
+        base: Some(repo.git(&["rev-parse", "topic~3"])),
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stop = {
+        let (cancel, running) = (cancel.clone(), repo.0.join(".git/running"));
+        std::thread::spawn(move || {
+            for _ in 0..4000 {
+                if running.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            cancel.store(true, Ordering::Relaxed);
+        })
+    };
+    cancellable(cancel, || {
+        run_interactive_rebase(repo.root(), &target, &steps)
+    })
+    .unwrap_err();
+    stop.join().unwrap();
+    fs::remove_file(&hook).unwrap();
+
+    repo.go_on().unwrap();
+    assert_eq!(
+        repo.subjects("topic"),
+        ["last", "bin, in new words", "first, in new words", "base"]
+    );
+}
+
+/// A `break`, or a command of the plan that failed, with files staged: no commit waits for them, and git
+/// refuses in words that change with its version.
+#[test]
+fn operation_continue__staged_files_after_a_command_of_the_plan_are_refused_with_the_way_out() {
+    for stop in ["break", "exec false"] {
+        let repo = Repo::new("command");
+        repo.three_commits();
+        repo.stop(&format!("sed -i.bak '1a\\\n{stop}'"), &[]);
+        repo.write("a.txt", "formatted\n");
+        repo.git(&["add", "a.txt"]);
+
+        let why = refused(repo.go_on());
+        assert!(why.contains("Commit them, then Continue"), "{stop}: {why}");
+        assert!(repo.rebasing());
+        // Not staged: git speaks of conflicts, and there are none.
+        repo.git(&["reset", "-q"]);
+        let why = refused(repo.go_on());
+        assert!(
+            why.contains("Commit, stash or discard them, then Continue"),
+            "{stop}: {why}"
+        );
+        assert!(repo.rebasing());
+        repo.git(&["add", "a.txt"]);
+        repo.git(&["commit", "-qm", "formatted"]);
+        repo.go_on().unwrap();
+        assert_eq!(
+            repo.subjects("topic"),
+            ["last", "bin", "formatted", "first", "main moves", "base"]
+        );
+    }
 }

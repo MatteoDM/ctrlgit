@@ -484,6 +484,7 @@ fn e2e_selecting_a_commit_past_the_loaded_rows_loads_the_pages_up_to_it() {
             };
             let mut d = Driver::open_with_config(&repo, config);
             d.settle();
+            d.only_refreshes_asked_for();
             let refreshes = d.app.refresh_epoch;
             assert!(
                 d.app
@@ -1862,6 +1863,7 @@ fn e2e_a_commit_dated_before_its_parent_is_taken_in_with_the_parent_of_its_page(
             };
             let mut d = Driver::open_with_config(&repo, config);
             d.settle();
+            d.only_refreshes_asked_for();
             let refreshes = d.app.refresh_epoch;
             load_every_commit(&mut d, |_| {});
             assert_eq!(
@@ -1977,6 +1979,7 @@ fn e2e_a_history_read_again_comes_with_whether_the_commit_shown_is_on_head() {
             d.settle();
             let walks = d.app.graph_state.ancestry.walks();
 
+            d.only_refreshes_asked_for();
             let refreshes = d.app.refresh_epoch;
             load_every_commit(&mut d, |_| {});
             assert!(
@@ -2054,6 +2057,7 @@ fn e2e_whether_a_commit_off_head_is_on_head_goes_on_over_each_page_without_walki
             );
             let walks = d.app.graph_state.ancestry.walks();
 
+            d.only_refreshes_asked_for();
             let refreshes = d.app.refresh_epoch;
             let mut pages = 0;
             let mut rows = d.app.repo_state.as_ref().unwrap().rows.len();
@@ -2129,6 +2133,7 @@ fn e2e_the_graph_search_searches_only_the_commits_appended_and_finds_what_search
             assert!(d.app.selected_hashes.contains(&on));
 
             let searched = d.app.graph_search_rows_searched;
+            d.only_refreshes_asked_for();
             let refreshes = d.app.refresh_epoch;
             let mut lengths = Vec::new();
             load_every_commit(&mut d, |d| {

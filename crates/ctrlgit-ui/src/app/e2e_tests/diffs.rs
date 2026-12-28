@@ -2413,13 +2413,12 @@ fn e2e_only_an_image_with_text_can_be_edited_or_blamed() {
 
             // An SVG shows as an image until it is edited, and keeps its text for that.
             d.app.open_editor_file("icon.svg".into());
-            d.run_until("the image of the SVG", |app| image_widths(app).1.is_some());
-            assert!(
-                d.app
-                    .editor_file_content
-                    .as_deref()
-                    .is_some_and(|text| text.contains("<svg"))
-            );
+            // Its image and its text are two reads, which end in any order.
+            d.run_until("the image and the text of the SVG", |app| {
+                image_widths(app).1.is_some()
+                    && (app.editor_file_content.as_deref())
+                        .is_some_and(|text| text.contains("<svg"))
+            });
             d.settle();
             assert!(d.has("Fit"));
             d.app.editor_edit_mode = true;

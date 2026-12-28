@@ -87,7 +87,9 @@ what no commit holds goes to the system's bin first.
   files named move to the bin (with `ctrlgit.discard.moveToTrash`), then `git -c submodule.recurse=false reset --hard -q
   <commit>`. In between, with the bin on, one `git diff --name-only` and a `stat` of what it does not list (the
   files the commit has and the index does not, those marked Assume Unchanged) find what was saved meanwhile, which goes
-  to the bin too, before git writes over it; a folder that came where the commit has a file, or a
+  to the bin too, before git writes over it (five times at most: a log written all along is named at the end, *Reset (hard) to
+  <short hash>, but 'app.log' is saved again and again by another program: what it held is in the <bin>, but for what was
+  written in the last moments.*); a folder that came where the commit has a file, or a
   file where it has a folder, stops the reset there: *Nothing was reset: 'b.txt/' came where the commit writes while the
   reset was being prepared. Move it away, or reset again to see what would go.*, and where the files the bin took are.
 - **Thread**: *background*: the read and the reset each on a thread; the window keeps drawing.
@@ -121,7 +123,9 @@ what no commit holds goes to the system's bin first.
   the user's). Failures: **Reset failed: <error>**.
 - **Settings**: `ctrlgit.confirm.hardReset`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.discard` (the same guard and bin), `undo.undo`, `reflog.show`, `sync.force-push`.
-- **Tested by**: `app/e2e_tests/rewrite.rs::e2e_hard_reset_is_cancelled_and_then_confirmed`,
+- **Tested by**: `crates/ctrlgit-core/tests/saved_meanwhile.rs::reset_hard__a_file_saved_without_end_is_named_and_the_others_are_reset`,
+  `crates/ctrlgit-core/tests/named_like_head.rs::reset_hard__goes_to_the_end_with_a_file_named_head`,
+  `app/e2e_tests/rewrite.rs::e2e_hard_reset_is_cancelled_and_then_confirmed`,
   `repository_gone.rs::reset_hard__a_repository_without_its_git_folder_is_refused`,
   `odd_names.rs::reset_hard__a_changed_file_with_a_name_not_utf8_is_refused`,
   `odd_names.rs::reset_hard__beside_a_file_with_a_name_not_utf8_nothing_goes_of_still_works`,

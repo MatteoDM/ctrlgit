@@ -1822,7 +1822,8 @@ pub fn render_inspector(
                             }
 
                             // A double click is the row's + button, for a hand already on it.
-                            if resp.double_clicked() && ui.input(|i| i.modifiers.is_none()) {
+                            let twice = crate::double_click::on(&resp, ("changed file", false, file.path.as_str()));
+                            if twice && ui.input(|i| i.modifiers.is_none()) {
                                 requested_action =
                                     Some(InspectorAction::StageFiles(vec![file.path.clone()]));
                             }
@@ -2303,7 +2304,8 @@ pub fn render_inspector(
                             }
 
                             // A double click is the row's − button.
-                            if resp.double_clicked() && ui.input(|i| i.modifiers.is_none()) {
+                            let twice = crate::double_click::on(&resp, ("changed file", true, file.path.as_str()));
+                            if twice && ui.input(|i| i.modifiers.is_none()) {
                                 requested_action =
                                     Some(InspectorAction::UnstageFiles(vec![file.path.clone()]));
                             }

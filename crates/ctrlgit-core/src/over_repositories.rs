@@ -478,8 +478,8 @@ impl Followed {
         if given.contains(&"--abort") {
             let before = [&merging, &applying]
                 .iter()
-                .find_map(|dir| read_small_text(&dir.join("orig-head")))?;
-            return self.move_to(before.trim(), before.trim());
+                .find_map(|dir| crate::git::gitdir::id_in_file(&dir.join("orig-head")))?;
+            return self.move_to(&before, &before);
         }
         if given.contains(&"--continue") || given.contains(&"--skip") {
             if given.contains(&"--skip") {
@@ -1138,6 +1138,10 @@ impl Followed {
     /// Checks `commit` out, as a checkout or a reset does: a file there takes the folder's place
     /// whatever the gitlink was.
     fn move_to(&mut self, commit: &str, named: &str) -> Option<()> {
+        // Read in git's own files too (`sequencer/head`): nothing but a commit is gone back to.
+        if !crate::git::inproc_cache::is_object_id(commit) {
+            return None;
+        }
         self.take(|| Taken::Move {
             to: commit.to_string(),
         });

@@ -926,10 +926,11 @@ pub fn off_during_an_operation(repo: &RepoState, then: &str) -> Option<String> {
 }
 
 /// [`off_during_an_operation`] for a stash, which runs between two commits of a series of
-/// cherry-picks or reverts: git says to stash the changes that stop the next one.
+/// cherry-picks or reverts: git says to stash the changes that stop the next one; and at a stop of a
+/// rebase whose commit is in the branch.
 pub fn stash_off(repo: &RepoState) -> Option<String> {
     let between = |detail: &ctrlgit_core::types::OperationDetail| detail.between_two_picks;
-    off_during_an_operation(repo, "stash")
+    off_but_at_an_applied_step(repo, "stash")
         .filter(|_| !repo.operation_detail.as_ref().is_some_and(between))
 }
 

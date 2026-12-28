@@ -88,7 +88,14 @@ pub(crate) fn step_applied_in(git_dir: &Path) -> bool {
     };
     match super::operation::last_step_begun(&merge).as_deref() {
         Some("break" | "b" | "exec" | "x") => true,
-        Some("edit" | "e" | "reword" | "r") => merge.join("amend").is_file(),
+        // git writes `amend` too for a `reword` in conflict on the empty commit that a rebase with `--root`
+        // begins from (`squash-onto`): that one is not in the branch.
+        Some("edit" | "e" | "reword" | "r") => {
+            let id = |name: &str| crate::git::gitdir::read_small_text(&merge.join(name));
+            id("amend").is_some_and(|amend| {
+                id("squash-onto").is_none_or(|empty| empty.trim() != amend.trim())
+            })
+        }
         _ => false,
     }
 }
@@ -112,14 +119,16 @@ pub(crate) fn between_two_picks(git_dir: &Path) -> bool {
         .any(|name| git_dir.join(name).exists())
 }
 
-/// [`refuse_during_an_operation`] for a stash, which runs [`between_two_picks`].
+/// [`refuse_during_an_operation`] for a stash, which runs [`between_two_picks`], and where a commit is
+/// taken apart ([`step_applied`]): git forgets nothing there, and says itself (`git help rebase`,
+/// *Splitting commits*) to stash what is not committed yet, to test each part.
 pub(crate) fn refuse_a_stash_during_an_operation(root: &str) -> AppResult<()> {
     if crate::git::gitdir::resolve_git_dirs(Path::new(root))
         .is_some_and(|dirs| between_two_picks(&dirs.git_dir))
     {
         return Ok(());
     }
-    refuse_during_an_operation(root, "stash")
+    refuse_but_at_an_applied_step(root, "stash")
 }
 
 /// Why *Skip* has nothing to skip at such a stop ([`step_applied`]): `git rebase --skip` keeps the

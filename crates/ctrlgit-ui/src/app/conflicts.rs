@@ -427,8 +427,8 @@ impl CtrlGitApp {
             (Some((_, subtitle, _)), None) => format!("{subtitle} · {status}"),
             (None, _) => status,
         };
-        let applied_again = crate::inspector::operation_panel::applied_again(repo)
-            .is_some_and(|_| repo.working.staged.is_empty());
+        let applied_again = crate::inspector::operation_panel::applied_from_the_start(repo);
+        let after_a_command = crate::inspector::operation_panel::after_a_command(repo);
         let tone = if conflict_count > 0 || hook_stopped || half_made || applied_again {
             warning()
         } else {
@@ -493,7 +493,7 @@ impl CtrlGitApp {
                                         format!("{summary}\n\n{desc}")
                                     };
                                     self.continue_operation(kind, Some(message), false);
-                                } else if applied_again {
+                                } else if applied_again || after_a_command {
                                     self.continue_operation(kind, None, false);
                                 } else {
                                     self.show_operation_panel_for_its_summary();

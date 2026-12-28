@@ -346,7 +346,10 @@ pub fn read_shown_diff(
         // Such a file is always git's to read: a named driver.
         let converted = by_git
             && !bytes.is_empty()
-            && crate::git::inproc::shown_converted(root, &file.path).unwrap_or(false);
+            // Of a file renamed, each name converts its own side.
+            && std::iter::once(&file.path)
+                .chain(&file.old_path)
+                .any(|path| crate::git::inproc::shown_converted(root, path).unwrap_or(false));
         let two_kinds = by_git && super::picked_lines::sections(&bytes) > 1;
         let (text, read_in) = match encoding {
             Some(encoding) => {
@@ -609,6 +612,7 @@ pub fn get_compare_diff(root: &str, base: &str, target: &str) -> AppResult<Strin
             "--no-color",
             base,
             target,
+            "--",
         ],
     )?;
     Ok(output)
@@ -702,7 +706,7 @@ fn compare_files(root: &str, base: &str, target: &str) -> AppResult<Vec<FileChan
         return Ok(files);
     }
     let mode = inproc_cache::read_mode();
-    let output = git_exec(root, &["diff", "--name-status", "-z", base, target])?;
+    let output = git_exec(root, &["diff", "--name-status", "-z", base, target, "--"])?;
     let files = parse_diff_stat(&output);
     inproc_cache::put_compare_files(root, mode, base, target, &files);
     Ok(files)

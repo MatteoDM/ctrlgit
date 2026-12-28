@@ -305,3 +305,125 @@ fn diff_read_file_diff__an_untracked_name_that_starts_with_a_dash_shows_its_cont
         assert_eq!(files(), before, "{name}");
     }
 }
+
+/// A name git would take for an option is refused wherever an action gives it to git: a tag, a branch or
+/// a remote, and with a space before the dash too, which some reads take off.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn patch_export_archive__reflog_show__bisect_start__a_name_that_starts_with_a_dash_is_refused() {
+    let base = scratch("option_names_given");
+    let (victim, _) = victim(&base, "unused");
+    let root = victim.to_str().unwrap();
+    let refused = |what: &str, result: Result<(), ctrlgit_core::error::AppError>| {
+        let error = result.expect_err(what).to_string();
+        assert!(
+            error.contains("would read it as an option"),
+            "{what}: {error}"
+        );
+    };
+    for name in ["--stat", " --stat"] {
+        let to = base.join("out.zip");
+        refused(
+            "archive",
+            ops::export_archive(root, name, &to, None).map(drop),
+        );
+        refused("reflog", ops::read_reflog(root, Some(name), 5).map(drop));
+        refused(
+            "bisect",
+            ctrlgit_core::bisect::bisect_start(root, name, None).map(drop),
+        );
+        refused(
+            "bisect",
+            ctrlgit_core::bisect::bisect_start(root, "HEAD", Some(name)).map(drop),
+        );
+        refused(
+            "a file at a revision",
+            ctrlgit_core::repo::read_file_raw_bytes(root, Some(name), "f.txt").map(drop),
+        );
+        refused(
+            "a commit",
+            ctrlgit_core::repo::get_commit_detail_cli(root, name).map(drop),
+        );
+        refused("rename", ops::rename_remote(root, name, "other"));
+        refused(
+            "fetch",
+            ops::fetch_remote_named(root, name, false).map(drop),
+        );
+        refused("prune", ops::prune_remote(root, name).map(drop));
+    }
+}
+
+/// The tags of a remote are listed after every fetch, and *Prune* names every remote: one whose name
+/// starts with a dash, spaces aside, is left out, and the trust check counts it.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn sync_background_fetch__remote_prune__a_remote_named_with_a_dash_is_left_out() {
+    let base = scratch("option_remote_space");
+    let (victim, _) = victim(&base, "unused");
+    let root = victim.to_str().unwrap();
+    let config = victim.join(".git/config");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let upstream = base.join("upstream").to_string_lossy().replace('\\', "/");
+    std::fs::write(
+        &config,
+        format!("{text}[remote \" --not-a-name\"]\n\turl = {upstream}\n"),
+    )
+    .unwrap();
+    assert!(
+        ctrlgit_core::trust::commands_run_by(root)
+            .iter()
+            .any(|command| command.source.contains("--not-a-name"))
+    );
+    ops::fetch_in_background(root, false).expect("fetched");
+    ops::prune_all_remotes(root).expect("pruned");
+    let named: Vec<String> = ctrlgit_core::git::exec::get_git_command_log()
+        .into_iter()
+        .filter(|entry| entry.repo_path == root && entry.command.contains("--not-a-name"))
+        .map(|entry| entry.command)
+        .collect();
+    assert!(named.is_empty(), "{named:#?}");
+}
+
+/// Settings that name something to git: a value that starts with a dash names nothing.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn remote_prune__repo_refresh__a_setting_that_starts_with_a_dash_is_left_out() {
+    let base = scratch("option_settings");
+    let (victim, _) = victim(&base, "unused");
+    let root = victim.to_str().unwrap();
+    git(&victim, &["config", "mailmap.blob", "--not-a-blob"]);
+    for spec in ["+refs/tags/*:refs/tags/*", "--not-a-refspec"] {
+        git(&victim, &["config", "--add", "remote.origin.fetch", spec]);
+    }
+    git(&victim, &["update-ref", "refs/remotes/origin/gone", "HEAD"]);
+    let config = ctrlgit_core::config::AppConfig::default();
+    ctrlgit_core::repo::refresh_repo_state(root, 100, None, None, &config, None).expect("read");
+    let said = ops::prune_remote(root, "origin").expect("pruned");
+    assert!(said.contains("origin/gone"), "{said}");
+    let named: Vec<String> = ctrlgit_core::git::exec::get_git_command_log()
+        .into_iter()
+        .filter(|entry| entry.repo_path == root && entry.command.contains("--not-a"))
+        .map(|entry| entry.command)
+        .collect();
+    assert!(named.is_empty(), "{named:#?}");
+}
+
+/// A file named `HEAD` at the top is a file, and `HEAD` the commit, for a discard of everything.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn changes_discard_all__a_file_named_head_is_no_revision() {
+    let base = scratch("file_named_head");
+    let (victim, _) = victim(&base, "unused");
+    std::fs::write(victim.join("HEAD"), "a file\n").unwrap();
+    git(&victim, &["add", "HEAD"]);
+    git(&victim, &["commit", "-qm", "three"]);
+    std::fs::write(victim.join("f.txt"), "changed\n").unwrap();
+    std::fs::write(victim.join("new.txt"), "new\n").unwrap();
+    git(&victim, &["add", "new.txt"]);
+    ops::discard_all(victim.to_str().unwrap()).expect("discarded");
+    assert_eq!(
+        std::fs::read_to_string(victim.join("f.txt")).unwrap(),
+        "content\n"
+    );
+    assert!(!victim.join("new.txt").exists());
+}
