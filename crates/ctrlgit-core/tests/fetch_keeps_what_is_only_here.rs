@@ -444,6 +444,18 @@ fn sync_fetch__keeps_what_exists_only_in_a_submodule() {
         set(&me, SETTINGS[2].1);
         git(&me, &["update-ref", "refs/remotes/origin/gone", "HEAD"]);
         git(&lib, &["update-ref", "refs/remotes/origin/gone", "HEAD"]);
+        // A remote of the submodule that its `git fetch` does not take is not asked either.
+        git(&lib, &["remote", "add", "fork", text(&sub)]);
+        git(
+            &lib,
+            &[
+                "config",
+                "--add",
+                "remote.fork.fetch",
+                "+refs/tags/*:refs/tags/*",
+            ],
+        );
+        git(&lib, &["update-ref", "refs/remotes/fork/gone", "HEAD"]);
         // A new commit of the submodule, so that the fetch goes into it.
         commit(&sub, "s.txt", "s2");
         git(&origin.join("lib"), &["pull", "-q", "origin", "main"]);
@@ -464,8 +476,46 @@ fn sync_fetch__keeps_what_exists_only_in_a_submodule() {
             "the submodule was fetched"
         );
         assert_only_here_is_kept(&lib, &format!("trusted {trusted}"));
+        assert!(refs(&lib).contains(&"refs/remotes/fork/gone".to_string()));
         assert!(!stale(&me), "trusted {trusted}");
         // git goes there by itself in a repository the user trusts, and is not told to prune.
         assert_eq!(stale(&lib), trusted);
+    }
+}
+
+/// A remote that fetches `refs/*` too, or alone (a mirror kept beside `origin`): git would name every branch
+/// of the other remotes as gone.
+#[test]
+fn remote_prune__sync_fetch__a_mirror_takes_no_branch_of_another_remote() {
+    for branches in [false, true] {
+        let area = Area::new("mirror");
+        let me = clone_with_work_of_its_own(&area.0);
+        let backup = area.0.join("backup.git");
+        git(&area.0, &["init", "-q", "--bare", text(&backup)]);
+        git(
+            &me,
+            &["push", "-q", text(&backup), "main:kept", "main:left"],
+        );
+        git(&me, &["remote", "add", "backup", text(&backup)]);
+        git(&me, &["fetch", "-q", "backup"]);
+        git(&backup, &["branch", "-D", "left"]);
+        if branches {
+            set(&me, &["--add", "remote.backup.fetch", "+refs/*:refs/*"]);
+        } else {
+            set(&me, &["remote.backup.fetch", "+refs/*:refs/*"]);
+        }
+        // What is `origin`'s stays, stale or not: `backup` says nothing of it.
+        let _ = fetch_remote_named(text(&me), "backup", true);
+        prune_remote(text(&me), "backup").expect("prune");
+        let here = refs(&me);
+        for kept in ["origin/main", "origin/gone", "backup/kept"] {
+            assert!(
+                here.contains(&format!("refs/remotes/{kept}")),
+                "{kept}: {here:?}"
+            );
+        }
+        let left = here.contains(&"refs/remotes/backup/left".to_string());
+        assert_eq!(left, !branches, "{here:?}");
+        assert_only_here_is_kept(&me, "a mirror");
     }
 }

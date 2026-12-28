@@ -99,7 +99,7 @@ fn list_remote_tags_after_pull(
 /// The remote a `git pull` without arguments fetches from: the checked-out branch's
 /// `branch.<name>.remote`, else `origin`, as git chooses. Read in process when it can: a pull
 /// starts no git before its own.
-fn pull_remote(root: &str) -> String {
+pub(super) fn pull_remote(root: &str) -> String {
     current_branch_name(root)
         .and_then(|branch| {
             let key = format!("branch.{branch}.remote");

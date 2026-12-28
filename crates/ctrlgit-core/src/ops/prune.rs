@@ -32,6 +32,22 @@ impl RemoteFetch {
         self.name_is_whole() && self.specs.iter().all(|spec| writes_remote_branches(spec))
     }
 
+    /// Whether one of its refspecs writes `refs/remotes/<branch>`: a remote that also fetches `refs/*` would
+    /// have git name the branches of every other remote as gone.
+    fn writes_branch(&self, branch: &str) -> bool {
+        self.specs
+            .iter()
+            .filter_map(|spec| into_remote_branches(spec))
+            .any(|to| match to.split_once('*') {
+                Some((start, end)) => {
+                    branch.len() >= start.len() + end.len()
+                        && branch.starts_with(start)
+                        && branch.ends_with(end)
+                }
+                None => branch == to,
+            })
+    }
+
     /// Whether its name is the one git has: read in process, one that is not UTF-8 has `\u{FFFD}` in it.
     fn name_is_whole(&self) -> bool {
         !self.name.contains('\u{FFFD}')
@@ -54,12 +70,21 @@ fn writes_remote_branches(spec: &str) -> bool {
     }
 }
 
+/// Where under `refs/remotes/` the refspec `spec` writes: `origin/*`.
+fn into_remote_branches(spec: &str) -> Option<&str> {
+    let spec = spec.trim();
+    if spec.starts_with(['^', '-']) {
+        return None;
+    }
+    spec.split_once(':')?.1.strip_prefix(REMOTE_BRANCHES)
+}
+
 /// What a fetch gets on its command line, and what goes before it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Pruning {
     /// The remotes whose stale remote branches are to be forgotten, and that the fetch does not prune:
     /// [`Pruning::before_the_fetch`].
-    first: Vec<String>,
+    first: Vec<RemoteFetch>,
     /// `-c <key>=<value>`, before the command.
     pub(crate) settings: Vec<String>,
     /// `--prune` or `--no-prune`, after it.
@@ -162,15 +187,15 @@ impl Pruning {
             }
         }
         // Those the fetch prunes: by what it is given here, or by the settings.
-        let pruned = |name: &String| {
+        let pruned = |name: &str| {
             all || remotes.iter().any(|remote| {
-                &remote.name == name
+                remote.name == name
                     && !never(remote)
                     && (remote.prunes || (ours(remote) && named(remote)))
             })
         };
         let mut first = wanted(remotes, auto, unasked);
-        first.retain(|name| !pruned(name));
+        first.retain(|remote| !pruned(&remote.name));
         Self {
             first,
             settings,
@@ -184,6 +209,15 @@ impl Pruning {
             first: Vec::new(),
             ..self
         }
+    }
+
+    /// For a fetch of the remote `name` alone, among those of the repository: the others are not asked.
+    pub(super) fn of_remote(mut self, name: impl FnOnce() -> String) -> Self {
+        if !self.first.is_empty() {
+            let name = name();
+            self.first.retain(|remote| remote.name == name);
+        }
+        self
     }
 
     /// Before the fetch this is for, in the repository at `root` (`before`: what names its Git directory to
@@ -203,12 +237,12 @@ impl Pruning {
             true => crate::remote_tags::skipped_by_fetch_all(root),
             false => Default::default(),
         };
-        for name in self.first.iter().filter(|name| !skipped.contains(*name)) {
-            if let Err(error) = forget_stale_branches(root, before, name, false) {
+        for remote in (self.first.iter()).filter(|remote| !skipped.contains(&remote.name)) {
+            if let Err(error) = forget_stale_branches(root, before, remote, false) {
                 if crate::git::exec::is_cancelled(&error.to_string()) {
                     return Err(error);
                 }
-                log::debug!("the stale branches of '{name}' stay: {error}");
+                log::debug!("the stale branches of '{}' stay: {error}", remote.name);
             }
         }
         Ok(())
@@ -223,20 +257,20 @@ impl Pruning {
     }
 }
 
-/// The names of the `remotes` whose stale branches Auto-Prune (`auto`) forgets, or, for a fetch nobody asked
+/// Those of the `remotes` whose stale branches Auto-Prune (`auto`) forgets, or, for a fetch nobody asked
 /// for (`unasked`), git's own settings: those that write remote branches, by a name git takes as it is.
-fn wanted(remotes: &[RemoteFetch], auto: bool, unasked: bool) -> Vec<String> {
+fn wanted(remotes: &[RemoteFetch], auto: bool, unasked: bool) -> Vec<RemoteFetch> {
     remotes
         .iter()
         .filter(|remote| auto || (unasked && remote.prunes))
         .filter(|remote| remote.name_is_whole() && !remote.name.trim_start().starts_with('-'))
         .filter(|remote| {
-            let into = |spec: &String| {
-                writes_remote_branches(spec) && spec.contains(&format!(":{REMOTE_BRANCHES}"))
-            };
-            remote.specs.iter().any(into)
+            remote
+                .specs
+                .iter()
+                .any(|spec| into_remote_branches(spec).is_some())
         })
-        .map(|remote| remote.name.clone())
+        .cloned()
         .collect()
 }
 
@@ -393,16 +427,19 @@ pub(super) fn stale_branches(root: &str, names: &[&str]) -> AppResult<String> {
                 .to_string(),
         ));
     };
-    let (more, plain): (Vec<&str>, Vec<&str>) = names.iter().partition(|name| {
-        let of_that_name = |remote: &&RemoteFetch| remote.name == **name;
-        (remotes.iter().find(of_that_name)).is_some_and(|remote| !remote.only_remote_branches())
-    });
+    let (mut more, mut plain) = (Vec::new(), Vec::new());
+    for name in names {
+        match remotes.iter().find(|remote| remote.name == *name) {
+            Some(remote) if !remote.only_remote_branches() => more.push(remote),
+            _ => plain.push(*name),
+        }
+    }
     let mut out = String::new();
     if !plain.is_empty() {
         out = git_exec(root, &[&["remote", "prune"][..], &plain].concat())?;
     }
-    for name in more {
-        for branch in forget_stale_branches(root, &[], name, true)? {
+    for remote in more {
+        for branch in forget_stale_branches(root, &[], remote, true)? {
             out += &format!(" * [pruned] {branch}\n");
         }
     }
@@ -411,15 +448,22 @@ pub(super) fn stale_branches(root: &str, names: &[&str]) -> AppResult<String> {
 
 /// Deletes the remote branches `remote` no longer has, moves none, and returns them (`origin/gone`): what
 /// `git remote prune --dry-run` names, but for the tags, notes and branches of this repository its settings
-/// write too. One git process, that asks the remote; a second only with something to delete. `asks`:
-/// git may ask for a password.
+/// write too, and the branches of another remote, which a mirror (`refs/*`) has it name. One git process,
+/// that asks the remote; a second only with something to delete. `asks`: git may ask for a password.
 fn forget_stale_branches(
     root: &str,
     before: &[&str],
-    remote: &str,
+    remote: &RemoteFetch,
     asks: bool,
 ) -> AppResult<Vec<String>> {
-    let look = [before, &["remote", "prune", "--dry-run", remote]].concat();
+    if !remote
+        .specs
+        .iter()
+        .any(|spec| into_remote_branches(spec).is_some())
+    {
+        return Ok(Vec::new());
+    }
+    let look = [before, &["remote", "prune", "--dry-run", &remote.name]].concat();
     let said = match asks {
         true => git_exec(root, &look)?,
         false => crate::git::exec::git_exec_without_prompts(root, &look)?,
@@ -429,6 +473,7 @@ fn forget_stale_branches(
         .lines()
         .filter_map(|line| line.trim_start().strip_prefix("* [would prune] "))
         .filter(|name| !name.starts_with("refs/") && !name.contains('\u{FFFD}'))
+        .filter(|name| remote.writes_branch(name))
         .map(str::to_string)
         .collect();
     if !gone.is_empty() {
@@ -508,7 +553,9 @@ mod tests {
     #[test]
     fn sync_fetch__asks_first_only_of_a_remote_it_does_not_prune() {
         let first = |remotes: &[RemoteFetch], auto, unasked| {
-            Pruning::decided(remotes, auto, unasked).first.join(" ")
+            let first = Pruning::decided(remotes, auto, unasked).first;
+            let names: Vec<_> = first.into_iter().map(|remote| remote.name).collect();
+            names.join(" ")
         };
         let plain = remote("origin", &[BRANCHES], false, false);
         let tags_too = remote(

@@ -20,8 +20,10 @@ Brings every remote's branches and tags up to date without touching the local br
 - **Plan**: `git fetch --all [--prune]` (`--prune` while `ctrlgit.fetch.autoPrune` is on, and only for what is under
   `refs/remotes/`: a remote whose `remote.<name>.fetch` also writes tags, notes or branches of this repository is left to
   git's own settings, and asked first which branches are gone, `git remote prune --dry-run <name>` with git's prompts off, of
-  which only those under `refs/remotes/` are deleted, `git update-ref --stdin` (`ops::prune`: one process more, two with something
-  to delete, for such a remote alone; a branch left there also stops the fetch once the remote has `a/b` where `a` was); the
+  which only those its own settings write under `refs/remotes/` are deleted, `git update-ref --stdin` (`ops::prune`: one process
+  more, two with something to delete, for such a remote alone, or for each remote of a trusted repository where a submodule keeps
+  git from pruning; a branch left there also stops the fetch once the remote has `a/b` where `a` was. One that needs an answer or
+  can't be reached keeps its branches, and *Prune Stale Branches* takes them); the
   others then get `-c remote.<name>.prune=true` in its place; with `fetch.pruneTags`,
   `-c remote.<name>.pruneTags=false`, but where git's own settings prune), then `git ls-remote --tags
   <remote>` for each remote, for `tag.remote-tags`: also when the fetch failed for one remote (*could not fetch

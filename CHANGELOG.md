@@ -167,9 +167,9 @@ and stops if the section is missing.
 - **A fetch no longer deletes a tag, a note or a branch that is only here.** With *Auto-Prune* on, as it is from the start, and
   `fetch.pruneTags` in your Git settings, or a remote that also fetches tags, notes or branches of yours, every fetch, the one
   every few minutes too, deleted those never pushed and said nothing. CtrlGit now asks Git to forget only the remote branches the
-  remote no longer has, in the submodules too; *Prune Stale Branches* and *Prune All Remotes* do the same. With both `fetch.prune`
-  and `fetch.pruneTags` on in your Git settings, *Fetch* and *Pull* still delete a tag you never pushed, as Git does; the background
-  fetch does not.
+  remote no longer has, in the submodules too; *Prune Stale Branches* and *Prune All Remotes* do the same. With `fetch.prune`
+  on in your Git settings, and `fetch.pruneTags` too or a remote that also fetches tags, notes or branches of yours, *Fetch* and
+  *Pull* still delete those you never pushed, as Git does; the background fetch does not.
 - **Work in a submodule no longer goes away with an action on the repository around it.** With `submodule.recurse=true` in the
   Git settings, a merge or a pull Git refused, *Abort* and *Skip* took every submodule back to its last commit, with the
   uncommitted changes in it, and said nothing: they now leave the submodules alone. A checkout, *Reset Local to Here*, *Undo* or
