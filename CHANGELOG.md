@@ -13,6 +13,8 @@ and stops if the section is missing.
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-28
+
 What you will notice most:
 
 - With a merge, a rebase or a cherry-pick stopped, what would end it unsaid (*Stash*, *Reset*, *Pull*…) is off and says how to go on.
@@ -5860,7 +5862,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.35.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.36.0...HEAD
+[0.36.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.34.1...v0.35.0
 [0.34.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.34.0...v0.34.1
 [0.34.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.33.0...v0.34.0
