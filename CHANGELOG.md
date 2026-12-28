@@ -13,7 +13,7 @@ and stops if the section is missing.
 
 ## [Unreleased]
 
-## [0.36.0] - 2026-12-28
+## [0.36.0] - 2026-12-29
 
 What you will notice most:
 
