@@ -345,6 +345,21 @@ fn commit_split(root: &str) -> bool {
     })
 }
 
+/// Whether the rebase is stopped at a `break`, or at an `exec` of the plan's that failed: git then
+/// refuses staged changes (2.39 with words of a file it could not open). Not at a reword of CtrlGit's
+/// whose amend failed, which takes them. Two reads.
+fn after_a_command(root: &str) -> bool {
+    crate::git::gitdir::resolve_git_dirs(Path::new(root)).is_some_and(|dirs| {
+        let merge = dirs.git_dir.join("rebase-merge");
+        step_applied_in(&dirs.git_dir)
+            && matches!(
+                last_step_begun(&merge).as_deref(),
+                Some("break" | "b" | "exec" | "x")
+            )
+            && crate::interactive_rebase::failed_reword(root, &merge).is_none()
+    })
+}
+
 /// The command of the last step git began in the rebase whose folder is `merge`: the first word of
 /// the last line of its `done`.
 pub(super) fn last_step_begun(merge: &Path) -> Option<String> {
@@ -681,6 +696,13 @@ fn continue_operation_with(
             "Nothing was continued: the commit was taken apart (or another one made) at this stop, \
              and git does not know which commit the staged changes are for. Commit them, then \
              Continue."
+                .to_string(),
+        ));
+    }
+    if kind == "rebase" && after_a_command(root) && has_staged_changes(root) {
+        return Err(AppError::Refused(
+            "Nothing was continued: changes are staged, and git does not know which commit they are \
+             for. Commit them, then Continue."
                 .to_string(),
         ));
     }
@@ -1121,6 +1143,26 @@ fn is_made(root: &str, merge: &Path, commit: &str) -> bool {
         )
     });
     replayed || moved_since(root, &merge.join("done"))
+}
+
+/// Whether git was stopped, not by itself, with the pick it did last in the branch and what follows it
+/// (the `exec` of a reword) still to do. Never at a stop of its own (`stopped-sha`), nor for a pick git
+/// could not start (`REBASE_HEAD`) and the user took off the list.
+pub(crate) fn last_pick_is_made(root: &str, merge: &Path) -> bool {
+    let done = std::fs::read_to_string(merge.join("done")).unwrap_or_default();
+    let Some((_, commit)) = todo_commands(&done)
+        .last()
+        .and_then(|(_, line)| pick_of(line))
+    else {
+        return false;
+    };
+    if merge.join("stopped-sha").exists() {
+        return false;
+    }
+    is_rewritten(merge, commit)
+        || merge.parent().is_some_and(|git_dir| {
+            own_ref(root, git_dir, "REBASE_HEAD").is_none_or(|id| !same_commit(&id, commit))
+        }) && is_made(root, merge, commit)
 }
 
 /// Whether `HEAD` moved after `file` was written. Seconds, as the reflog has them: within the same one,
@@ -1985,9 +2027,11 @@ fn abort_operation_as(
 /// apply` until it stops, and git leaves no sign of it: the question says so ([`WorkingTreePreview::half_made_rebase`]).
 fn end_half_made_rebase(root: &str) -> AppResult<()> {
     let autostash = crate::git::gitdir::resolve_git_dirs(Path::new(root)).is_some_and(|dirs| {
-        ["rebase-merge", "rebase-apply"]
-            .iter()
-            .any(|folder| dirs.git_dir.join(folder).join("autostash").is_file())
+        ["rebase-merge", "rebase-apply"].iter().any(|folder| {
+            // Empty: git was stopped, or had no room, as it wrote it, before it touched the files.
+            let file = dirs.git_dir.join(folder).join("autostash");
+            crate::git::gitdir::id_in_file(&file).is_some()
+        })
     });
     let ended = git_exec(root, &["rebase", "--quit"]).map(|_| ());
     crate::interactive_rebase::clean_rebase_work_dir(root);

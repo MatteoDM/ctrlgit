@@ -737,7 +737,7 @@ pub(crate) fn reschedule_failed_reword(root: &str, rebase_dir: &Path) {
 /// todo list, would amend the commit before, one the plan never named (a commit of the branch
 /// rebased onto, maybe pushed). Called before a *Skip*, and before a *Continue* with nothing staged,
 /// which git takes for a commit dropped. Not when the commit is there already, committed by hand at
-/// the stop, nor for a command of the user's own.
+/// the stop or by git, stopped (*Cancel*) before the `exec`; nor for a command of the user's own.
 pub(crate) fn drop_the_reword_of_a_commit_left_out(root: &str, rebase_dir: &Path) {
     let read = |name: &str| std::fs::read_to_string(rebase_dir.join(name)).unwrap_or_default();
     let done = read("done");
@@ -753,7 +753,10 @@ pub(crate) fn drop_the_reword_of_a_commit_left_out(root: &str, rebase_dir: &Path
         return;
     };
     let ours = reword_file(line).is_some();
-    if !ours || crate::ops::stopped_commit_is_head(root, rebase_dir) {
+    if !ours
+        || crate::ops::stopped_commit_is_head(root, rebase_dir)
+        || crate::ops::last_pick_is_made(root, rebase_dir)
+    {
         return;
     }
     let _ = std::fs::write(

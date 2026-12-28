@@ -102,7 +102,9 @@ commit being made, the conflicted, resolved and unstaged files, and the buttons 
   changes, stay here** (`git commit` with the message above; the rebase stays: a commit split in two is made of such
   commits), and once `HEAD` is no longer the commit stopped at, *Commit them first, with "Commit staged changes, stay here" below, then Continue Rebase.* under the
   staged files; where git was stopped as it applied a commit, *Git was stopped while it was applying commit <hash>: it is not
-  in the branch yet. Discard the files it left, if any, then Continue applies it again.*, with no summary to write; for a patch, never *All conflicts resolved*, which git does not tell: *Nothing of this patch is staged: …*,
+  in the branch yet. Discard the files it left, if any, then Continue applies it again.*, with no summary to write; at a `break`, or
+  after a command of the plan (`exec`) that failed, *The plan stops here, or a command of it failed. Continue goes on with the rest of
+  it.*, no summary to write and no word of conflicts (*Commit them first, …* with files staged); for a patch, never *All conflicts resolved*, which git does not tell: *Nothing of this patch is staged: …*,
   or *No conflict is left. Continue Patch commits the staged files as this patch, with its author and message.*; **Skip commit <hash>** / **Skip this commit** / **Skip this
   patch** (not for a merge, `operation.skip`); the lists **Conflicted Files** (*Mark all resolved*, *Open in Merge
   Editor*, *Mark resolved*), **Resolved Files** (*Restart conflicts*), **Unstaged Files** (*Stage all*); the finish
@@ -182,7 +184,8 @@ message typed in the panel.
 - **Commands**: `PaletteCommand::ContinueOperation` (*Git: Continue Merge / Rebase / Cherry-pick / Revert*; during a
   merge *Git: Commit and Merge*, otherwise *Git: Continue Rebase*, *Git: Continue Drop*, …).
 - **Offered when**: an operation is in progress and no file is left in conflict; the panel's button also needs a
-  summary for a merge.
+  summary, but at a `break` or after a command of the plan that failed (`operation_panel::after_a_command`), where no commit
+  waits for one.
 - **Asks**: nothing, but at a commit of a rebase with nothing in conflict and nothing staged (its changes discarded, or
   resolved to nothing): git would leave it out of the branch without a word, so it asks what `operation.skip` asks.
 - **Plan**: a merge: `git commit --cleanup=whitespace -F -` with the typed message on standard input, or `git commit
@@ -241,7 +244,8 @@ message typed in the panel.
   step of this rebase, and it can't go on safely. Abort goes back to where the rebase started.* (a `squash`, `fixup`,
   `merge` or `reset`), or *… Git was stopped before it had applied any commit. Abort ends the rebase and gives the
   uncommitted changes it had set aside back; …*, or *… Git was stopped between two steps of this rebase, and one of them is
-  in neither of its lists: …* (told by the count git keeps, but after an `exec` or a `break`); the button is off. With files changed
+  in neither of its lists: …* (told by the count git keeps, but after an `exec` or a `break`); the button is off. With files staged after a command of the plan or at a `break`: *Nothing was
+  continued: changes are staged, and git does not know which commit they are for. Commit them, then Continue.* With files changed
   where it is to apply a commit again: *Nothing was continued: commit <hash> is to be applied again, and files are
   changed. Discard them first: …*. At a commit of a series of cherry-picks or reverts that was not applied (a changed file kept it from
   starting, its changes were discarded, or it has nothing left to change; not one a hook refused, which waits staged): *Nothing was continued: commit <hash> is not applied (…), and git would leave
@@ -254,7 +258,11 @@ message typed in the panel.
   except a merge).
 - **Uses**: `operation.panel`, `operation.continue-without-hooks`, `operation.skip`, `operation.stale-lock-file`,
   `conflict.resolve`.
-- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operation_continue__skip_and_abort_look_at_what_is_left`,
+- **Tested by**: `crates/ctrlgit-core/tests/rebase_cut.rs::operation_continue__operation_skip__a_reword_not_done_yet_keeps_its_message`,
+  `rebase_cut.rs::operation_continue__a_reword_cancelled_in_the_post_commit_hook_keeps_its_message`,
+  `rebase_cut.rs::operation_continue__staged_files_after_a_command_of_the_plan_are_refused_with_the_way_out`,
+  `app/e2e_tests/stop_view.rs::operation_continue__e2e_after_a_command_of_the_plan_needs_no_message`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operation_continue__skip_and_abort_look_at_what_is_left`,
   `crates/ctrlgit-core/tests/rebase_cut.rs::operation_continue__applies_the_commit_git_was_stopped_in`,
   `rebase_cut.rs::operation_continue__asks_to_discard_the_files_of_the_commit_it_applies_again`,
   `rebase_cut.rs::operation_continue__after_an_amend_at_an_edit_stop_keeps_the_next_commit`,
@@ -323,6 +331,9 @@ Acceptance:
 - [ ] With every Git from 2.39, a rebase step a `prepare-commit-msg` hook refused is committed once by Continue after
       the hook is gone, also after a `git rebase --continue` refused in a terminal, and with a fix staged on a file
       the step adds (with Git 2.39 not after that terminal continue).
+- [ ] After *Cancel* between the commit of a *Reword* and the change of its message, **Continue Rebase** gives it the
+      new message.
+- [ ] At a failed **+ exec**, **Continue Rebase** is on with no summary typed and goes to the end.
 
 ### `operation.continue-without-hooks` — Continue without hooks
 
@@ -396,7 +407,8 @@ goes on with the next one.
   its line taken off the todo list first: only that step, recognized as `operation.continue-operation` does (nothing
   staged needed), never a second pick of the same commit next. Left to git: with Git 2.39, after a `git rebase
   --continue` refused in a terminal, the step is not recognized and `--skip` picks it again. The reword of a commit
-  skipped goes with it (its `exec` line is taken off the todo list), or it would amend the commit before.
+  skipped goes with it (its `exec` line is taken off the todo list), or it would amend the commit before; not that of a commit
+  already made, git stopped before it changed the message (`ops::last_pick_is_made`), which gets it.
 - **Thread**: *background*, on the repository's serial worker; cancellable.
 - **Danger**: Destructive, because the commit's changes and their resolution are dropped, and with them the changes
   `operation.abort` names, which go to the bin first; always asked. Refused as `operation.continue-operation` where a
@@ -410,7 +422,8 @@ goes on with the next one.
   in the branch. Continue goes on*, *Git was stopped where this rebase can't go on: Abort ends it*. Core: *A <kind> has no commit to
   skip.*, and *Nothing to skip: …* as above; a failure: **Could not skip commit <hash>: <error>**.
 - **Uses**: `operation.panel`.
-- **Tested by**: `crates/ctrlgit-core/tests/leaving_an_operation.rs::operation_skip__one_that_stops_at_the_next_commit_is_no_failed_discard`,
+- **Tested by**: `crates/ctrlgit-core/tests/rebase_cut.rs::operation_continue__operation_skip__a_reword_not_done_yet_keeps_its_message`,
+  `crates/ctrlgit-core/tests/leaving_an_operation.rs::operation_skip__one_that_stops_at_the_next_commit_is_no_failed_discard`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operation_skip__looks_at_what_it_goes_back_to`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operation_continue__skip_and_abort_look_at_what_is_left`,
   `tests/interrupted_ops.rs::skipping_drops_the_conflicting_commit_of_a_rebase_and_refuses_a_merge`,
@@ -517,7 +530,8 @@ Stops the operation and puts the branch, the index and the files back as they we
   A `git am` stopped inside a stop of a rebase is the operation shown, and the one aborted; the rebase is there again
   after it, as for git.
 - **Uses**: `operation.panel`, `operation.banner`.
-- **Tested by**: `crates/ctrlgit-core/tests/ended.rs::operation_abort__a_merge_git_had_made_stays_and_the_changes_too`,
+- **Tested by**: `crates/ctrlgit-core/src/ops/hidden_autostash.rs::rebase_onto__changes_git_had_not_set_aside_yet_are_never_said_to_be_in_the_stash`,
+  `crates/ctrlgit-core/tests/ended.rs::operation_abort__a_merge_git_had_made_stays_and_the_changes_too`,
   `crates/ctrlgit-core/tests/leaving_an_operation.rs::operation_abort__on_generated_repositories_loses_only_what_it_named`,
   `leaving_an_operation.rs::operation_abort__what_was_staged_meanwhile_is_named_and_goes_to_the_bin`,
   `leaving_an_operation.rs::operation_abort__names_nothing_when_only_the_operation_changed_files`,

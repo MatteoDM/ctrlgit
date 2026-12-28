@@ -223,6 +223,7 @@ fn end_a_rebase_never_begun(root: &str, git_dir: &Path) -> Option<String> {
     if !crate::git::gitdir::rebase_half_made(git_dir) || super::checked_out(root).branch.is_none() {
         return None;
     }
+    // Empty when git was stopped, or had no room, as it wrote it: the files are changed only after that.
     let id = ["rebase-merge/autostash", "rebase-apply/autostash"]
         .iter()
         .find_map(|file| crate::git::gitdir::id_in_file(&git_dir.join(file)));
@@ -339,4 +340,53 @@ pub(crate) fn keeping_the_autostash<T>(
             error => AppError::General(format!("{error}\n{now}")),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
+    use super::*;
+
+    /// git stopped, or with no room left, as it wrote which stash it had made: the files are as they were,
+    /// and nothing is in the list. Said to be there, with *discard what is left in the files*, the changes
+    /// were lost by whoever did so.
+    #[test]
+    fn rebase_onto__changes_git_had_not_set_aside_yet_are_never_said_to_be_in_the_stash() {
+        for ended_by_abort in [false, true] {
+            let me = std::env::temp_dir().join(format!(
+                "ctrlgit_no_autostash_{ended_by_abort}_{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&me);
+            std::fs::create_dir_all(&me).unwrap();
+            let root = me.to_str().unwrap();
+            for args in [
+                &["init", "-q", "-b", "main"][..],
+                &["config", "user.name", "Test"],
+                &["config", "user.email", "test@example.invalid"],
+                &["config", "core.autocrlf", "false"],
+                &["commit", "-q", "--allow-empty", "-m", "base"],
+            ] {
+                git_exec(root, args).unwrap();
+            }
+            std::fs::write(me.join("a.txt"), "one\n").unwrap();
+            git_exec(root, &["add", "a.txt"]).unwrap();
+            git_exec(root, &["commit", "-qm", "one"]).unwrap();
+            std::fs::write(me.join("a.txt"), "mine\n").unwrap();
+            std::fs::create_dir_all(me.join(".git/rebase-merge")).unwrap();
+            std::fs::write(me.join(".git/rebase-merge/autostash"), "").unwrap();
+
+            if ended_by_abort {
+                super::super::abort_operation(root, "rebase").unwrap();
+            } else {
+                assert_eq!(end_a_rebase_never_begun(root, &me.join(".git")), None);
+            }
+
+            assert!(!me.join(".git/rebase-merge").exists(), "it is over");
+            assert_eq!(git_exec(root, &["stash", "list"]).unwrap(), "");
+            assert_eq!(std::fs::read_to_string(me.join("a.txt")).unwrap(), "mine\n");
+            let _ = std::fs::remove_dir_all(&me);
+        }
+    }
 }
