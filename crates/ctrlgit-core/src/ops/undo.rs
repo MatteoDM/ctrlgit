@@ -60,6 +60,8 @@ fn parse_checkout_entry(entry: &str) -> Option<(&str, &str)> {
 /// Checks out the branch a checkout entry moved away from, recording `tag` in the reflog. A
 /// file git could not replace makes it an error naming it ([`checkout_step`]).
 fn reverse_checkout(root: &str, from: &str, to: &str, tag: &str) -> AppResult<()> {
+    // Read in the reflog: what no branch can be named is no branch.
+    not_an_option(from, "branch or commit")?;
     let message = format!("checkout: moving from {to} to {from} {tag}");
     let back = if tag == UNDO_TAG { " back" } else { "" };
     let whose = if from.len() >= 7 && from.chars().all(|c| c.is_ascii_hexdigit()) {

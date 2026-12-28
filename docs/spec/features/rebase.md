@@ -65,7 +65,9 @@ Replays the commits of the branch checked out on top of another branch or a comm
   (`rebase.update-refs`) and `rebase.autoStash`.
 - **Uses**: `rebase.update-refs`, `merge.preview-conflicts`, `branch.checkout`, `operation.panel`,
   `hooks.retry-without-hooks`, `sync.force-push`.
-- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::rebase_onto__follows_the_commits_git_replays_in_its_order`,
+- **Tested by**: `crates/ctrlgit-core/tests/state_files.rs::rebase_onto__files_set_aside_come_back_in_the_working_tree_alone`,
+  `state_files.rs::rebase_onto__files_set_aside_do_not_come_back_as_git_s_own_or_as_hooks`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::rebase_onto__follows_the_commits_git_replays_in_its_order`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::rebase_onto__with_the_merges_made_again_looks_where_each_side_starts`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::rebase_onto__refuses_a_file_where_a_repository_is_on_the_way`,
   `app/e2e_tests/rewrite.rs::e2e_rebase_local_branch_onto_remote_branch_via_dnd`,

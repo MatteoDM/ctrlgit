@@ -247,9 +247,11 @@ Adds a glob pattern to `.gitattributes` so that matching files are stored in LFS
 - **Danger**: None (`.gitattributes` changes, to commit).
 - **Undo**: not by Undo; each is the other's reverse.
 - **After**: *Tracking '<pattern>' in Git LFS (.gitattributes)*; *Untracked '<pattern>' from Git LFS*.
-- **Refuses**: *Failed to track '<pattern>': <error>*; *Untrack failed: <error>*.
+- **Refuses**: *Failed to track '<pattern>': <error>*; *Untrack failed: <error>*. A `.gitattributes` that is a link, which git does not
+  follow, with nothing written: *Nothing was tracked: '.gitattributes' is a link here, …*.
 - **Uses**: `changes.stage`, `commit.create`.
-- **Tested by**: `crates/ctrlgit-core/src/ops/rerere_and_lfs_tests.rs::test_rerere_and_lfs_queries`,
+- **Tested by**: `crates/ctrlgit-core/tests/state_files.rs::lfs_track__a_gitattributes_that_is_a_link_is_refused`,
+  `crates/ctrlgit-core/src/ops/rerere_and_lfs_tests.rs::test_rerere_and_lfs_queries`,
   `rerere_and_lfs_tests.rs::lfs_untrack__the_lines_of_a_quoted_pattern_go_and_the_others_stay`,
   `crates/ctrlgit-core/tests/lfs_ops.rs::lfs_track__keeps_the_lines_of_a_gitattributes_the_sparse_checkout_left_out`.
 

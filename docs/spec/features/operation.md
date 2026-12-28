@@ -258,7 +258,8 @@ message typed in the panel.
   except a merge).
 - **Uses**: `operation.panel`, `operation.continue-without-hooks`, `operation.skip`, `operation.stale-lock-file`,
   `conflict.resolve`.
-- **Tested by**: `crates/ctrlgit-core/tests/rebase_cut.rs::operation_continue__operation_skip__a_reword_not_done_yet_keeps_its_message`,
+- **Tested by**: `crates/ctrlgit-core/tests/state_files.rs::operation_continue__a_message_kept_in_another_folder_is_not_the_reword_s`,
+  `crates/ctrlgit-core/tests/rebase_cut.rs::operation_continue__operation_skip__a_reword_not_done_yet_keeps_its_message`,
   `rebase_cut.rs::operation_continue__a_reword_cancelled_in_the_post_commit_hook_keeps_its_message`,
   `rebase_cut.rs::operation_continue__staged_files_after_a_command_of_the_plan_are_refused_with_the_way_out`,
   `app/e2e_tests/stop_view.rs::operation_continue__e2e_after_a_command_of_the_plan_needs_no_message`,

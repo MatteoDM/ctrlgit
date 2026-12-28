@@ -2385,8 +2385,9 @@ pub fn integrate_and_replace(
     // kept empty when continued, as the picks that did not stop ([`INTEGRATE_MARKER`]).
     let marker = crate::git::gitdir::resolve_git_dirs(std::path::Path::new(root))
         .map(|dirs| dirs.git_dir.join(INTEGRATE_MARKER));
-    if let Some(marker) = &marker {
-        let _ = std::fs::write(marker, format!("{}\n", commits.join("\n")));
+    if let Some(folder) = marker.as_deref().and_then(Path::parent) {
+        let ids = format!("{}\n", commits.join("\n"));
+        let _ = crate::git::gitdir::write_own_file(folder, INTEGRATE_MARKER, &ids);
     }
     let picked = super::cherry_pick_recording_origin(root, commits);
     // Refused before it started (something staged): there is nothing the marker is about.

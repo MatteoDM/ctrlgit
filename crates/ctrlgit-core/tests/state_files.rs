@@ -168,6 +168,53 @@ fn operation_continue__a_message_kept_in_another_folder_is_not_the_reword_s() {
     }
 }
 
+/// Nor is that folder one a link leads to.
+#[test]
+fn operation_continue__a_message_kept_through_a_link_is_not_the_reword_s() {
+    let (area, me) = repository("message_link");
+    let other = area.0.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("message-0"), "another\n").unwrap();
+    link_to_folder(&other, &me.join(".git/ctrlgit-rebase"));
+    let head = git(&me, &["rev-parse", "HEAD"]);
+    let message = me.join(".git/ctrlgit-rebase/message-0");
+    let line = format!(
+        "exec GIT_REFLOG_ACTION='rebase (reword)' git commit --amend --allow-empty \
+         --cleanup=whitespace --no-verify -F '{}'",
+        message.to_string_lossy().replace('\\', "/")
+    );
+    stopped_rebase(&me, &format!("pick {head} two\n{line}\n"), &head);
+    state(&me, "rebase-merge/message", "two\n");
+    let detail = ops::operation_detail(me.to_str().unwrap(), "rebase").expect("a rebase");
+    assert_eq!(detail.message.as_deref(), Some("two"));
+}
+
+/// The reflog names what a checkout moved from: a name no branch can have is refused, and the changes
+/// that are not committed stay.
+#[test]
+fn undo_undo__a_checkout_from_a_name_no_branch_can_have_is_refused() {
+    let (_area, me) = repository("undo_name");
+    let head = git(&me, &["rev-parse", "HEAD"]);
+    let log = me.join(".git/logs/HEAD");
+    let text = std::fs::read_to_string(&log).unwrap();
+    let entry = "checkout: moving from -x to main";
+    std::fs::write(
+        &log,
+        format!("{text}{head} {head} Test <test@example.com> 1700000000 +0000\t{entry}\n"),
+    )
+    .unwrap();
+    std::fs::write(me.join("a.txt"), "not committed\n").unwrap();
+    let refused = ops::undo(me.to_str().unwrap()).expect_err("refused");
+    assert!(
+        refused.to_string().contains("'-x' is not a valid"),
+        "{refused}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(me.join("a.txt")).unwrap(),
+        "not committed\n"
+    );
+}
+
 #[test]
 fn operation_abort__a_starting_commit_that_is_not_an_object_id_is_ignored() {
     let word = "--not-an-id";
@@ -267,6 +314,8 @@ fn rebase_onto__files_set_aside_come_back_in_the_working_tree_alone() {
         ".GIT/new",
         "sub/.git/new",
         "git~1/new",
+        ".git:x/new",
+        ".git::$INDEX_ALLOCATION/new",
         "a//b",
         ".",
     ];
@@ -331,6 +380,42 @@ fn rebase_onto__files_set_aside_are_not_looked_for_through_a_link() {
     link_to_folder(&there, &me.join(".git/ctrlgit-set-aside"));
     ctrlgit_core::restore_set_aside(root).unwrap();
     assert!(intact());
+}
+
+/// The Git folder may have another name in the working tree, which a `.git` file says: nothing comes back
+/// into it. Nor among the hooks, from another run: such a file stays aside, and is named; a list this
+/// CtrlGit wrote comes back whole (`rebase_untracked_in_the_way.rs`).
+#[test]
+fn rebase_onto__files_set_aside_do_not_come_back_as_git_s_own_or_as_hooks() {
+    let (_area, me) = repository("aside_store");
+    let root = me.to_str().unwrap();
+    std::fs::rename(me.join(".git"), me.join("store")).unwrap();
+    std::fs::write(me.join(".git"), "gitdir: store\n").unwrap();
+    let run = me.join("store/ctrlgit-set-aside/1");
+    for file in ["Store/extra/new", "store/extra/new"] {
+        std::fs::create_dir_all(run.join("files").join(file).parent().unwrap()).unwrap();
+        std::fs::write(run.join("files").join(file), "set aside\n").unwrap();
+    }
+    std::fs::write(run.join("list"), "store/extra/new\0").unwrap();
+    let restored = ctrlgit_core::restore_set_aside(root).unwrap();
+    assert_eq!(restored.put_back, 0);
+    assert!(!me.join("store/extra").exists());
+
+    for folder in [".githooks", "./.githooks/", ".GitHooks"] {
+        let (_area, me) = repository("aside_hooks");
+        let root = me.to_str().unwrap();
+        git(&me, &["config", "core.hooksPath", folder]);
+        let files = ["b.txt", ".githooks/pre-commit"];
+        let run = set_aside(&me, &files, &files);
+        let restored = ctrlgit_core::restore_set_aside(root).unwrap();
+        assert_eq!(restored.put_back, 1, "{folder}");
+        assert!(me.join("b.txt").is_file());
+        assert!(!me.join(".githooks").exists(), "{folder}");
+        assert!(run.join("files/.githooks/pre-commit").is_file());
+        let said = restored.kept.expect("said");
+        assert!(said.contains("'.githooks/pre-commit'"), "{said}");
+        assert!(said.contains("Git would run them as hooks"), "{said}");
+    }
 }
 
 /// CtrlGit stopped between the list and the first file moved: the run holds nothing, and goes.
@@ -440,4 +525,37 @@ fn changes_add_to_gitignore__a_gitignore_that_is_a_link_is_refused() {
     let said = refused.expect_err("refused").to_string();
     assert!(said.contains("is a link"), "{said}");
     assert_eq!(std::fs::read_to_string(&there).unwrap(), "there\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn lfs_track__a_gitattributes_that_is_a_link_is_refused() {
+    let (area, me) = repository("attributes_link");
+    let there = area.0.join("there.txt");
+    std::fs::write(&there, "there\n").unwrap();
+    std::os::unix::fs::symlink(&there, me.join(".gitattributes")).unwrap();
+    let refused = ops::lfs_track(me.to_str().unwrap(), "*.psd").expect_err("refused");
+    assert!(refused.to_string().contains("is a link"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&there).unwrap(), "there\n");
+}
+
+/// The list of the remote tags is read with the state: what is no file is never waited on.
+#[cfg(unix)]
+#[test]
+fn repo_refresh__a_list_of_remote_tags_that_is_no_file_is_not_waited_on() {
+    let (_area, me) = repository("tags_fifo");
+    std::fs::create_dir_all(me.join(".git/ctrlgit")).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(me.join(".git/ctrlgit/remote-tags"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let (done, wait) = std::sync::mpsc::channel();
+    let root = me.to_str().unwrap().to_string();
+    std::thread::spawn(move || {
+        read(&root);
+        let _ = done.send(());
+    });
+    wait.recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the repository is read");
 }

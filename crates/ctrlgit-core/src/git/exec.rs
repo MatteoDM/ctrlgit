@@ -1467,7 +1467,8 @@ fn refuse_options_never_given(args: &[&str]) -> AppResult<()> {
             | "rev-list"
             | "shortlog"
             | "show"
-    );
+            | "whatchanged"
+    ) || (args[at] == "stash" && matches!(args.get(at + 1), Some(&"show" | &"list")));
     let starts = matches!(
         args[at],
         "archive" | "clone" | "fetch" | "ls-remote" | "pull" | "push" | "remote" | "submodule"
@@ -2927,6 +2928,7 @@ mod tests {
             &["ls-remote", "--tags", "--u=x"],
             &["push", "--receive-pack=x", "main"],
             &["push", "--exec=x"],
+            &["stash", "show", "-p", "--output=x"],
         ] {
             assert!(refused(args), "{args:?}");
         }

@@ -834,8 +834,7 @@ fn operation_continue__a_reword_cancelled_in_the_post_commit_hook_keeps_its_mess
     common::write_executable(
         &hook,
         "#!/bin/sh\n[ \"$(git log -1 --format=%s)\" = bin ] || exit 0\n\
-         touch \"$(git rev-parse --git-dir)/running\"\nexec sleep 20\n"
-            .to_string(),
+         touch \"$(git rev-parse --git-dir)/running\"\nexec sleep 20\n",
     );
     let step = |rev: &str, message: Option<&str>| PlanStep {
         hash: repo.git(&["rev-parse", rev]),

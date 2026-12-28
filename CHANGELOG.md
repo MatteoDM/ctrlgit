@@ -224,8 +224,8 @@ and stops if the section is missing.
 - **A file named `HEAD` at the top of a repository, or on Windows and macOS a folder named `head`,** no longer stops *Discard all
   changes*, *Hard Reset*, *Undo*, *Redo*, *Drop Commit*, *Stash Staged Changes Only* and a comparison with `HEAD`: Git asked which of
   the two was meant.
-- **Add to .gitignore** refuses a `.gitignore` that is a link, which Git does not follow: the pattern went into the file it leads
-  to, and nothing was ignored.
+- **Add to .gitignore** and **Track with Git LFS** refuse a `.gitignore` or a `.gitattributes` that is a link, which Git does not
+  follow: the line went into the file it leads to, and changed nothing here.
 - **What CtrlGit reads in a repository's Git directory is checked before it is used**: a value that neither Git nor CtrlGit writes
   there counts as missing.
 - **Import Settings** refuses a JSON file with no setting of CtrlGit in it, such as a `package.json`, which set every preference

@@ -705,7 +705,8 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   repository above; the service's CLI (`gh`, `glab`) does not start there either, nor where the `.git` is empty.
 - **Settings**: `ctrlgit.git.inProcessReads`, `ctrlgit.graph.initialLoadCommits`.
 - **Uses**: `repo.auto-refresh`, `graph.show`, `changes.show`, `pr.list`.
-- **Tested by**: `refresh_ops.rs::full_refresh_runs_no_git_in_an_ordinary_repository`,
+- **Tested by**: `crates/ctrlgit-core/tests/state_files.rs::repo_refresh__a_state_file_with_a_value_that_is_not_an_object_id_is_ignored`,
+  `refresh_ops.rs::full_refresh_runs_no_git_in_an_ordinary_repository`,
   `inproc_vs_cli.rs::repo_refresh__untracked_files_walked_on_several_threads_are_the_ones_git_lists`,
   `inproc_vs_cli.rs::working_tree_status_matches_git`, `inproc_vs_cli.rs::status_follows_show_untracked_files_in_process_and_with_git`,
   `git/untracked_walk.rs::repo_refresh__a_small_index_starts_no_thread_to_walk_for_untracked_files`,

@@ -76,7 +76,8 @@ entry that action left, and refuses anything it cannot put back exactly.
   repository is (a gitlink's folder now): *Undo failed: 'a/' is a Git repository where '<commit>' has a file: …*,
   as `branch.checkout` refuses it, before anything moves.
 - **Uses**: `reflog.show`, `sync.force-push`, `rebase.drop-commits`, `reset.to-commit`.
-- **Tested by**: `crates/ctrlgit-core/tests/named_like_head.rs::undo_undo__undo_redo__find_the_last_action_with_a_file_named_head`,
+- **Tested by**: `crates/ctrlgit-core/tests/state_files.rs::undo_undo__a_checkout_from_a_name_no_branch_can_have_is_refused`,
+  `crates/ctrlgit-core/tests/named_like_head.rs::undo_undo__undo_redo__find_the_last_action_with_a_file_named_head`,
   `crates/ctrlgit-core/tests/sparse_keeps_untracked.rs::undo_undo__of_a_reset_in_a_sparse_checkout_keeps_what_was_written_since`,
   `crates/ctrlgit-core/tests/checkout_refusals.rs::undo_undo__a_checkout_from_a_branch_deleted_since_keeps_the_folder_of_its_name`,
   `checkout_refusals.rs::undo_undo__a_checkout_from_a_commit_and_the_redo_of_a_tag_still_work`,

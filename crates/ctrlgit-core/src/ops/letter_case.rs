@@ -226,8 +226,8 @@ fn refused_by_git(path: &str, windows: bool) -> bool {
 }
 
 fn read_as_the_git_folder(part: &str) -> bool {
-    let part = part.split(':').next().unwrap_or_default();
-    let name = part.trim_end_matches(['.', ' ']);
+    let name = part.split(':').next().unwrap_or_default();
+    let name = name.trim_end_matches(['.', ' ']);
     name.eq_ignore_ascii_case("git~1") || (name.eq_ignore_ascii_case(".git") && name != part)
 }
 

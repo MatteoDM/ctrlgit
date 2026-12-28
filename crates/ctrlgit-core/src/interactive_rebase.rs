@@ -660,6 +660,9 @@ fn stopped_at_reword(rebase_dir: &Path) -> Option<(String, PathBuf)> {
     let path = PathBuf::from(file.trim().trim_matches('\'').replace("'\\''", "'"));
     // The folder of this repository's own rebase, and a file in it: *Continue* writes the message there.
     let folder = rebase_dir.parent()?.join("ctrlgit-rebase");
+    if !std::fs::symlink_metadata(&folder).is_ok_and(|meta| meta.is_dir()) {
+        return None;
+    }
     let real = |folder: &Path| folder.canonicalize().ok();
     let ours = path
         .parent()

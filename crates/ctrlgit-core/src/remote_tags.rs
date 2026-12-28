@@ -8,7 +8,6 @@ use crate::git::exec::{git_exec, git_exec_without_prompts};
 use crate::git::gitdir::resolve_git_dirs;
 use crate::types::{NamedRef, RemoteTag, TagOnRemotes};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// One cached line: (remote, tag name, commit the tag points to).
@@ -39,8 +38,16 @@ pub fn cache_path(root: &Path) -> Option<PathBuf> {
     resolve_git_dirs(root).map(|dirs| dirs.common_dir.join(CACHE_FILE))
 }
 
+/// The text of the cache at `path`, when it is a regular file: read with the state, it never waits on a
+/// FIFO. Hundreds of thousands of tags fit.
+fn read_whole(path: &Path) -> Option<String> {
+    const LIMIT: u64 = 256 << 20;
+    let bytes = crate::contained::read_small_file(path, LIMIT).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
 fn read_cache(root: &Path) -> Cache {
-    let Some(content) = cache_path(root).and_then(|path| fs::read_to_string(path).ok()) else {
+    let Some(content) = cache_path(root).and_then(|path| read_whole(&path)) else {
         return Cache::default();
     };
     let mut cache = Cache::default();
@@ -81,7 +88,7 @@ fn write_cache(root: &Path, mut cache: Cache) -> AppResult<()> {
             .iter()
             .map(|(remote, tag, commit)| format!("{remote}\t{tag}\t{commit}\n")),
     );
-    if fs::read_to_string(&path).ok().as_deref() == Some(content.as_str()) {
+    if read_whole(&path).as_deref() == Some(content.as_str()) {
         return Ok(());
     }
     // Written unasked, after a fetch: never through a link to another file.

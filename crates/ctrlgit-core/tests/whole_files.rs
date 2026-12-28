@@ -388,7 +388,6 @@ const EXCEPTIONS: &[(&str, usize, &str)] = &[
         "the files of a stopped operation, in the Git directory",
     ),
     ("core/ops/patch.rs", 1, "a copy of the index, for a read"),
-    ("core/ops/remote.rs", 1, "a marker in the Git directory"),
     (
         "core/ops/reword.rs",
         2,
