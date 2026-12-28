@@ -3984,7 +3984,8 @@ pub(super) enum InPlace {
     There,
     /// Nothing is there: the file is deleted, or a folder it was in.
     Gone,
-    /// A file or a link is where one of its folders was, or it can't be looked at.
+    /// A file or a link is where one of its folders was, or it can't be looked at: so a name that is not
+    /// UTF-8, read with `\u{fffd}` in it.
     Hidden,
 }
 
@@ -3998,7 +3999,11 @@ pub(super) fn in_place(top: &Path, path: &str) -> InPlace {
         match std::fs::symlink_metadata(&at) {
             Ok(meta) if parts.peek().is_some() && !meta.is_dir() => return InPlace::Hidden,
             Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return InPlace::Gone,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound && !path.contains('\u{fffd}') =>
+            {
+                return InPlace::Gone;
+            }
             Err(_) => return InPlace::Hidden,
         }
     }

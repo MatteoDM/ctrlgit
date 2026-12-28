@@ -2645,7 +2645,7 @@ tiene il commit e fa `reset --hard`. `git am` avviato dentro un rebase è l'oper
 *both in the stash and in the files*).
 
 **Ora** (decisione D32): si rifiuta prima di git, con la via d'uscita; un controllo solo, `ops/in_progress.rs`. A una
-fermata il cui commit è già nel ramo (`edit`, `break`, un `exec` fallito) *Reset*, *Amend* e commit restano: è come si
+fermata il cui commit è già nel ramo (`edit`, `break`, un `exec` fallito) *Reset*, *Amend*, commit e, dal 28/12/2026, *Stash* restano: è come si
 divide un commit. Un bisect non ferma niente.
 
 **Regola**: un comando che muove la storia passa da `refuse_during_an_operation`, o sta fra le eccezioni motivate di

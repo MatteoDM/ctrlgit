@@ -347,6 +347,34 @@ fn branch_checkout__recurse_refuses_over_a_file_where_a_folder_of_the_submodule_
     }
 }
 
+/// The same with a folder whose name is not UTF-8.
+#[cfg(target_os = "linux")]
+#[test]
+fn branch_checkout__recurse_refuses_over_a_file_where_a_folder_not_utf8_was() {
+    use std::os::unix::ffi::OsStrExt;
+    let odd = Path::new("lib").join(std::ffi::OsStr::from_bytes(b"d\xe9"));
+    let area = Area::new("in_its_place_odd");
+    let top = with_submodules(&area.0);
+    for branch in ["main", "moved"] {
+        git(&top, &["checkout", "-q", branch]);
+        std::fs::create_dir_all(top.join(&odd)).expect("folder");
+        std::fs::write(top.join(&odd).join("x"), "x\n").expect("write");
+        commit(&top.join("lib"), "dir");
+        commit(&top, "dir");
+    }
+    git(&top, &["checkout", "-q", "main"]);
+    std::fs::remove_dir_all(top.join(&odd)).expect("the folder, deleted");
+    std::fs::write(top.join(&odd), WORK).expect("write");
+    let refused = ops::checkout(text(&top), "moved")
+        .expect_err("refused")
+        .to_string();
+    assert!(refused.contains("is changed, or not tracked"), "{refused}");
+    assert_eq!(
+        std::fs::read_to_string(top.join(&odd)).expect("there"),
+        WORK
+    );
+}
+
 /// git moves the submodule over an untracked file its new commit has, without a word; one it ignores, or of
 /// another name, or with the same content, is not refused.
 #[test]

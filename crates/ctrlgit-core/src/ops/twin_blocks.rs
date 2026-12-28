@@ -442,14 +442,27 @@ fn staged_and_not(root: &str) -> AppResult<StagedAndNot> {
             "--no-renames",
         ],
     )?;
+    let entries = || listed.split(|byte| *byte == 0);
+    let added: std::collections::HashSet<&[u8]> = entries()
+        .filter_map(|entry| entry.strip_prefix(b"A")?.get(2..))
+        .collect();
+    // Whether one of the folders of `path` is a file or a link now, and staged.
+    let staged_over = |path: &[u8]| {
+        (path.iter().enumerate()).any(|(at, byte)| *byte == b'/' && added.contains(&path[..at]))
+    };
     let mut found = StagedAndNot::default();
-    for entry in listed.split(|byte| *byte == 0) {
+    for entry in entries() {
         let &[staged, not, b' ', ref path @ ..] = entry else {
             continue;
         };
         let name = String::from_utf8_lossy(path);
-        // Not one seen through a link staged where its folder was: git takes the link away first.
-        let there = || in_place(Path::new(root), &name) == InPlace::There;
+        // Not one seen through a link staged where its folder was: git takes the link away first. One that
+        // is not staged stays, and git puts nothing back through it.
+        let there = || match in_place(Path::new(root), &name) {
+            InPlace::There => true,
+            InPlace::Gone => false,
+            InPlace::Hidden => !staged_over(path),
+        };
         if staged == b' ' || (not == b' ' && !(staged == b'D' && there())) {
             continue;
         }

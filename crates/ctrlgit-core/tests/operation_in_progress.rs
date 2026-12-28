@@ -235,6 +235,32 @@ fn stash_save__runs_at_an_edit_stop_and_the_rebase_goes_on() {
     }
 }
 
+/// A `reword` in conflict on the empty commit a rebase with `--root` begins from, resolved: git says there
+/// what it says at an `edit`, but the commit is not in the branch, and *Continue* would leave it out.
+#[test]
+fn stash_save__is_refused_at_a_reword_in_conflict_at_the_root() {
+    let repo = repo();
+    let second = repo.git(&["rev-parse", "HEAD~1"]);
+    let todo = format!("printf 'reword {second}\\npick HEAD\\n' >");
+    let out = common::git()
+        .current_dir(&repo.0)
+        .env("GIT_SEQUENCE_EDITOR", todo)
+        .env("GIT_EDITOR", "true")
+        .args(["rebase", "-i", "--root"])
+        .output()
+        .expect("git");
+    assert!(!out.status.success(), "{out:?}");
+    repo.resolve();
+    repo.write("mine.txt", "mine\n");
+    for staged in [false, true] {
+        repo.refuses("reword", |root| ops::stash_push(root, None, staged, None));
+    }
+    repo.refuses("reword", |root| ops::reset(root, "HEAD", "mixed"));
+    ops::continue_operation(repo.root(), "rebase", Some("m1, reworded")).expect("it goes on");
+    let subjects = repo.git(&["log", "--format=%s"]);
+    assert!(subjects.contains("m1, reworded"), "{subjects}");
+}
+
 /// A commit split with a stash: half of it committed, the rest put aside and back, then committed.
 #[test]
 fn stash_save__puts_the_rest_of_a_split_commit_aside_and_back() {

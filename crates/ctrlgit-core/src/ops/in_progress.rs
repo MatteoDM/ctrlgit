@@ -88,7 +88,14 @@ pub(crate) fn step_applied_in(git_dir: &Path) -> bool {
     };
     match super::operation::last_step_begun(&merge).as_deref() {
         Some("break" | "b" | "exec" | "x") => true,
-        Some("edit" | "e" | "reword" | "r") => merge.join("amend").is_file(),
+        // git writes `amend` too for a `reword` in conflict on the empty commit that a rebase with `--root`
+        // begins from (`squash-onto`): that one is not in the branch.
+        Some("edit" | "e" | "reword" | "r") => {
+            let id = |name: &str| crate::git::gitdir::read_small_text(&merge.join(name));
+            id("amend").is_some_and(|amend| {
+                id("squash-onto").is_none_or(|empty| empty.trim() != amend.trim())
+            })
+        }
         _ => false,
     }
 }

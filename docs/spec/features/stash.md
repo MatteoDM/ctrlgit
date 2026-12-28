@@ -195,7 +195,8 @@ or from the Stash Changes dialog with a message and the choice of including the 
 - **Settings**: `ctrlgit.scm.stashButtons` (*Show Stash and Pop*: the **Stash** and **Pop** buttons),
   `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.show`, `stash.save-staged`, `stash.save-files`, `stash.pop`.
-- **Tested by**: `crates/ctrlgit-core/tests/operation_in_progress.rs::stash_save__runs_at_an_edit_stop_and_the_rebase_goes_on`,
+- **Tested by**: `crates/ctrlgit-core/tests/operation_in_progress.rs::stash_save__is_refused_at_a_reword_in_conflict_at_the_root`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::stash_save__runs_at_an_edit_stop_and_the_rebase_goes_on`,
   `crates/ctrlgit-core/tests/operation_in_progress.rs::stash_save__puts_the_rest_of_a_split_commit_aside_and_back`,
   `app/e2e_tests/stopped_operation.rs::stash_save__e2e_runs_at_an_edit_stop_and_continue_ends_the_rebase`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_toolbar_stash_then_pop_restores_the_change`,

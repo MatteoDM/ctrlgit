@@ -571,6 +571,23 @@ fn stash_save_staged__a_folder_moved_behind_a_link_is_gits_own_stash() {
     assert_eq!(repo.git(&["stash", "list"]).lines().count(), 1);
     assert_eq!(repo.git(&["status", "--porcelain"]), "");
     assert_eq!(repo.read("d/c.txt"), LINES);
+
+    // The link not staged: git saved the stash, then stopped at it, with every file as it was.
+    for ignored in [false, true] {
+        let repo = Repo::new("link_not_staged");
+        repo.commit("d/c.txt", LINES);
+        if ignored {
+            repo.commit(".gitignore", "/d\n/e\n");
+        }
+        repo.git(&["rm", "-r", "-q", "--cached", "d"]);
+        std::fs::rename(repo.0.join("d"), repo.0.join("e")).unwrap();
+        std::os::unix::fs::symlink("e", repo.0.join("d")).unwrap();
+        let why = stash_push(repo.root(), None, true, Some("m"))
+            .unwrap_err()
+            .to_string();
+        assert!(why.starts_with("Nothing was stashed"), "{ignored}: {why}");
+        assert_eq!(repo.git(&["stash", "list"]), "", "{ignored}");
+    }
 }
 
 /// Not refused, and with git's own stash: nothing else changed in the file, or a block that is there once.

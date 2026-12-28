@@ -586,9 +586,13 @@ Tra parentesi, i client che ce l'hanno.
   - w1. con git 2.39.5 cadono due prove, uguali sulla 0.35.0: un merge rifiutato riporta all'ultimo commit la modifica di un file *Assume Unchanged*
     (`refused_merges.rs`, può **perdere lavoro**) e `reword_encodings.rs`. **Fatto quando** la causa è nota e le prove passano, o QA31 dice il
     limite. **S–M**;
+  - un file messo al posto di una cartella di un sottomodulo il cui file è marcato *Assume Unchanged*: con `submodule.recurse` un checkout che sposta il
+    sottomodulo ci scrive sopra senza una parola (c'era già; può **perdere lavoro**, forma rara). **Fatto quando** è rifiutato, come senza il marchio. **S**;
+  - *Stash File…* e *Quick Stash File* nelle liste dei file non si spengono con un'operazione ferma: rifiuta il nucleo dopo il clic (letto; c'era
+    già). **Fatto quando** sono spenti con il motivo. **S**;
   - *Hard Reset* con il Cestino spento, accanto a un programma che scrive di continuo un file non tracciato lì, può fermarsi a metà con l'errore di git
     (*File exists*, 1 volta su 12 in una prova): il nuovo tentativo c'è solo con il Cestino (letto: c'era già). **Fatto quando** riprova anche lì. **S**;
-  - *Stash Staged Changes Only* salva lo stash e poi fallisce con una cartella al posto di un file, tutta in stage, e con un nome non UTF-8 tolto dall'indice
+  - *Stash Staged Changes Only* salva lo stash e poi fallisce con una cartella al posto di un file che non è in stage, e con un nome non UTF-8 tolto dall'indice
     (c'era già). **Fatto quando** lo fa, o è rifiutato prima. **S**;
   - un remoto che scarica anche tag o note, irraggiungibile, fa aspettare il doppio (due tentativi); uno che chiede ogni volta una risposta non toglie i rami
     spariti prima del fetch, e *Prune Stale Branches* li toglie. **Fatto quando** il primo passo non aggiunge attesa. **S–M**;

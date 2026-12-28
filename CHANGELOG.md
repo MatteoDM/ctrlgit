@@ -152,7 +152,7 @@ What you will notice most:
 - **Unstage All during a merge, a cherry-pick or a revert** takes the files out of the staging area and leaves the
   operation, its message and its conflicts as they were. It ended the operation without a word.
 - **A command of a rebase's plan (*+ exec*) that failed no longer asks for a commit message**, which was then ignored, nor speaks of
-  conflicts: *Continue Rebase* goes on at once, at a `break` too. With changed files there it says to commit them, or discard them, first: so it does
+  conflicts: *Continue Rebase* goes on at once, at a `break` too. With changed files there it says to commit, stash or discard them first: so it does
   at an *Edit* stop, in place of Git's *You must edit all merge conflicts*.
 - **Abort of a rebase stopped before it had set your changes aside** no longer says that they are in the stash: they are in the files.
 - **Skip at a rebase's *Edit* stop** is off and says why. It kept the commit, threw your uncommitted changes away and said
