@@ -25,8 +25,8 @@ What you will notice most:
   *Stash*, *Reset* (soft, mixed and hard), *Pull*, *Merge*, *Rebase*, *Fast-forward*, *Cherry-Pick*, *Revert*, *Apply as
   Commit*, *Amend* and *Create fixup!* or *squash! Commit* are off while one is stopped, and say how to get out: *A merge
   is in progress: Continue or Abort it first, then stash*. Git runs most of them, forgets the merge and says nothing: the
-  commit made after had one parent, or the wrong author. A bisect stops none of them. At a rebase's *Edit* stop *Reset*
-  and *Amend* still run, to change or split the commit.
+  commit made after had one parent, or the wrong author. A bisect stops none of them. At a rebase's *Edit* stop *Reset*,
+  *Amend* and *Stash* still run, to change or split the commit, or to put aside what is not for it.
 - **Update a submodule** is refused too while a merge or a rebase is stopped inside it: it was forgotten, and *Continue* in the
   submodule then took commits off its branch.
 - **Pruning the Git LFS cache needs Git LFS 3.5 or newer and a server.** It asks the server for each file before it deletes the copy
@@ -246,8 +246,6 @@ What you will notice most:
 - **On macOS, `⌘Q` quits without asking about work that is not saved** (picks in the merge tool, a rebase plan, the edited
   message of a merge). Close the window instead: that asks.
 - **A commit message being written is lost, without a question, when its tab or CtrlGit is closed**, on every system.
-- **At a rebase's *Edit* stop *Stash* is off**, and *Continue* is refused over a change you do not want in the commit: commit it, or
-  stash it in a terminal, where Git does so without harm.
 - **With a clone that has hooks or commands of its own in one of the folders** (`tools/`, `vendor/`), in a repository you have
   not trusted, a merge, a pull, a rebase or a cherry-pick does not follow a folder that one side renamed, and with
   `submodule.recurse` on a checkout leaves the submodules where they were. Keep such a clone out of the repository's folder.

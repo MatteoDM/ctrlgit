@@ -51,8 +51,8 @@ Acceptance:
 - [ ] Once the file is marked resolved, the button reads **Continue Rebase…**.
 - [ ] A drop stopped on a conflict reads **Drop in progress**, and **Abort**'s hover speaks of the drop.
 - [ ] While it shows, what would end the operation or start another (stash, reset, pull, merge, rebase, cherry-pick,
-      revert, a patch as a commit, *Create fixup! Commit*, *Amend*) is off with the way out (decision D32); a commit and
-      a reset at an `edit` stop are not, and nothing is for a bisect.
+      revert, a patch as a commit, *Create fixup! Commit*, *Amend*) is off with the way out (decision D32); a commit,
+      a reset and a stash at an `edit` stop are not, and nothing is for a bisect.
 - [ ] With no operation and no conflict, no banner is drawn.
 - [ ] A rebase stopped at an `edit` reads *… · stopped at <hash>*, at a `break` *… · nothing to resolve*, never
       *all conflicts resolved*.
@@ -249,7 +249,7 @@ message typed in the panel.
   in neither of its lists: …* (told by the count git keeps, but after an `exec` or a `break`); the button is off. With files staged after a command of the plan or at a `break`: *Nothing was
   continued: changes are staged, and git does not know which commit they are for. Commit them, then Continue.* With files changed and
   not staged at a stop whose commit is in the branch, in place of git's *You must edit all merge conflicts*: *Nothing was continued:
-  files are changed and not staged, and git does not go on over them. Commit or discard them, then Continue.* With files changed
+  files are changed and not staged, and git does not go on over them. Commit, stash or discard them, then Continue.* With files changed
   where it is to apply a commit again: *Nothing was continued: commit <hash> is to be applied again, and files are
   changed. Discard them first: …*. At a commit of a series of cherry-picks or reverts that was not applied (a changed file kept it from
   starting, its changes were discarded, or it has nothing left to change; not one a hook refused, which waits staged): *Nothing was continued: commit <hash> is not applied (…), and git would leave

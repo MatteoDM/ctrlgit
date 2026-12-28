@@ -717,7 +717,7 @@ fn continue_operation_with(
     {
         return Err(AppError::Refused(
             "Nothing was continued: files are changed and not staged, and git does not go on over \
-             them. Commit or discard them, then Continue."
+             them. Commit, stash or discard them, then Continue."
                 .to_string(),
         ));
     }

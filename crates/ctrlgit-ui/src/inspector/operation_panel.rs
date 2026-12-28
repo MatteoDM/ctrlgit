@@ -299,7 +299,7 @@ pub(crate) fn not_resolved(repo: &RepoState) -> Option<String> {
     if after_a_command(repo) && repo.working.staged.is_empty() {
         return Some(
             if repo.working.unstaged.iter().any(|file| file.status != "?") {
-                "The plan stops here, or a command of it failed. Files are changed: commit or discard them, \
+                "The plan stops here, or a command of it failed. Files are changed: commit, stash or discard them, \
              then Continue goes on with the rest of it."
                 .to_string()
             } else {

@@ -902,7 +902,7 @@ fn operation_continue__staged_files_after_a_command_of_the_plan_are_refused_with
         repo.git(&["reset", "-q"]);
         let why = refused(repo.go_on());
         assert!(
-            why.contains("Commit or discard them, then Continue"),
+            why.contains("Commit, stash or discard them, then Continue"),
             "{stop}: {why}"
         );
         assert!(repo.rebasing());
