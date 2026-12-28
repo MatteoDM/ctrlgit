@@ -248,7 +248,9 @@ Sets aside only what is staged, leaving the unstaged changes and the untracked f
 - **Reads**: `git status --porcelain=v1 -z --untracked-files=no --ignore-submodules=all --no-renames`: the files with
   changes both staged and not. Git takes the staged change back from such a file with `git apply -R`, in the first block
   that looks like it: CtrlGit looks for a change whose block is there more than once, or was touched since
-  (`ops/twin_blocks.rs`).
+  (`ops/twin_blocks.rs`). For the other files with something in them that is not staged (a new, renamed or binary one, one
+  deleted since, or there again) `git diff-index --cached -p HEAD` and `git apply --reverse --check`: two processes, only with
+  such a file.
 - **Plan**: `git stash push --staged -m "CtrlGit staged stash"` (the dialog: `git stash push --staged [-m <message>]`).
   With such a block, the same stash step by step: the staged change is taken away from the file line by line, in memory
   (two changes side by side both stay what they are); `git write-tree` and two `git commit-tree` make the stash; `git
@@ -260,11 +262,13 @@ Sets aside only what is staged, leaving the unstaged changes and the untracked f
 - **Refuses**: palette: "Nothing is staged", *Finish or abort the operation in progress first*; the core as
   `stash.save` while an operation is stopped. "Cannot stash while N file(s) have unresolved conflicts. Resolve or abort
   the current operation first."; with Git older than 2.35: "Stashing only the staged changes needs Git 2.35 or newer;
-  this is git version …". Before anything is done, when such a file's staged and other changes touch the same lines:
+  this is git version …". Before anything is done, when such a file's staged and other changes touch the same lines, or git
+  can't take the staged version of it back:
   *Nothing was stashed: in '<path>' the staged changes and the others touch the same lines, and git could take the wrong
   ones away. Stage the rest of the file too, or stash all the changes.*
 - **Uses**: `stash.save`.
-- **Tested by**: `crates/ctrlgit-core/tests/named_like_head.rs::stash_save_staged__compare_show__bisect_view__read_head_as_the_commit`,
+- **Tested by**: `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__a_file_git_cannot_take_back_is_refused_before_anything`,
+  `crates/ctrlgit-core/tests/named_like_head.rs::stash_save_staged__compare_show__bisect_view__read_head_as_the_commit`,
   `ctrlgit-core/tests/ops_workflows_e2e.rs::stash_operations_restore_drop_branch_and_clear` (the core
   call only: no test runs the menu entry or the palette command),
   `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__the_same_line_elsewhere_stays`,
@@ -284,6 +288,8 @@ Acceptance:
 - [ ] An untracked file stays on disk after a staged-only stash.
 - [ ] The line `log` added in two functions and staged in the first: after the stash it is still in the second, and
       *Pop* brings the first back.
+- [ ] With a new file staged and then changed, it is refused naming the file: no stash is saved, and every file and
+      the index are as they were.
 
 ### `stash.save-files` — Stash chosen files
 

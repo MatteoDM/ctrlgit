@@ -418,10 +418,18 @@ pub(super) fn blobs(root: &str, ids: &[&str]) -> AppResult<Vec<Vec<u8>>> {
         .collect()
 }
 
-/// The files with changes both staged and not, whose staged change fits more than one place: *Stash
-/// Staged Changes Only* takes it back from the file with `git apply`. Empty when git's own stash is safe.
-/// One git process, two when a file has both.
-fn staged_twins(root: &str) -> AppResult<Vec<StagedTwin>> {
+/// The files whose staged change is not all that is in them, for *Stash Staged Changes Only*, which takes
+/// it back from the files with `git apply`. One git process.
+#[derive(Default)]
+struct StagedAndNot {
+    /// Changed in the last commit's version, and again since: [`staged_twins`] looks at them.
+    changed: std::collections::HashSet<Vec<u8>>,
+    /// The others too: new (a renamed one by its new name) and changed since, deleted since, or
+    /// deleted from the index with a file there again. git takes back all of such a file, or nothing.
+    all: Vec<String>,
+}
+
+fn staged_and_not(root: &str) -> AppResult<StagedAndNot> {
     let listed = git_exec_bytes(
         root,
         &[
@@ -433,11 +441,84 @@ fn staged_twins(root: &str) -> AppResult<Vec<StagedTwin>> {
             "--no-renames",
         ],
     )?;
-    let both: std::collections::HashSet<&[u8]> = listed
-        .split(|byte| *byte == 0)
-        .filter_map(|entry| entry.strip_prefix(b"MM "))
+    let mut found = StagedAndNot::default();
+    for entry in listed.split(|byte| *byte == 0) {
+        let &[staged, not, b' ', ref path @ ..] = entry else {
+            continue;
+        };
+        let name = String::from_utf8_lossy(path);
+        let there = || std::fs::symlink_metadata(Path::new(root).join(&*name)).is_ok();
+        if staged == b' ' || (not == b' ' && !(staged == b'D' && there())) {
+            continue;
+        }
+        if (staged, not) == (b'M', b'M') {
+            found.changed.insert(path.to_vec());
+        }
+        found.all.push(name.into_owned());
+    }
+    Ok(found)
+}
+
+/// Of `both`, those whose staged change git could not take back from the file, but for the `twins`, which
+/// CtrlGit takes back itself: `git stash push --staged` saved its stash, then left every file as it was.
+/// Asked to git with the patch it would use, changing nothing: two processes, only with such a file.
+fn staged_and_stuck(root: &str, both: &[String], twins: &[StagedTwin]) -> AppResult<Vec<String>> {
+    let others: Vec<&String> = both
+        .iter()
+        .filter(|path| twins.iter().all(|twin| &twin.path != *path))
         .collect();
-    if both.is_empty() {
+    if others.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stuck = Vec::new();
+    for batch in command_line_batches(&literal_pathspecs(
+        &others
+            .iter()
+            .map(|path| path.to_string())
+            .collect::<Vec<_>>(),
+    )) {
+        let mut args = vec!["diff-index", "--cached", "-p"];
+        args.extend(super::patch::PATCH_OPTIONS);
+        args.extend(["-U1", "--full-index", "--no-renames", "HEAD", "--"]);
+        args.extend(batch.iter().map(String::as_str));
+        let patch = git_exec_bytes(root, &args)?;
+        if patch.is_empty() {
+            continue;
+        }
+        let check = own_apply(&["--reverse", "--check"]);
+        let Err(error) = git_exec_stdin_raw(root, &check, &patch) else {
+            continue;
+        };
+        let said = git_message(&error);
+        if crate::git::exec::is_cancelled(&said) {
+            return Err(error);
+        }
+        let of_these = |path: &&&String| batch.contains(&format!(":(literal){path}"));
+        let before = stuck.len();
+        // `error: <path>: patch does not apply`, `…: already exists in working directory`.
+        let named = |path: &&&String| said.contains(&format!("{path}: "));
+        stuck.extend(
+            others
+                .iter()
+                .filter(of_these)
+                .filter(named)
+                .map(|path| path.to_string()),
+        );
+        if stuck.len() == before {
+            stuck.extend(others.iter().filter(of_these).map(|path| path.to_string()));
+        }
+    }
+    Ok(stuck)
+}
+
+/// The files `changed` both in the index and since, whose staged change fits more than one place: *Stash
+/// Staged Changes Only* takes it back from the file with `git apply`. Empty when git's own stash is safe.
+/// One git process, with such a file.
+fn staged_twins(
+    root: &str,
+    changed: &std::collections::HashSet<Vec<u8>>,
+) -> AppResult<Vec<StagedTwin>> {
+    if changed.is_empty() {
         return Ok(Vec::new());
     }
     let args = [
@@ -453,14 +534,14 @@ fn staged_twins(root: &str) -> AppResult<Vec<StagedTwin>> {
     let raw = git_exec_bytes(root, &args)?;
     let mut fields = raw.split(|byte| *byte == 0);
     let mut twins = Vec::new();
-    while let (Some(change), Some(path)) = (fields.next(), fields.next()) {
-        if !both.contains(path) {
+    while let (Some(entry), Some(path)) = (fields.next(), fields.next()) {
+        if !changed.contains(path) {
             continue;
         }
         // `:<mode> <mode> <id> <id> <status>`
-        let change = String::from_utf8_lossy(change);
-        let change: Vec<&str> = change.trim_start_matches(':').split(' ').collect();
-        let &[before, mode, head, staged, _] = &change[..] else {
+        let entry = String::from_utf8_lossy(entry);
+        let entry: Vec<&str> = entry.trim_start_matches(':').split(' ').collect();
+        let &[before, mode, head, staged, _] = &entry[..] else {
             continue;
         };
         let Ok(path) = std::str::from_utf8(path) else {
@@ -490,12 +571,14 @@ fn staged_twins(root: &str) -> AppResult<Vec<StagedTwin>> {
 /// merge has it, or nothing is stashed.
 pub(super) fn stash_staged(root: &str, message: Option<&str>) -> AppResult<Option<()>> {
     const NOTHING_DONE: &str = "Nothing was stashed";
-    let twins = staged_twins(root)?;
-    if twins.is_empty() {
+    let both = staged_and_not(root)?;
+    let twins = staged_twins(root, &both.changed)?;
+    let stuck = staged_and_stuck(root, &both.all, &twins)?;
+    let clash = twins.iter().filter(|file| file.left.is_none());
+    let clash: Vec<&String> = clash.map(|file| &file.path).chain(&stuck).collect();
+    if clash.is_empty() && twins.is_empty() {
         return Ok(None);
     }
-    let clash = twins.iter().filter(|file| file.left.is_none());
-    let clash: Vec<&String> = clash.map(|file| &file.path).collect();
     if !clash.is_empty() {
         return Err(AppError::Refused(format!(
             "{NOTHING_DONE}: in {} the staged changes and the others touch the same lines, and git could \

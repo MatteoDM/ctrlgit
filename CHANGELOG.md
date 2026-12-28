@@ -91,7 +91,8 @@ and stops if the section is missing.
 - **Apply This File from Stash and Stash Staged Changes Only no longer take the first block that looks right.** In a file of
   equal blocks (YAML, JSON, tests) the change could go in another one, and nothing said so. A stashed change is now merged as
   `git stash apply` merges it, with Git 2.38 or newer, and is no longer staged. A staged one is taken out of the file line by
-  line; where your other changes touch the same lines, nothing is stashed and the status bar names the file.
+  line; where your other changes touch the same lines, or are in a file Git takes back only whole (a new, a renamed or a binary
+  one), nothing is stashed and the status bar names the file. Git saved the stash, and left every file as it was.
 - **The merge tool keeps the bytes, the permission and the line breaks of the side you take.** *Take all of B* of a side that is
   not UTF-8 (UTF-16, Latin-1) saved `�` for its letters: such a file now offers *Use current version* and *Use incoming
   version*, which Git writes. *Overwrite* took the executable permission off a script. On Windows, a script the other branch
