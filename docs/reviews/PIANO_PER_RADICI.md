@@ -232,7 +232,7 @@ casella del commit: mai in parallelo.
    L'ordine, confermato da Matteo il 27/12/2026: il passo 1 per ultimo, dopo la fase 5. Fatto il 28/12/2026
    ([`STUDIO_RICERCA_0.36.md`](STUDIO_RICERCA_0.36.md)). Al suo «Fatto quando» si aggiunge ciò che
    dicono i [difetti di altri client](DIFETTI_DI_ALTRI_CLIENT_2026-12.md) (*Che cosa insegna alla 0.36*, punto 1).
-   Di conseguenza, da confermare quando la 0.36 è uscita: la 0.37 porta la fase 11 e i passi 2–6 della storia lunga; il blocco A2 e il
+   Di conseguenza, confermato da Matteo il 29/12/2026: la 0.37 porta la fase 11 e i passi 2–6 della storia lunga; il blocco A2 e il
    resto del B vengono dopo, prima delle quattro settimane d'uso (criterio 7 di
    [`PROPOSTA_CRITERI_1_0.md`](PROPOSTA_CRITERI_1_0.md)). La voce *La 0.36* di [`docs/ROADMAP.md`](../ROADMAP.md) è riscritta così dal 24/12/2026.
 2. **File ignorati: riaprire la decisione del 05/12/2026?** ✅ Sì (Matteo, 24/12/2026): si chiede con i nomi e si mette nel Cestino. Allora la

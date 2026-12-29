@@ -606,7 +606,7 @@ Tra parentesi, i client che ce l'hanno.
 - [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):
   A2, il resto di ciò che si perde (con i file ignorati: Matteo ha riaperto il 24/12/2026 la decisione del 05/12, si chiede
   con i nomi e si mette nel Cestino, fase 9), e B, la finestra dice il vero. Prima delle quattro settimane d'uso; la fase 11
-  nella 0.37, prima del passo 4 della storia lunga (proposta, da confermare quando la 0.36 è uscita). Restano fuori dal piano
+  nella 0.37, prima dei passi 2–6 della storia lunga (confermato da Matteo il 29/12/2026). Restano fuori dal piano
   quindici difetti, elencati lì, da correggere o accettare per iscritto prima della 1.0. **Fatto quando** ogni fase è unita o
   ha qui il motivo per cui non si fa. **L**.
 - [ ] **Il confine di sicurezza** (25/12/2026): cinque difetti della [caccia](reviews/CACCIA_PERDITE_DATI_0.35.md), EDITOR-2,
@@ -625,13 +625,27 @@ Tra parentesi, i client che ce l'hanno.
   scritta in ogni caso.
 
 - [ ] **La storia lunga: la ricerca, il salto a un commit lontano e il grafo con molte righe caricate** (decisa da Matteo il
-  23/12/2026 come 0.36; dal 24/12 **il passo 1 è nella 0.36** e i passi 2–6 sono proposti per la 0.37, da confermare quando
-  la 0.36 è uscita. Ai «Fatto quando» si aggiungono i nove punti di *Che cosa insegna alla 0.36* in
+  23/12/2026 come 0.36; dal 24/12 **il passo 1 è nella 0.36**, e **i passi 2–6 sono nella 0.37**, dopo la fase 11 del piano
+  per radici: confermato da Matteo il 29/12/2026. Ai «Fatto quando» si aggiungono i nove punti di *Che cosa insegna alla 0.36* in
   [`reviews/DIFETTI_DI_ALTRI_CLIENT_2026-12.md`](reviews/DIFETTI_DI_ALTRI_CLIENT_2026-12.md); misure, rischi e
   prove in [`reviews/ANALISI_F1_F6.md`](reviews/ANALISI_F1_F6.md), sezioni 2.4, 3 e 8). Sei passi, in quest'ordine; ognuno sta in piedi da solo, e si tolgono dall'ultimo. Se il tempo non basta, si rimanda per primo
   il 6. I codici D1–D33 sono i difetti dell'[inventario](reviews/ANALISI_F1_F6_dati/inventario.md), parte (e). Le soglie le
   propone questa voce, con un margine sulle misure dell'analisi; il limite di 50 ms per fotogramma è quello dell'analisi.
   Prototipi e benchmark sono in `~/.cache/ctrlgit-review/storia-f1f6/`: restano finché il passo 6 non è fatto.
+
+  **Che cosa si accetta che peggiori, e che cosa no** (Matteo, 29/12/2026; numeri del prototipo, a 300 000 commit caricati).
+  Se il codice vero supera uno di questi limiti ci si ferma e si chiede a lui, non si sposta il limite.
+  - *Mai*: un grafo sbagliato (passo 3), una ricerca che trova commit diversi da git o non li conta tutti, la selezione che
+    salta dopo uno stage, F5 che non rilegge, un ordine diverso da quello di oggi (tranne le date prima del 1970, D26).
+  - *Accettato, entro il limite*: la prima modifica di un file e l'elenco dei file appaiono dopo 1,2 s senza blocco (oggi 1,1
+    a finestra bloccata), limite 1,4 s su Linux e 1,6 su Windows; il fotogramma di una pagina su Windows passa da 32 a 38 ms,
+    43 con *Find* aperto, limite 50; con la sola prima pagina uno stage e un commit costano al più il 20 % in più; dopo un
+    commit si aspettano ancora 1,5 s (oggi 3,1), limite 1,8 s su Linux e 2,1 su Windows.
+  - *Accettato com'è*: le righe caricate restano finché la scheda è aperta, e tornando su una scheda scorsa in basso si
+    rileggono (circa 3 s, come oggi); un autore molto frequente si cerca più lentamente di oggi, perché si contano tutti i
+    trovati (stimato); i repository che legge git (*shallow*, grafts, replace, SHA-256, *reftable*) non guadagnano velocità
+    nella ricerca; il kernel intero resta lento, circa 140 s per arrivare in fondo: è l'opzione 4 dell'analisi, dopo la 1.0.
+
   1. ✅ **La ricerca corretta**: fatta il 28/12/2026 ([studio](reviews/STUDIO_RICERCA_0.36.md), con *com'è andata*). La regola è
      nelle schede `graph.find` e `graph.filter-search` e in un posto solo del nucleo (`commit_search.rs`), che il passo 2 riusa.
      Dei punti del passo 2 sono già fatti: la ricerca che si ferma a una lettera nuova, alla chiusura e al cambio di scheda; uno

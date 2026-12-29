@@ -486,6 +486,7 @@ Client O mostra un ordine provvisorio e poi riordina. Si riprendono le idee, non
 | D3c | Le schede tenute (S) | dopo, con un tetto di memoria | con R pesa la metà, ma 16 schede grandi sono comunque gigabyte |
 | D4 | Il grafo intero del kernel resta un obiettivo? | sì, dopo la 1.0, come versione a sé e **al posto** del modello di oggi | il motore c'è; il costo è adattare il grafo |
 | D5 | L'ordine delle righe | resta quello di oggi | si può tenere, quindi cambiarlo sarebbe solo un rischio |
+| D5b | Che cosa può peggiorare (3.4), e fino a dove | **deciso: accettato, con i limiti scritti in *La storia lunga* di [`docs/ROADMAP.md`](../ROADMAP.md)** (Matteo, 29/12/2026) | oltre un limite ci si ferma e si chiede |
 | D6 | F1 e F2 da sole | no | sotto il kernel rendono meno di G e R |
 
 ## 9. Che cosa non si sa ancora
