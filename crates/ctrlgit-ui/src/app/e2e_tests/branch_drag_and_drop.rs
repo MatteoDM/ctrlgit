@@ -692,7 +692,8 @@ fn branch_drag_and_drop__branches_diverged_atop_a_history_longer_than_the_page_a
             );
             let rows = d.app.repo_state.as_ref().map_or(0, |repo| repo.rows.len());
             // What read the rows, and why more were asked: the whole history was there once on
-            // CI (macOS, 0.34 phase 4b, not reproduced).
+            // CI (macOS, 0.34 phase 4b), probably from
+            // `graph_load_more__rows_read_before_the_first_frame_ask_for_no_page`.
             assert!(
                 rows < 300,
                 "a page of the history: {rows} rows, commit limit {}; the reads:\n{}",

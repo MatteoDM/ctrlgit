@@ -354,6 +354,47 @@ fn e2e_graph_is_laid_out_again_after_every_history_reload() {
     );
 }
 
+/// The first frame is laid out for the window there is: egui took it for one some 9,000 points tall
+/// when the zoom was set as a change (`theme::start_at_zoom`), and rows read by then were all in
+/// view, their end too, so the graph asked for a page nobody had scrolled to (macOS on CI, 0.36).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_load_more__rows_read_before_the_first_frame_ask_for_no_page() {
+    run_isolated!(
+        "graph_load_more__rows_read_before_the_first_frame_ask_for_no_page",
+        |area| {
+            let repo = long_history_repo(area);
+            let config = CtrlGitConfig {
+                initial_load_commits: 50,
+                repository_refresh_interval_seconds: 3600,
+                ..test_config()
+            };
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = CtrlGitApp::started(&ctx, Some(repo.clone()), config);
+            only_refreshes_asked_for(&mut app);
+            assert!(app.is_refreshing, "the opening read has not begun");
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while app.refresh_rx.is_empty() {
+                assert!(std::time::Instant::now() < deadline, "never read");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let mut d = Driver::around(ctx, app);
+            d.step(Vec::new());
+            assert_eq!(d.ctx.content_rect().size(), VIEWPORT, "the first frame");
+            let rows = |d: &Driver| d.app.repo_state.as_ref().map(|repo| repo.rows.len());
+            assert_eq!(rows(&d), Some(50), "shown on the first frame");
+            d.settle();
+            assert_eq!(
+                (rows(&d), d.app.commit_limit),
+                (Some(50), 50),
+                "a page asked for:\n{}",
+                crate::test_trace::notes("graph")
+            );
+        }
+    );
+}
+
 #[test]
 fn e2e_scrolling_to_the_end_of_the_graph_appends_pages_without_reading_the_history_again() {
     run_isolated!(
@@ -372,8 +413,8 @@ fn e2e_scrolling_to_the_end_of_the_graph_appends_pages_without_reading_the_histo
             d.settle();
             // The opening read brings the 50 commits asked for. The graph may already have asked
             // for the next page and appended it here (the suite once found 550 rows on a loaded
-            // machine, from a trigger not found): appended, as the scrolling below appends, never
-            // read again whole nor read with a larger limit.
+            // machine, probably from what the test above has): appended, as the scrolling below
+            // appends, never read again whole nor read with a larger limit.
             let rows = d.app.repo_state.as_ref().unwrap().rows.len();
             let appended = u64::from(rows != 50);
             let scroll = (

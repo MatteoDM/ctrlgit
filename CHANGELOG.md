@@ -61,6 +61,8 @@ What you will notice most:
   - When Git fails halfway, what it found stays and the failure is said. It showed *0*.
 - **With the funnel on, a stage or a refresh no longer closes the diff you have open**, or goes back to the first commit
   found. Closing the search stays on the commit you chose and scrolls to it; it could end on another one.
+- **With *Initial Commits to Load* at about 300 or less**, the repository opened at the start could load 500 commits more:
+  the first frame was laid out for a window much larger than yours.
 - **A branch that can't be read no longer counts as one with no commit.** With the file of the branch (or `packed-refs`)
   left empty or damaged by a power cut, or held by another program, *Discard all changes* deleted every committed file. *Discard*, *Unstage*, *Hard
   Reset* and *Amend* are now refused before anything is touched, and say which file it is and the commit to write in it. So is

@@ -111,7 +111,8 @@ impl WindowState {
             }
         }
         let zoom = ctx.zoom_factor();
-        // The frame the zoom changes on (the first one too) measured the window at the old one.
+        // The frame the zoom changes on measured the window at the old one. The first frame, with
+        // no zoom seen before it, is passed over too.
         let steady = self.zoom == Some(zoom);
         self.zoom = Some(zoom);
         let seen = ctx.input(|i| {

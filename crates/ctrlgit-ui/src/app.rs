@@ -1499,7 +1499,7 @@ impl CtrlGitApp {
             ),
         );
         let initial_zoom = normalize_zoom_factor(config.ui_zoom_factor);
-        crate::theme::apply_zoom(ctx, initial_zoom);
+        crate::theme::start_at_zoom(ctx, initial_zoom);
         let limit = config.initial_load_commits as usize;
 
         // A folder inside a repository (Explorer's "Open in CtrlGit" on a subfolder) opens the

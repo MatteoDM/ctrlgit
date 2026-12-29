@@ -397,7 +397,8 @@ hundreds of thousands of commits opens at once.
   `history_pages.rs::graph_load_more__a_latin1_commit_past_the_first_page_is_read_in_process_without_a_full_read`,
   `history_pages.rs::graph_load_more__a_commit_in_another_encoding_is_read_by_git_alone_and_the_walk_goes_on`,
   `history_pages.rs::graph_load_more__a_failed_in_process_read_past_the_first_page_reads_on_with_git`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::graph_load_more__e2e_selecting_a_commit_not_loaded_counts_on_a_thread`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::graph_load_more__e2e_selecting_a_commit_not_loaded_counts_on_a_thread`,
+  `e2e_tests/graph.rs::graph_load_more__rows_read_before_the_first_frame_ask_for_no_page`.
 - **Differs**: *Show in Graph* from a file's history (`render_history_body`, `app/diffs.rs`) and from *Range-Diff*
   (`app/range_diff.rs`) selects a commit not loaded yet without reading the pages up to it: both go through
   `select_commit_in_graph` (`app.rs`), which asks for no page, and the graph stays where it was.
@@ -406,6 +407,8 @@ Acceptance:
 
 - [ ] With `ctrlgit.graph.initialLoadCommits` at 50, scrolling to the end appends pages without reading the history
       again and without laying out lanes on the window's thread.
+- [ ] With it at 50, in a window that shows fewer than 38 rows, a repository opened and not scrolled has 50 commits
+      loaded, also when they are read before the first frame.
 - [ ] A page read in-process starts no git; one read by git passes `--skip` with the rows already shown.
 - [ ] Selecting `main~701` with 50 loaded appends pages up to it; the rows equal a full read with the new limit; no
       `rev-list` runs on the window's thread.

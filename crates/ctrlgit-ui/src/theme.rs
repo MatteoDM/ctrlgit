@@ -1325,11 +1325,22 @@ pub fn ui_px(px: f32) -> f32 {
 
 /// Applies `ctrlgit.ui.zoomFactor`: 100% is [`ctrlgit_core::config::UI_ZOOM_BASE`].
 pub fn apply_zoom(ctx: &egui::Context, zoom: f32) {
-    let zoom = zoom.clamp(
+    ctx.set_zoom_factor(egui_zoom(zoom));
+}
+
+/// [`apply_zoom`] before the first frame. Set by `set_zoom_factor`, the zoom would take effect
+/// at the start of that frame, and egui then works the window's size out from the frame before:
+/// there is none, and the first frame would be laid out for a window some 9,000 points wide and
+/// tall (egui's 10,000 over the zoom), whose graph reaches the end of the rows and asks for more.
+pub fn start_at_zoom(ctx: &egui::Context, zoom: f32) {
+    ctx.options_mut(|options| options.zoom_factor = egui_zoom(zoom));
+}
+
+fn egui_zoom(zoom: f32) -> f32 {
+    zoom.clamp(
         ctrlgit_core::config::UI_ZOOM_MIN,
         ctrlgit_core::config::UI_ZOOM_MAX,
-    );
-    ctx.set_zoom_factor(zoom * ctrlgit_core::config::UI_ZOOM_BASE);
+    ) * ctrlgit_core::config::UI_ZOOM_BASE
 }
 
 /// The zoom the window shows, as `ctrlgit.ui.zoomFactor` counts it.
