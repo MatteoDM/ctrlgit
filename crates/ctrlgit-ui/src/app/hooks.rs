@@ -693,9 +693,8 @@ impl CtrlGitApp {
 
     /// Notes that the action `label` of this repository runs without hooks: a failure of it is
     /// never put on a hook.
-    pub(crate) fn runs_without_hooks(&mut self, label: &str) {
-        self.hooks_off
-            .push((self.repo_root.clone(), label.to_string()));
+    pub(crate) fn runs_without_hooks(&mut self, root: &str, label: &str) {
+        self.hooks_off.push((root.to_string(), label.to_string()));
     }
 
     /// Whether the action `label` of `root` that just ended ran without hooks (forgotten now).
@@ -939,7 +938,7 @@ impl CtrlGitApp {
                     self.set_status("A Git operation is already running");
                     return;
                 }
-                self.runs_without_hooks(&request.label());
+                self.runs_without_hooks(&self.repo_root.clone(), &request.label());
                 // The same push, as asked, its messages and refusals as always; from the same
                 // branch, checked on the push's thread.
                 self.push_without_hooks_next = Some(HooklessPush {
@@ -960,7 +959,7 @@ impl CtrlGitApp {
                 let pre_rebase_only = skips_pre_rebase_only(stop);
                 let label = retryable.label().to_string();
                 if !pre_rebase_only {
-                    self.runs_without_hooks(&label);
+                    self.runs_without_hooks(&self.repo_root.clone(), &label);
                 }
                 let started = match retryable {
                     Retryable::Async { label, action, .. } => {
@@ -1015,7 +1014,7 @@ impl CtrlGitApp {
             again: PushAgain::Tags(names.clone()),
         });
         if without_hooks {
-            self.runs_without_hooks(&label);
+            self.runs_without_hooks(&self.repo_root.clone(), &label);
         }
         let queued = self.queue_local_job(&label, follow_up, move |root| {
             let push = || -> Result<String, String> {
@@ -1108,7 +1107,7 @@ impl CtrlGitApp {
         self.inspector_state.commit_description.clear();
         self.inspector_state.commit_error = None;
         self.inspector_state.commit_hook_stop = None;
-        self.runs_without_hooks("Committing");
+        self.runs_without_hooks(&self.repo_root.clone(), "Committing");
         self.queue_local_job("Committing", Some(follow_up), move |root| {
             ctrlgit_core::ops::commit_changes_without_hooks(
                 root, &message, amend, signoff, gpg_sign, all_hooks,

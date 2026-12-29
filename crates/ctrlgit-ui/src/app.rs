@@ -1298,6 +1298,8 @@ pub struct CtrlGitApp {
     /// the commits it made: the graph selects them (interface review 0.33, F3), there only, and
     /// only over the selection it started from.
     pub(crate) picked_commits: HashMap<String, Picking>,
+    /// What a *Continue* or a *Skip* was refused for, until its question opens.
+    pub(crate) commands_to_ask: commands_ahead::CommandsToAsk,
     /// The theme colors last applied, so a theme picked in Settings repaints on the next frame.
     applied_theme: Option<crate::theme::ThemeColors>,
     /// The hosting accounts last given to git (`account_credentials`), so they are given again
@@ -1448,6 +1450,11 @@ impl CtrlGitApp {
         // The first frame does not wait for the keychain: its tokens come a moment later
         // (`fill_pending_secrets`), and the reads that need them wait on their own threads.
         let (config, problem) = load_config_checked_without_waiting();
+        // Only the window: tests keep nothing in the user's folder.
+        ctrlgit_core::ops::keep_commands_in(Some(
+            ctrlgit_core::config::get_config_path()
+                .with_file_name(ctrlgit_core::ops::REBASE_COMMANDS_FILE),
+        ));
         let mut app = Self::from_context(&cc.egui_ctx, initial_repo, config);
         if let Some(saved) = crate::window_state::WindowState::restored(cc.storage) {
             app.window_state.seed(saved.normal_geometry);
@@ -1953,6 +1960,7 @@ impl CtrlGitApp {
             files_inspector_override: None,
             redo_available: false,
             picked_commits: HashMap::new(),
+            commands_to_ask: Default::default(),
             applied_theme: None,
             applied_accounts: None,
             applied_zoom: initial_zoom,
@@ -8338,6 +8346,7 @@ mod branch_tools;
 mod ci_status;
 mod click_reads;
 mod coauthors;
+mod commands_ahead;
 mod commit_links;
 mod compare_view;
 mod config_file;

@@ -138,7 +138,8 @@ fixup -C, drop, a command after a commit, reorder), then runs the plan as one `g
   reflog. A plan that stops can be aborted (`operation.abort`).
 - **After**: **Interactive rebase completed.<stacked>**; for an *Edit*: **Stopped at <short hash> to edit it: amend
   the commit (or commit more), then Continue**; a conflict or a failing `exec` stops it like any rebase
-  (`operation.panel`), and the remaining rewords and commands still run after **Continue Rebase**. When putting the
+  (`operation.panel`), and the remaining rewords and commands still run after **Continue Rebase**, without a question: which
+  commands were typed is remembered until the rebase ends (`rebase-commands.json`, D33). When putting the
   autostash back clashes, the status says the commits were rewritten and the changes are also kept in the stash.
 - **Refuses**: palette: *Open a repository first*, *The repository has no commit yet*, *HEAD is not on a branch*,
   *Finish or abort the operation in progress first*. Before the editor opens: **Cannot rebase: <error>** /

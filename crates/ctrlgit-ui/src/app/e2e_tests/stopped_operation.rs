@@ -614,3 +614,234 @@ fn operation_continue__e2e_a_merge_git_had_made_is_ended() {
         }
     );
 }
+
+/// [`three_commits`], a rebase begun in a terminal with `list`, stopped at its first line that stops.
+fn terminals_rebase(area: &Path, onto: &str, list: &str) -> PathBuf {
+    let repo = three_commits(area);
+    if onto != "HEAD" {
+        git(&repo, &["branch", "other", "HEAD~1"]);
+        git(&repo, &["checkout", "-q", "other"]);
+        fs::write(repo.join("three.txt"), "another\n").unwrap();
+        git(&repo, &["add", "three.txt"]);
+        git(&repo, &["commit", "-q", "-m", "another"]);
+    }
+    let picked = head_hash(&repo);
+    let file = area.join("the-list");
+    fs::write(&file, list.replace("PICKED", &picked)).unwrap();
+    let editor = format!("cp '{}'", file.display().to_string().replace('\\', "/"));
+    let _ = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["rebase", "-i", onto])
+        .env("GIT_SEQUENCE_EDITOR", editor)
+        .env("GIT_EDITOR", "true")
+        .output()
+        .unwrap();
+    assert!(repo.join(".git/rebase-merge").exists());
+    fs::write(repo.join("notes.txt"), "a change of its own\n").unwrap();
+    repo
+}
+
+const RUN_THEM: &str = "Run the Commands of This Rebase?";
+
+/// *Continue Rebase* of the bar over the graph and of the palette: the question, *Cancel* and `Esc`
+/// run nothing, the answer runs them, and the next stop goes on without a question.
+#[test]
+fn operation_continue_operation__e2e_the_commands_of_a_terminals_rebase_are_shown_and_asked_about()
+{
+    run_isolated!(
+        "operation_continue_operation__e2e_the_commands_of_a_terminals_rebase_are_shown_and_asked_about",
+        |area| {
+            let command = "echo a >> .git/ran";
+            let repo = terminals_rebase(
+                area,
+                "HEAD",
+                &format!("break\nexec {command}\nbreak\nexec {command}\n"),
+            );
+            let ran = || fs::read_to_string(repo.join(".git/ran")).unwrap_or_default();
+            let mut d = Driver::open(&repo);
+            d.run_until("the rebase", |app| operation(app) == Some("rebase"));
+            d.settle();
+            assert!(d.app.prompt_modal.is_none(), "nothing asked when it opens");
+
+            for how in ["the bar", "the palette"] {
+                if how == "the bar" {
+                    d.click_label("Continue Rebase");
+                } else {
+                    d.app
+                        .execute_palette_command(PaletteCommand::ContinueOperation);
+                }
+                d.run_until("the question", |app| {
+                    app.prompt_modal.is_some() && quiet(app)
+                });
+                d.settle();
+                assert!(d.has(RUN_THEM), "{how}: {:?}", d.visible_labels());
+                assert!(
+                    d.has(&format!("exec, 2 times   {command}")),
+                    "{how}: {:?}",
+                    d.visible_labels()
+                );
+                assert!(
+                    status_text(&d.app).starts_with("Nothing was continued: "),
+                    "{how}: {}",
+                    status_text(&d.app)
+                );
+                if how == "the bar" {
+                    d.click_label("Cancel");
+                } else {
+                    d.key(Key::Escape, Modifiers::default());
+                }
+                d.settle();
+                assert!(d.app.prompt_modal.is_none(), "{how}");
+                assert_eq!(ran(), "", "{how}");
+                assert_eq!(operation(&d.app), Some("rebase"), "{how}");
+            }
+
+            d.click_label("Continue Rebase");
+            d.run_until("the question", |app| {
+                app.prompt_modal.is_some() && quiet(app)
+            });
+            d.settle();
+            d.click_label("Run them and continue");
+            d.run_until("the next stop", |app| {
+                quiet(app) && status_text(app).contains("completed")
+            });
+            assert_eq!(ran(), "a\n");
+            d.settle();
+            d.click_label("Continue Rebase");
+            d.run_until("the end", |app| quiet(app) && operation(app).is_none());
+            assert!(d.app.prompt_modal.is_none(), "asked once");
+            assert_eq!(ran(), "a\na\n");
+        }
+    );
+}
+
+/// *Skip commit* asks after its own question, and throws nothing away before the answer.
+#[test]
+fn operation_skip__e2e_the_commands_of_the_steps_left_are_asked_about() {
+    run_isolated!(
+        "operation_skip__e2e_the_commands_of_the_steps_left_are_asked_about",
+        |area| {
+            let repo = terminals_rebase(area, "main", "pick PICKED\nexec echo a >> .git/ran\n");
+            let mut d = Driver::open(&repo);
+            d.run_until("the rebase", |app| operation(app) == Some("rebase"));
+            d.settle();
+            d.app.execute_palette_command(PaletteCommand::SkipCommit);
+            d.run_until("what goes is read", |app| {
+                quiet(app)
+                    && app
+                        .prompt_modal
+                        .as_ref()
+                        .is_some_and(|m| prompt_modal::guard_read_of(m).is_some())
+            });
+            d.settle();
+            d.click_label("Skip commit");
+            d.run_until("the question", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::RunCommandsAhead { .. })) && quiet(app)
+            });
+            d.settle();
+            assert!(!repo.join(".git/ran").exists());
+            assert!(
+                fs::read_to_string(repo.join("three.txt"))
+                    .unwrap()
+                    .contains("<<<<<<<"),
+                "the conflict is still there"
+            );
+            d.click_label("Run them and skip");
+            d.run_until("the end", |app| quiet(app) && operation(app).is_none());
+            assert_eq!(fs::read_to_string(repo.join(".git/ran")).unwrap(), "a\n");
+        }
+    );
+}
+
+/// The message typed in the panel is still there after *Cancel*.
+#[test]
+fn operation_continue_operation__e2e_cancel_keeps_the_message_typed_in_the_panel() {
+    run_isolated!(
+        "operation_continue_operation__e2e_cancel_keeps_the_message_typed_in_the_panel",
+        |area| {
+            let repo = terminals_rebase(area, "main", "pick PICKED\nexec echo a >> .git/ran\n");
+            fs::write(repo.join("three.txt"), "both\n").unwrap();
+            git(&repo, &["add", "three.txt"]);
+            let mut d = Driver::open(&repo);
+            d.run_until("the rebase", |app| operation(app) == Some("rebase"));
+            on_the_working_tree(&mut d);
+            d.app.inspector_state.operation_summary = "typed".to_string();
+            d.app.inspector_state.operation_description = "and more".to_string();
+            d.settle();
+            d.app
+                .execute_palette_command(PaletteCommand::ContinueOperation);
+            d.run_until("the question", |app| {
+                app.prompt_modal.is_some() && quiet(app)
+            });
+            d.settle();
+            d.click_label("Cancel");
+            d.settle();
+            assert_eq!(d.app.inspector_state.operation_summary, "typed");
+            assert_eq!(d.app.inspector_state.operation_description, "and more");
+            d.app
+                .execute_palette_command(PaletteCommand::ContinueOperation);
+            d.run_until("the question", |app| {
+                app.prompt_modal.is_some() && quiet(app)
+            });
+            d.settle();
+            d.click_label("Run them and continue");
+            d.run_until("the end", |app| quiet(app) && operation(app).is_none());
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%B"]).trim(),
+                "typed\n\nand more"
+            );
+        }
+    );
+}
+
+/// A command is shown to its end, whatever its length; and a *Continue* refused in a repository left
+/// meanwhile opens no question later, over another action.
+#[test]
+fn operation_continue_operation__e2e_the_question_is_whole_and_about_the_action_just_asked() {
+    run_isolated!(
+        "operation_continue_operation__e2e_the_question_is_whole_and_about_the_action_just_asked",
+        |area| {
+            let command = format!("true {}; echo a >> .git/ran", "x".repeat(3000));
+            let repo = terminals_rebase(area, "HEAD", &format!("break\nexec {command}\n"));
+            let other = area.join("other");
+            fs::create_dir_all(&other).unwrap();
+            let other = three_commits(&other);
+            // Trusted, it opens at once: looked at first, it would wait for the question to close.
+            let key =
+                ctrlgit_core::trust::trust_key(other.to_str().unwrap()).expect("a repository");
+            let config = CtrlGitConfig {
+                trusted_repositories: vec![key],
+                ..test_config()
+            };
+            let mut d = Driver::open_with_config(&repo, config);
+            d.run_until("the rebase", |app| operation(app) == Some("rebase"));
+            d.settle();
+            d.app
+                .execute_palette_command(PaletteCommand::ContinueOperation);
+            d.run_until("the question", |app| {
+                app.prompt_modal.is_some() && quiet(app)
+            });
+            d.settle();
+            // Longer than what shows at once: the list scrolls.
+            let whole = format!("exec   {command}");
+            assert!(d.texts.iter().any(|hit| hit.text == whole));
+            d.key(Key::Escape, Modifiers::default());
+            d.settle();
+
+            d.app
+                .execute_palette_command(PaletteCommand::ContinueOperation);
+            d.app.open_repository(other.display().to_string());
+            assert_eq!(d.app.repo_root, other.display().to_string());
+            d.run_until("the other repository", |app| {
+                app.repo_root == other.display().to_string()
+                    && app.repo_state.is_some()
+                    && app.git_actions.is_empty()
+            });
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert!(d.app.commands_to_ask.lock().unwrap().is_empty());
+            assert!(!repo.join(".git/ran").exists());
+        }
+    );
+}

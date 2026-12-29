@@ -465,6 +465,7 @@ impl CtrlGitApp {
             unread_note_dismissed: _,
             stash_apply_root: _,
             picked_commits: _,
+            commands_to_ask: _,
             expectations: _,
             expectations_due: _,
             before_writes: _,

@@ -551,6 +551,8 @@ For each commit choose an action from its menu or with a key on the selected row
 
 **Running a command after a commit.** **+ exec** at the right of a row (or `X`) opens a box under it for a shell command run once that commit is applied, as an `exec` line of `git rebase -i` — for example `cargo test`, to check that every commit builds. It runs in the repository folder with the same shell git uses for `exec`; if it fails, the rebase stops right there with its output in the status bar: fix the problem and **Continue Rebase** (no message to write; commit or discard the files you changed first), or **Abort**. **− exec** removes the command.
 
+**A rebase begun in a terminal with commands** (`git rebase --exec`, or `exec` lines you wrote in its list) opens as any other. When you press **Continue Rebase** or skip a commit, CtrlGit shows the commands still to run and asks **Run the Commands of This Rebase?**: **Run them and continue** goes on and does not ask again for that rebase, **Cancel** leaves everything as it is. A plan made in CtrlGit never asks, nor does a repository you trusted (*Settings → Git & Identity → Trusted Repositories*). If you did not start that rebase yourself, because the repository came as an archive or from someone else, read the commands first.
+
 Reorder rows by dragging them (anywhere on the row, `⠿` marks it) or with `Ctrl + ↑` / `Ctrl + ↓` (`⌘` on macOS); `↑` / `↓` move the selection. **Reset** restores the original list, **Cancel** (or `Esc`) closes the editor without changing anything (the editor's keys wait while a dialog, the palette or a row's action list is open: `Esc` there closes only that), and **Start Cherry-Pick** / **Start Rebase** runs the plan in the background. It is disabled, with the reason shown, while the plan cannot run (for example a reworded commit with an empty message, or every commit of a cherry-pick dropped). Merge commits cannot be replayed in this editor, so a range that contains one is refused.
 
 **Several commits, with something staged.** *Revert* of several commits, and *Cherry-Pick* of several with a merge commit among them, are refused before they start while something is staged: Git would stop at the first one, and its *Abort* would throw the staged work away. Commit it, stash it or unstage it first. A *Cherry-Pick* of several without a merge puts your changes aside and back (what was staged comes back unstaged).
@@ -868,7 +870,9 @@ While a repository that runs commands of its own is in one of the folders, also 
 rebase or a cherry-pick does not follow a folder that one side renamed: a file the other side added there stays in the
 old folder with no conflict, where Git alone stops to ask, or moves it (`merge.directoryRenames`). And with
 `submodule.recurse` on, a checkout leaves the submodules at the commit they were at, listed as changed: *Update
-Submodule* brings them to theirs. Keep such a clone out of the repository's folder, or run that merge in a terminal.
+Submodule* brings them to theirs. Keep such a clone out of the repository's folder, or run that merge in a terminal. A
+folder CtrlGit may go through but not list does the first of the two (on Windows, any folder it may not list); on Linux
+and macOS one it may not enter at all, as another user's or a container's data, changes nothing.
 
 This check is made each time the repository opens. After you add another repository in one of its folders, open yours
 again: close its tab and open it, or start CtrlGit again when it is the only one.

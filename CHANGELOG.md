@@ -39,6 +39,12 @@ and stops if the section is missing.
   other branches are shown with their history.
 - **Merge and Pull are refused before they start when the file of the branch checked out is damaged**, as *Discard* already was.
   They wrote the files, then failed to move the branch, and the files stayed as changes.
+- **Continue and Skip show the commands a rebase has still to run, and ask before they run**, when it was begun in a terminal
+  (`git rebase --exec`): **Run them and continue**, once for each rebase. A plan made in CtrlGit with **+ exec**, a *Reword*
+  and a repository you trusted go on without a question, also after CtrlGit was closed.
+- In a repository with a folder CtrlGit may go through but not list, a merge, a pull, a rebase or a cherry-pick no longer
+  follows a folder that one side renamed, unless you trust the repository. On Linux and macOS a folder it may not even enter
+  (another user's, a container's data) changes nothing.
 
 ### Fixed
 - **With one branch shown alone, a stash made on a commit in the graph could be missing**, also with the whole history loaded, where

@@ -726,13 +726,14 @@ fn commands_now(covered: &Covered, folders: &[PathBuf]) -> Vec<Vec<RepoCommand>>
         .collect()
 }
 
-/// The settings the git command `args` started in `root` gets to stay out of the submodules, when
-/// there may be a repository [`has_nested`] speaks of; without waiting for the search.
-pub(crate) fn settings_to_stay_out(root: &Path, args: &[&str]) -> &'static [&'static str] {
+/// The settings a git command started in `root` gets to stay out of the submodules, when there may be
+/// a repository [`has_nested`] speaks of; without waiting for the search.
+pub(crate) fn settings_to_stay_out(root: &Path) -> &'static [&'static str] {
     // A diff that would run one inside a submodule, whatever shows it.
     const WHILE_LOOKING: &[&str] = &["diff.submodule=short"];
-    // A folder renamed on one side takes the submodules the other adds in it elsewhere.
-    const MERGING: &[&str] = &["diff.submodule=short", "merge.directoryRenames=false"];
+    // A folder renamed on one side takes the submodules the other adds in it elsewhere. Whatever the
+    // command: the setting changes nothing where git merges nothing.
+    const WITH_A_FOLDER: &[&str] = &["diff.submodule=short", "merge.directoryRenames=false"];
     const WITH_ONE: &[&str] = &[
         "diff.submodule=short",
         "merge.directoryRenames=false",
@@ -744,108 +745,18 @@ pub(crate) fn settings_to_stay_out(root: &Path, args: &[&str]) -> &'static [&'st
     let Some(covered) = covered(root, false) else {
         return WHILE_LOOKING;
     };
-    let mut folders = false;
+    let mut settings: &[&str] = &[];
     for nested in covered.nested() {
         // One in a submodule: a checkout that goes into it may take it to a commit no reference
         // leads to, which nobody looked at.
         if !nested.is_a_folder() || nested.inside != covered.root {
             return WITH_ONE;
         }
-        folders = true;
+        // With folders of its own alone a checkout goes into the submodules as anywhere: `before`
+        // looked for one there.
+        settings = WITH_A_FOLDER;
     }
-    // With folders of its own alone git does as anywhere: `before` looked for a submodule there.
-    match folders {
-        false => &[],
-        true if a_submodule_may_move(root, args) => MERGING,
-        true => WHILE_LOOKING,
-    }
-}
-
-/// Whether the git command `args` in `root` merges commits that add a submodule or take one away:
-/// a folder renamed on the other side could take it to a path no commit has. Only for a merge, in
-/// a repository with a folder that is not known: the commits only one side has are listed.
-fn a_submodule_may_move(root: &Path, args: &[&str]) -> bool {
-    const AT_MOST: usize = 5_000;
-    let Some(at) = crate::git::exec::subcommand_at(args) else {
-        return false;
-    };
-    let named = &args[at + 1..];
-    let has = |options: &[&str]| named.iter().any(|arg| options.contains(arg));
-    let merges = match args[at] {
-        "merge" | "rebase" | "cherry-pick" | "revert" | "pull" | "am" | "stash" => true,
-        "checkout" | "switch" => has(&["-m", "--merge"]),
-        // The one that ends a merge puts its autostash back.
-        "commit" => crate::git::gitdir::resolve_git_dirs(root)
-            .is_some_and(|dirs| dirs.git_dir.join("MERGE_AUTOSTASH").exists()),
-        _ => false,
-    };
-    if !merges {
-        return false;
-    }
-    let mut commits = commits_named(root, ["HEAD"].iter().chain(named).copied());
-    if args[at] == "stash" {
-        commits.extend(commits_named(root, ["refs/stash"].into_iter()));
-    }
-    // Commits no argument names, or that git would download one by one: not read is not safe.
-    if ["am", "commit"].contains(&args[at]) || has(&["--stdin"]) || may_lack_trees(root) {
-        return true;
-    }
-    if has(&["--continue", "--skip"]) {
-        match commits_to_go_on_with(root) {
-            Some(more) => commits.extend(more),
-            None => return true,
-        }
-    }
-    let moves = |args: &[&str], stdin: &str| {
-        let listing = crate::git::exec::git_exec_stdin_bytes(root, args, stdin);
-        listing.map_or(true, |listing| {
-            let listed = Listing::read(&listing);
-            listed.moves || listed.commits > AT_MOST
-        })
-    };
-    let bases: Vec<&str> = (["merge-base", "--octopus"].into_iter())
-        .chain(commits.iter().map(String::as_str))
-        .collect();
-    let base = crate::git::exec::git_exec(root, &bases).unwrap_or_default();
-    let at_most = format!("--max-count={}", AT_MOST + 1);
-    let staged = ["diff-index", "--cached", "--raw", "-z", "--no-abbrev"];
-    let staged = [&staged[..], &["--ignore-submodules=none", "HEAD", "--"]].concat();
-    moves(&staged, "")
-        || moves(
-            &log_of_gitlinks("--format=%H", &at_most),
-            &lines(&commits, base.lines()),
-        )
-}
-
-/// The commits left to an operation stopped midway: those its list and its state name. `None`
-/// when there is no list to read.
-fn commits_to_go_on_with(root: &Path) -> Option<Vec<String>> {
-    let git_dir = crate::git::gitdir::resolve_git_dirs(root)?.git_dir;
-    let read = |file: &str| crate::git::gitdir::read_small_text(&git_dir.join(file));
-    let state = [
-        "ORIG_HEAD",
-        "MERGE_HEAD",
-        "REBASE_HEAD",
-        "CHERRY_PICK_HEAD",
-        "REVERT_HEAD",
-    ];
-    let mut commits = commits_named(root, state.into_iter());
-    let mut listed = git_dir.join("MERGE_HEAD").exists();
-    // One commit alone has no list.
-    listed |= ["CHERRY_PICK_HEAD", "REVERT_HEAD"]
-        .iter()
-        .any(|head| git_dir.join(head).exists() && !git_dir.join("sequencer").exists());
-    for file in ["sequencer/todo", "rebase-merge/git-rebase-todo"] {
-        let Some(todo) = read(file) else { continue };
-        listed = true;
-        let ids: Vec<&str> = (todo.lines())
-            .filter(|line| !line.starts_with('#'))
-            .flat_map(|line| line.split_whitespace().skip(1).take(2))
-            .filter(|word| word.len() >= 4 && word.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .collect();
-        commits.extend(commits_named(root, ids.into_iter()));
-    }
-    listed.then_some(commits)
+    settings
 }
 
 /// The commits `names` lead to: those git finds, with one git for all.

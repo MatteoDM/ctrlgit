@@ -630,12 +630,61 @@ pub(crate) const REWORD_EXEC: &str = "GIT_REFLOG_ACTION='rebase (reword)' git co
 pub(crate) const REWORD_EXEC_BEFORE: &str =
     "git commit --amend --allow-empty --cleanup=whitespace --no-verify -F ";
 
-/// What follows [`REWORD_EXEC`] in `line` of a todo list, the quoted file of the message.
-fn reword_file(line: &str) -> Option<&str> {
-    let command = line.trim().strip_prefix("exec ")?;
-    command
+/// The file of the message in `line` of a todo list, when the whole of it is what [`build_todo`]
+/// writes for a reword: [`REWORD_EXEC`], then the quoted path of a `message-<n>`, and nothing else.
+fn reword_file(line: &str) -> Option<PathBuf> {
+    // `x` once git wrote the list again (`--edit-todo` with `rebase.abbreviateCommands`).
+    let line = line.trim();
+    let command = line
+        .strip_prefix("exec ")
+        .or_else(|| line.strip_prefix("x "))?;
+    let quoted = command
         .strip_prefix(REWORD_EXEC)
-        .or_else(|| command.strip_prefix(REWORD_EXEC_BEFORE))
+        .or_else(|| command.strip_prefix(REWORD_EXEC_BEFORE))?;
+    let path = quoted.strip_prefix('\'')?.strip_suffix('\'')?;
+    let path = PathBuf::from(path.replace(r"'\''", "'"));
+    let number = path.file_name()?.to_str()?.strip_prefix("message-")?;
+    let is_number = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
+    // Quoted again it is the same: no quote in it ends the path for the shell.
+    (is_number && shell_quote(&path) == quoted).then_some(path)
+}
+
+/// The lines CtrlGit wrote for the rewords of the rebase in progress in a Git directory.
+pub(crate) struct OwnRewords {
+    /// The folder of their messages, when it is one and no link.
+    folder: Option<PathBuf>,
+    /// The folder a line named last, and whether it is that one: they all name the same.
+    named: std::cell::RefCell<Option<(PathBuf, bool)>>,
+}
+
+impl OwnRewords {
+    pub(crate) fn of(git_dir: &Path) -> Self {
+        let folder = git_dir.join("ctrlgit-rebase");
+        let is_folder = std::fs::symlink_metadata(&folder).is_ok_and(|meta| meta.is_dir());
+        Self {
+            folder: is_folder.then(|| folder.canonicalize().ok()).flatten(),
+            named: std::cell::RefCell::new(None),
+        }
+    }
+
+    /// [`reword_file`] of `line` when CtrlGit wrote it for this rebase: a file, no link, in the folder
+    /// of its messages.
+    pub(crate) fn file_of(&self, line: &str) -> Option<PathBuf> {
+        let folder = self.folder.as_deref()?;
+        let path = reword_file(line)?;
+        let dir = path.parent()?;
+        let mut named = self.named.borrow_mut();
+        let ours = match &*named {
+            Some((last, ours)) if last == dir => *ours,
+            _ => {
+                let ours = dir.canonicalize().is_ok_and(|dir| dir == folder);
+                *named = Some((dir.to_path_buf(), ours));
+                ours
+            }
+        };
+        let is_file = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
+        (ours && is_file).then_some(path)
+    }
 }
 
 /// The reflog action of the rebase in progress in `root` when it is a drop's
@@ -656,19 +705,9 @@ fn stopped_at_reword(rebase_dir: &Path) -> Option<(String, PathBuf)> {
         .rev()
         .find(|line| !line.trim().is_empty())?
         .trim();
-    let file = reword_file(last)?;
-    let path = PathBuf::from(file.trim().trim_matches('\'').replace("'\\''", "'"));
-    // The folder of this repository's own rebase, and a file in it: *Continue* writes the message there.
-    let folder = rebase_dir.parent()?.join("ctrlgit-rebase");
-    if !std::fs::symlink_metadata(&folder).is_ok_and(|meta| meta.is_dir()) {
-        return None;
-    }
-    let real = |folder: &Path| folder.canonicalize().ok();
-    let ours = path
-        .parent()
-        .is_some_and(|dir| real(dir).is_some_and(|dir| Some(dir) == real(&folder)));
-    let is_file = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
-    (ours && is_file).then(|| (last.to_string(), path))
+    // *Continue* writes the message there.
+    let path = OwnRewords::of(rebase_dir.parent()?).file_of(last)?;
+    Some((last.to_string(), path))
 }
 
 /// [`stopped_at_reword`] when its amend did not happen: HEAD is still the commit the `pick`
@@ -1215,7 +1254,11 @@ pub fn clean_rebase_work_dir(root: &str) {
         return;
     };
     let work_dir = git_dir.join("ctrlgit-rebase");
-    if work_dir.exists() && !crate::git::gitdir::rebase_in(&git_dir) {
+    if crate::git::gitdir::rebase_in(&git_dir) {
+        return;
+    }
+    crate::ops::commands_ahead::forget_commands(root);
+    if work_dir.exists() {
         let _ = std::fs::remove_dir_all(&work_dir);
     }
 }
@@ -1432,6 +1475,11 @@ fn run_interactive_rebase_as(
         skip_applied: false,
         fast_forward: fast_forwardable(steps, &stacked),
     };
+    let typed = (steps.iter())
+        .filter(|step| step.action != RebaseAction::Drop)
+        .filter_map(|step| step.exec.as_deref())
+        .filter(|command| !command.trim().is_empty());
+    crate::ops::commands_ahead::typed_in_a_plan(root, typed);
     let (result, kept) = crate::ops::with_files_set_aside(root, &replay, || {
         crate::ops::sparse_untracked::before_picks(root, onto, &applied, as_they_are)?;
         crate::ops::after_a_rebase(root, git_exec_env(root, &args, &env))
@@ -1457,7 +1505,7 @@ fn run_interactive_rebase_as(
             Ok(RebaseOutcome::StoppedToEdit(head))
         }
         Ok(_) => {
-            let _ = std::fs::remove_dir_all(&work_dir);
+            clean_rebase_work_dir(root);
             // git exits 0 when putting the stashed changes back conflicts, saying so on stderr
             // only: the files are left in conflict and the changes kept in the stash.
             let conflicted =
@@ -1514,7 +1562,7 @@ fn run_interactive_rebase_as(
             Err(crate::ops::error_with_kept(stopped, kept))
         }
         Err(error) => {
-            let _ = std::fs::remove_dir_all(&work_dir);
+            clean_rebase_work_dir(root);
             Err(crate::ops::error_with_kept(error, kept))
         }
     }

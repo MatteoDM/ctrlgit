@@ -576,3 +576,45 @@ fn repo_trust__a_folder_of_another_user_asks_nothing() {
     assert!(commands_run_by(s(&repo)).is_empty(), "opened again");
     std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
+
+/// A merge in a repository with the folder `data`, of these permissions, one side renames `d` to `e`
+/// and the other adds `d/new.txt`: where the file ends.
+#[cfg(unix)]
+fn merged_beside_a_folder(name: &str, permissions: u32) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let area = area(name);
+    let repo = area.dir.join("repo");
+    git(&area.dir, &["init", "-q", s(&repo)]);
+    commit(&repo, "d/a.txt", "a\nb\nc\nd\n");
+    commit(&repo, "d/b.txt", "1\n2\n3\n4\n");
+    git(&repo, &["checkout", "-q", "-b", "adds"]);
+    commit(&repo, "d/new.txt", "new");
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["mv", "d", "e"]);
+    git(&repo, &["commit", "-qm", "renamed"]);
+    let data = repo.join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(repo.join(".git/info/exclude"), "/data/\n").unwrap();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(permissions)).unwrap();
+    assert!(commands_run_by(s(&repo)).is_empty(), "nothing asked");
+    let _ = ops::merge(s(&repo), "adds");
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&repo, &["ls-files", "--", "*new.txt"])
+}
+
+/// Beside a folder nobody else may enter (the data of a container, another user's) a merge does what
+/// git does alone: the folder renamed on one side takes the file the other added.
+#[cfg(unix)]
+#[test]
+fn repo_trust__a_merge_beside_another_users_folder_is_as_gits() {
+    assert_eq!(merged_beside_a_folder("listed", 0o755), "e/new.txt");
+    assert_eq!(merged_beside_a_folder("closed", 0o000), "e/new.txt");
+}
+
+/// Beside one that can be gone through and not listed, what is in it is not known: a merge follows no
+/// renamed folder.
+#[cfg(unix)]
+#[test]
+fn repo_trust__a_merge_beside_a_folder_not_listed_follows_no_renamed_folder() {
+    assert_eq!(merged_beside_a_folder("passes", 0o311), "d/new.txt");
+}

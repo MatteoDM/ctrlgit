@@ -1393,7 +1393,7 @@ fn git_command(
         cmd.arg("-c").arg(NOT_IN_THE_SUBMODULES);
     }
     if !config {
-        for setting in crate::trust_nested::settings_to_stay_out(repo_path, str_args) {
+        for setting in crate::trust_nested::settings_to_stay_out(repo_path) {
             cmd.arg("-c").arg(setting);
         }
     }
@@ -1975,6 +1975,7 @@ fn git_exec_raw<S: AsRef<str>>(
     let str_args: Vec<&str> = args.iter().map(|s| s.as_ref()).collect();
     if let Some(at) = subcommand_at(&str_args) {
         crate::trust_nested::before(repo_path, &str_args, at)?;
+        crate::ops::commands_ahead::before(repo_path, &str_args, at)?;
         let edited = envs.iter().any(|(name, _)| *name == "GIT_SEQUENCE_EDITOR");
         crate::over_repositories::before(repo_path, &str_args, at, stdin_data, edited)?;
         crate::ops::sparse_untracked::before(repo_path, &str_args, at, stdin_data, edited)?;

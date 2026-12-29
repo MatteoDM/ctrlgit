@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 mod branch;
 mod clone;
+pub(crate) mod commands_ahead;
 mod conflict;
 mod diff;
 mod ended;
@@ -63,6 +64,9 @@ mod worktree;
 
 pub use branch::*;
 pub use clone::*;
+pub use commands_ahead::{
+    CommandsAhead, FILE_NAME as REBASE_COMMANDS_FILE, keep_commands_in, let_commands_run,
+};
 pub use conflict::*;
 pub use diff::*;
 pub use git_view::*;

@@ -254,6 +254,7 @@ impl CtrlGitApp {
         while let Ok((root, result, follow_up, conflicts)) = self.local_result_rx.try_recv() {
             self.local_jobs_pending = self.local_jobs_pending.saturating_sub(1);
             let label = self.repo_work.answered(&root).unwrap_or_default();
+            let asks = self.ask_about_commands(&root);
             // A conflict's version or a restart answered, in whichever repository: the next
             // click there runs.
             if matches!(
@@ -451,6 +452,7 @@ impl CtrlGitApp {
                 _ => {}
             }
             match (result, follow_up) {
+                (Err(message), _) if asks => self.set_status(message),
                 (Err(message), Some(JobFollowUp::DeleteBranch { name }))
                     if message.contains("not fully merged") =>
                 {
@@ -1224,6 +1226,7 @@ impl CtrlGitApp {
 
         while let Ok((root, label, result, conflicts)) = self.git_action_rx.try_recv() {
             self.git_actions.remove(&root);
+            let asks = self.ask_about_commands(&root);
             // Forgotten however it ended (cancelled, in a repository no longer shown).
             let hooks_off = self.ran_without_hooks(&root, &label);
             // A hooked action of the repository that ended replaces the note of an earlier
@@ -1323,6 +1326,7 @@ impl CtrlGitApp {
             // Discard any repository snapshot started while the Git action was
             // in progress, then start a fresh one from the completed state.
             let status = match result {
+                Err(error) if asks => Some(error),
                 Ok(more) => {
                     if label.starts_with("Pull") || label.starts_with("Fetch") {
                         self.lfs_auto_prune();

@@ -580,6 +580,28 @@ Cost: stricter than git: a stash in the middle of a merge, or at a conflict of a
 branch: Matteo, 28/12/2026; refused until then, it left no way out in the window but a commit or a discard, as* Continue
 *does not go on over changed files.*
 
+## D33 — The commands of a stopped rebase are asked about when it goes on, not when its repository opens
+
+A stopped rebase may have commands left to run, the `exec` lines of its list first of all. *Continue*, *Continue without
+hooks* and *Skip* show them whole and ask, once for each rebase; without an answer nothing runs and nothing changes. What a
+command runs in turn (a script, a program) is not looked into. One check in the core (`ops/commands_ahead.rs`), before anything is done and again where git
+is started, so that the panel, the banner, the palette and any later way in are the same. When the list changed between the
+question and the answer, the question is asked again.
+
+Nothing is asked about a plan made in CtrlGit, also after CtrlGit was closed, about the lines CtrlGit writes for a *Reword*, or
+in a repository the user trusts (D12). Which commands were typed or allowed here is kept in the config folder, by the
+repository's Git folder and the commit the rebase started from, never in the Git directory.
+
+Why: D12 promises that a repository's own commands run only after a question; and whoever has a rebase of their own with `exec`
+should not meet one each time the repository opens.
+
+Rejected: listing them in *Trust This Repository?* (a question at every opening, for a rebase one may never continue); trusting
+the whole repository with the answer (more than was asked).
+
+Cost: one question for a rebase begun in a terminal with `--exec`, or stopped by a CtrlGit before 0.37.
+
+*29/12/2026, first phase of the 0.37.*
+
 ## D35 — What can't be read stays as it was shown, and what goes by it refuses
 
 A part of the repository a refresh can't read (the changes, the branches, the history, the stashes, the operation in

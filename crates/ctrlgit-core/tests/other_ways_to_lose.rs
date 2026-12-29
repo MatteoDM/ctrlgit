@@ -248,12 +248,6 @@ const COMMANDS: &[(&str, &str, usize, &str)] = &[
     ),
     (
         "ctrlgit-core/trust_nested.rs",
-        "\"--merge\"",
-        1,
-        "read, not run: whether a checkout merges",
-    ),
-    (
-        "ctrlgit-core/trust_nested.rs",
         "\"gc\"",
         1,
         "a name compared: what each command runs",
@@ -329,7 +323,7 @@ const DELETIONS: &[(&str, usize, &str)] = &[
     ),
     (
         "ctrlgit-core/interactive_rebase.rs",
-        4,
+        2,
         "`ctrlgit-rebase` in the Git directory: the plan of a rebase that ended or never began",
     ),
     (

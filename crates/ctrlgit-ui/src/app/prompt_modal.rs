@@ -873,6 +873,12 @@ pub enum PromptModal {
         /// (`trust_nested`). *Don't Open* closes it.
         arrived: bool,
     },
+    /// The steps left of a stopped rebase or cherry-pick run commands that were not typed here
+    /// ([`super::commands_ahead`]).
+    RunCommandsAhead {
+        ahead: Box<ctrlgit_core::ops::CommandsAhead>,
+        again: super::commands_ahead::GoOn,
+    },
     /// A lock file left by an interrupted Git command blocks the repository, or a submodule of it.
     RemoveStaleLock {
         path: String,
@@ -1075,6 +1081,11 @@ pub(super) enum DialogRun {
         label: String,
         /// What the question said goes with it.
         shown: Box<ctrlgit_core::ops::WorkingTreePreview>,
+    },
+    /// The commands `allowed` run, with the *Continue* or the *Skip* they were asked for.
+    GoOnWithCommands {
+        allowed: Box<ctrlgit_core::ops::CommandsAhead>,
+        again: super::commands_ahead::GoOn,
     },
     /// Create branch `name` at `at` and check it out, with the configured autostash.
     CreateBranch {
@@ -2277,7 +2288,7 @@ fn shown_trust_command(command: &str) -> String {
 /// that changes how the others read ([`invisible`]): with them a command reads as another
 /// (`ssh -i key\u{202e}\u{200b}txt.exe` drawn as `ssh -i keytxt.exe`; release review of
 /// 2026-12-06, minor 23).
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -3070,6 +3081,10 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
         PromptModal::ReplayMerge { revert: false, .. } => "Cherry-Pick Merge Commit",
         PromptModal::RemoveStaleLock { .. } => "Remove Git Lock File",
         PromptModal::TrustRepository { .. } => "Trust This Repository?",
+        PromptModal::RunCommandsAhead { ahead, .. } if ahead.kind() == "rebase" => {
+            "Run the Commands of This Rebase?"
+        }
+        PromptModal::RunCommandsAhead { .. } => "Run the Commands of This Cherry-Pick?",
         PromptModal::StashSave { .. } => "Stash Changes",
         PromptModal::BranchFromStash { .. } => "Branch from Stash",
         PromptModal::DeleteBranchConfirm { .. } => "Confirm Force Delete Branch",
@@ -3166,6 +3181,7 @@ pub(super) fn render_prompt_modal(
         // The commands of an untrusted repository are long lines of code; a submodule's URL and
         // the files a discard lists are long too.
         let is_trust = matches!(m, PromptModal::TrustRepository { .. })
+            || matches!(m, PromptModal::RunCommandsAhead { .. })
             || matches!(m, PromptModal::StageNestedRepositories { .. })
             || matches!(m, PromptModal::CleanUpBranches(_))
             || matches!(m, PromptModal::ConflictPreview(_))
@@ -3407,6 +3423,49 @@ pub(super) fn render_prompt_modal(
                                     *run = Some(DialogRun::TrustRepository {
                                         path: path.clone(),
                                         key: key.clone(),
+                                    });
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::RunCommandsAhead { ahead, again } => {
+                        ui.add(egui::Label::new(egui::RichText::new(super::commands_ahead::question(ahead)).color(text_primary())).wrap());
+                        ui.add_space(6.0);
+                        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                            for line in super::commands_ahead::lines(ahead) {
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(line).font(font_code()).color(text_secondary()))
+                                        .wrap(),
+                                );
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!(
+                                    "They can do whatever you can on this computer. If you did not start this {} yourself, run them only if you know where the repository comes from. Asked once: its next stops go on without a question.",
+                                    ahead.kind()
+                                ))
+                                .font(font_small())
+                                .color(text_muted()),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(12.0);
+                        let run_them = match again {
+                            super::commands_ahead::GoOn::Continue { .. } => "Run them and continue",
+                            super::commands_ahead::GoOn::Skip { .. } => "Run them and skip",
+                        };
+                        ui.horizontal(|ui| {
+                            if safe_choice(ui, "Cancel", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(solid_button(run_them, Tone::Warning)).clicked() {
+                                    *run = Some(DialogRun::GoOnWithCommands {
+                                        allowed: ahead.clone(),
+                                        again: again.clone(),
                                     });
                                     close = true;
                                 }

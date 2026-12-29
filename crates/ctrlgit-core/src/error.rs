@@ -23,6 +23,10 @@ pub enum AppError {
     /// says both, so it is shown as it is.
     #[error("{0}")]
     PartlyDone(String),
+    /// Nothing was continued or skipped: the steps left run commands the user was not shown. The window
+    /// shows them and asks ([`crate::ops::let_commands_run`]).
+    #[error("{0}")]
+    RunsCommands(Box<crate::ops::CommandsAhead>),
 }
 
 impl From<AppError> for String {

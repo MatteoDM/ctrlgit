@@ -68,7 +68,8 @@ impl CtrlGitApp {
     }
 
     /// *Skip commit* of the operation in progress in `root`: `what` is the commit in words,
-    /// `label` the job's, `shown` what its question said goes with it.
+    /// `label` the job's, `shown` what its question said goes with it, `allowed` the commands of the
+    /// steps left the user let run.
     pub(super) fn skip_commit_in(
         &mut self,
         root: &str,
@@ -76,11 +77,21 @@ impl CtrlGitApp {
         what: String,
         label: &str,
         shown: ctrlgit_core::ops::WorkingTreePreview,
+        allowed: Option<ctrlgit_core::ops::CommandsAhead>,
     ) {
         let made = self.expect_picked_commits(root);
+        let to_ask = self.commands_to_ask.clone();
+        let again = super::commands_ahead::GoOn::Skip {
+            operation: operation.clone(),
+            what: what.clone(),
+            label: label.to_string(),
+            shown: Box::new(shown.clone()),
+        };
         self.queue_local_job_in(root, label, None, move |root| {
-            super::Picked::going_on(root, &made, || {
-                ctrlgit_core::ops::skip_operation_asked(root, &operation, &shown)
+            super::commands_ahead::asking(root, &to_ask, again, allowed.as_ref(), || {
+                super::Picked::going_on(root, &made, || {
+                    ctrlgit_core::ops::skip_operation_asked(root, &operation, &shown)
+                })
             })
             .map(|binned| {
                 let bin = super::prompt_modal::what_the_bin_has(binned);

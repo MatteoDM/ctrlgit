@@ -630,7 +630,7 @@ pub fn continue_operation(root: &str, kind: &str, message: Option<&str>) -> AppR
 
 /// `error` of a *Continue* git was stopped in once it had done all of it: the rest is done here.
 fn end_what_git_had_done(root: &str, kind: &str, error: AppError) -> AppResult<()> {
-    if matches!(error, AppError::Refused(_)) {
+    if matches!(error, AppError::Refused(_) | AppError::RunsCommands(_)) {
         return Err(error);
     }
     match crate::git::exec::not_cancelled(|| super::ended::clean_up(root)) {
@@ -648,7 +648,7 @@ fn putting_back(root: &str, kind: &str, result: AppResult<()>, done: &str) -> Ap
     }
     let kept = super::said(root, super::restore_set_aside(root));
     match (result, kept) {
-        (result, None) => result,
+        (result, None) | (result @ Err(AppError::RunsCommands(_)), _) => result,
         (Ok(()), Some(kept)) => Err(AppError::PartlyDone(format!("{done}, but {kept}"))),
         (Err(error), kept) => Err(super::error_with_kept(error, kept)),
     }
@@ -690,6 +690,7 @@ fn continue_operation_with(
     if let Some(note) = super::ended::clean_up(root)? {
         return super::ended::said(kind, note);
     }
+    super::commands_ahead::before_going_on(root, kind, "Nothing was continued")?;
     if kind == "rebase" {
         go_on_from_where_it_was_cut(root, "Nothing was continued")?;
     }
@@ -897,6 +898,7 @@ fn continue_operation_with(
                 && let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root))
             {
                 let _ = std::fs::remove_file(dirs.git_dir.join(super::INTEGRATE_MARKER));
+                super::commands_ahead::forget_commands(root);
             }
         }
         other => {
@@ -2094,6 +2096,12 @@ fn abort_now(root: &str, actual_kind: &str) -> AppResult<()> {
             if actual_kind == "rebase" {
                 crate::interactive_rebase::clean_rebase_work_dir(root);
             }
+            if actual_kind == "cherry-pick"
+                && crate::git::gitdir::detect_operation(Path::new(root)).as_deref()
+                    != Some("cherry-pick")
+            {
+                super::commands_ahead::forget_commands(root);
+            }
             putting_back(root, actual_kind, res.map(|_| ()), "The rebase was aborted")?;
             let left = base
                 .map(|base| super::hidden_autostash::new_files_left(root, &base))
@@ -2345,6 +2353,7 @@ fn skip_operation_as(
             nothing_to_skip(commit.as_deref())
         )));
     }
+    super::commands_ahead::before_going_on(root, actual_kind, "Nothing was skipped")?;
     if matches!(actual_kind, "rebase" | "cherry-pick" | "revert" | "am") {
         // Before the bin takes anything: it may refuse.
         crate::over_repositories::before_going_on(root, actual_kind, true)?;
@@ -2383,6 +2392,12 @@ fn skip_now(root: &str, actual_kind: &str) -> AppResult<()> {
             }
             if actual_kind == "rebase" {
                 crate::interactive_rebase::clean_rebase_work_dir(root);
+            }
+            if actual_kind == "cherry-pick"
+                && crate::git::gitdir::detect_operation(Path::new(root)).as_deref()
+                    != Some("cherry-pick")
+            {
+                super::commands_ahead::forget_commands(root);
             }
             putting_back(root, actual_kind, res.map(|_| ()), "The rebase finished")
         }

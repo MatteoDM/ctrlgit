@@ -188,8 +188,19 @@ message typed in the panel.
 - **Offered when**: an operation is in progress and no file is left in conflict; the panel's button also needs a
   summary, but at a `break` or after a command of the plan that failed (`operation_panel::after_a_command`), where no commit
   waits for one.
-- **Asks**: nothing, but at a commit of a rebase with nothing in conflict and nothing staged (its changes discarded, or
-  resolved to nothing): git would leave it out of the branch without a word, so it asks what `operation.skip` asks.
+- **Asks**: at a commit of a rebase with nothing in conflict and nothing staged (its changes discarded, or
+  resolved to nothing), where git would leave it out of the branch without a word, what `operation.skip` asks.
+  When the steps left run commands not typed in CtrlGit (`ops::commands_ahead`, D33), **Run the Commands of This
+  Rebase?** (*… of This Cherry-Pick?*): *The steps left of this rebase run these 2 commands, not typed in CtrlGit:*, each
+  once and whole, the list scrolling (*exec, 3 times   make test*; control and invisible characters escaped), then *They can do whatever you
+  can on this computer. If you did not start this rebase yourself, run them only if you know where the repository comes
+  from. Asked once: its next stops go on without a question.*; **Cancel** (focused, also `Esc`), which changes nothing and
+  leaves the message typed in the panel, and **Run them and continue**. They are the `exec` lines left in the list, and
+  any other command git starts for the steps left, with the aliases it goes through. Not asked for a plan made here
+  (`rebase.interactive`), also after CtrlGit was closed, nor for the lines of its rewords, nor in a repository the user
+  trusts (`repo.trust`). The list is read in process; no git is started for it, but one `git config --list` when a merge
+  strategy that is not git's own is in use. A list that changed since the question is asked about again. The opening of the repository asks
+  nothing about them.
 - **Plan**: a merge: `git commit --cleanup=whitespace -F -` with the typed message on standard input, or `git commit
   --no-edit` (git's `MERGE_MSG`) without one. A rebase or drop: the typed message written to `rebase-merge/message`,
   then `git rebase --continue` (`GIT_EDITOR=true`); at an `edit` stop with nothing staged, where git's continue reads
@@ -256,13 +267,31 @@ message typed in the panel.
   it out without a word. Skip it to go on without it, or Abort and start again.*; palette: *No merge, rebase, cherry-pick or revert in progress*, *Resolve the conflicts first, then
   mark them resolved*. Core, a rebase half made (`operation.abort`): *Nothing was continued: Git was stopped where this
   rebase can neither go on nor back. Abort ends it; changes Git had set aside go to the
-  stash.* Handler: *A Git operation is already running*; a failure: **<label> failed: <error>** (*Commit
+  stash.* While the question of its commands waits: *Nothing was continued: the steps left of this rebase run commands,
+  not typed in CtrlGit. Continue from its panel to see them.* More than 500 commands, or 64 KB of them: *… run more commands
+  than a question can show, not typed in CtrlGit. Go on in a terminal, or Abort.* A list that is a link, or can't be read: *Nothing was continued:
+  the list of what is left of this rebase can't be read (…), and it may run commands. Abort goes back to where it
+  started.* Handler: *A Git operation is already running*; a failure: **<label> failed: <error>** (*Commit
   merge failed: …*).
 - **Settings**: `ctrlgit.git.skipHooksWhenReplaying` (the commit of the stopped step and the rest run without hooks,
   except a merge).
 - **Uses**: `operation.panel`, `operation.continue-without-hooks`, `operation.skip`, `operation.stale-lock-file`,
   `conflict.resolve`.
-- **Tested by**: `crates/ctrlgit-core/tests/state_files.rs::operation_continue__a_message_kept_in_another_folder_is_not_the_reword_s`,
+- **Tested by**: `crates/ctrlgit-core/tests/commands_ahead.rs::operation_continue_operation__commands_of_a_terminals_rebase_are_asked_about_once`,
+  `commands_ahead.rs::operation_continue_operation__a_list_changed_since_the_question_is_asked_about_again`,
+  `commands_ahead.rs::operation_continue_operation__a_plan_made_in_ctrlgit_goes_on_without_a_question`,
+  `commands_ahead.rs::operation_continue_operation__a_plan_goes_on_without_a_question_after_a_restart`,
+  `commands_ahead.rs::operation_continue_operation__a_line_added_to_a_plan_made_in_ctrlgit_is_asked_about`,
+  `commands_ahead.rs::operation_continue_operation__a_strategy_that_runs_a_command_is_asked_about`,
+  `commands_ahead.rs::commit_reword__a_rebase_with_rewords_alone_never_asks`,
+  `commands_ahead.rs::operation_continue_operation__a_cherry_pick_ended_inside_a_plan_keeps_what_was_typed`,
+  `commands_ahead.rs::operation_continue_operation__no_git_that_goes_on_passes_by_the_question`,
+  `commands_ahead.rs::operation_continue_operation__more_commands_than_a_question_shows_are_refused`,
+  `crates/ctrlgit-core/src/ops/commands_ahead.rs::operation_continue_operation__a_line_of_the_list_is_read_as_git_reads_it`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/stopped_operation.rs::operation_continue_operation__e2e_the_commands_of_a_terminals_rebase_are_shown_and_asked_about`,
+  `stopped_operation.rs::operation_continue_operation__e2e_cancel_keeps_the_message_typed_in_the_panel`,
+  `stopped_operation.rs::operation_continue_operation__e2e_the_question_is_whole_and_about_the_action_just_asked`,
+  `crates/ctrlgit-core/tests/state_files.rs::operation_continue__a_message_kept_in_another_folder_is_not_the_reword_s`,
   `crates/ctrlgit-core/tests/rebase_cut.rs::operation_continue__operation_skip__a_reword_not_done_yet_keeps_its_message`,
   `rebase_cut.rs::operation_continue__a_reword_cancelled_in_the_post_commit_hook_keeps_its_message`,
   `rebase_cut.rs::operation_continue__staged_files_after_a_command_of_the_plan_are_refused_with_the_way_out`,
@@ -339,6 +368,11 @@ Acceptance:
 - [ ] After *Cancel* between the commit of a *Reword* and the change of its message, **Continue Rebase** gives it the
       new message.
 - [ ] At a failed **+ exec**, **Continue Rebase** is on with no summary typed and goes to the end.
+- [ ] A rebase begun in a terminal with `exec make` left, stopped, opens without a question; **Continue Rebase** in the
+      banner, in the panel and in the palette asks **Run the Commands of This Rebase?** with *make* in it, and nothing
+      runs with **Cancel**. After **Run them and continue** its next stops ask nothing.
+- [ ] A plan made here with **+ exec** and a *Reword*, stopped at an *Edit*, goes on without a question, also after
+      CtrlGit was closed and opened again.
 
 ### `operation.continue-without-hooks` — Continue without hooks
 
@@ -355,6 +389,7 @@ Continues the operation once without the repository's hooks, when a hook (`pre-c
 - **Commands**: `PaletteCommand::ContinueWithoutHooks` (*Git: Continue Without Hooks*; during a merge *Git: Commit and
   Merge Without Hooks*, otherwise *Git: Continue Rebase Without Hooks*, …).
 - **Offered when**: an operation is in progress, no file is in conflict, and the repository runs hooks.
+- **Asks**: about the commands of the steps left, as `operation.continue-operation`.
 - **Plan**: as `operation.continue-operation`, each git command prefixed with `-c core.hooksPath=<an empty folder>`
   (and the settings that turn hooks off), for this continue only.
 - **Thread**: *background*, cancellable.
@@ -367,7 +402,8 @@ Continues the operation once without the repository's hooks, when a hook (`pre-c
   *Resolve the conflicts first, then mark them resolved*, *This repository runs no hooks*. Core: *A <kind> is not
   continued without hooks.*, *Could not create an empty hooks folder.*
 - **Uses**: `operation.continue-operation`, `hooks.retry-without-hooks`.
-- **Tested by**: `app/e2e_tests/rewrite.rs::e2e_a_rebase_stopped_by_a_hook_continues_without_hooks`.
+- **Tested by**: `app/e2e_tests/rewrite.rs::e2e_a_rebase_stopped_by_a_hook_continues_without_hooks`,
+  `crates/ctrlgit-core/tests/commands_ahead.rs::operation_continue_without_hooks__commands_are_asked_about_too`.
 
 Acceptance:
 
@@ -405,7 +441,8 @@ goes on with the next one.
   *Skip this patch and go on with the next one? Its changes, and how you resolved its conflicts, are dropped.*, **Keep
   patch** and **Skip patch**; the link's hover says *Drop this patch …*. Asked by *Continue* too when nothing is staged for
   the commit a rebase stopped at: *Nothing is staged for commit <hash>: going on with the rebase leaves it out of the
-  branch. Skip it?*
+  branch. Skip it?* Then, when the steps left run commands not typed in CtrlGit, the question of
+  `operation.continue-operation` with **Run them and skip**: nothing is dropped before the answer.
 - **Plan**: `git rebase --skip`, `git cherry-pick --skip`, `git revert --skip` or `git am --skip` (`GIT_EDITOR=true`;
   a drop keeps `GIT_REFLOG_ACTION=ctrlgit-drop`). A rebase step a hook or a failed signature refused, which git before
   2.56 puts back at the top of the todo list (where `--skip` alone picks it again, and the hook stops it again), has
@@ -427,7 +464,9 @@ goes on with the next one.
   in the branch. Continue goes on*, *Git was stopped where this rebase can't go on: Abort ends it*. Core: *A <kind> has no commit to
   skip.*, and *Nothing to skip: …* as above; a failure: **Could not skip commit <hash>: <error>**.
 - **Uses**: `operation.panel`.
-- **Tested by**: `crates/ctrlgit-core/tests/rebase_cut.rs::operation_continue__operation_skip__a_reword_not_done_yet_keeps_its_message`,
+- **Tested by**: `crates/ctrlgit-core/tests/commands_ahead.rs::operation_skip__commands_of_a_terminals_rebase_are_asked_about`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/stopped_operation.rs::operation_skip__e2e_the_commands_of_the_steps_left_are_asked_about`,
+  `crates/ctrlgit-core/tests/rebase_cut.rs::operation_continue__operation_skip__a_reword_not_done_yet_keeps_its_message`,
   `crates/ctrlgit-core/tests/leaving_an_operation.rs::operation_skip__one_that_stops_at_the_next_commit_is_no_failed_discard`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operation_skip__looks_at_what_it_goes_back_to`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operation_continue__skip_and_abort_look_at_what_is_left`,

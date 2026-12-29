@@ -1116,12 +1116,14 @@ them and asks.
   out with git and not with its CLI (`pr.checkout`), the submodules are updated level by level (`submodule.update`), and
   every git gets `submodule.recurse=false`, `merge.directoryRenames=false` and `diff.submodule=short`. What the search
   cannot look at whole is not taken for empty: when the index or a commit has a submodule there, what that one runs is
-  read before git enters it, and nothing is asked otherwise; of the settings, only `merge.directoryRenames` changes, for
-  a merge of commits that add a submodule. In a partial clone without the trees of its history (`--filter=tree:0`) the
+  read before git enters it, and nothing is asked otherwise; of the settings, `submodule.recurse` stays the user's, and
+  `merge.directoryRenames=false` is given. A folder the user may not even go through (on Linux and macOS another user's, the
+  data of a container) is none of these: git does not enter it either. In a partial clone without the trees of its history (`--filter=tree:0`) the
   commits cannot tell, so there the command is refused and the question asked: *'<folder>' cannot be looked into, and
   this partial clone does not have what tells whether a submodule is in it*. A repository the user embeds, or adds as a
   submodule, in CtrlGit is not asked about: it was looked at then. The search is made each time the repository opens,
-  its tab closed and opened again included. No git of CtrlGit fetches inside the submodules by itself (`-c
+  its tab closed and opened again included. The commands of a rebase stopped in the repository are asked about when it
+  goes on, not here (`operation.continue-operation`). No git of CtrlGit fetches inside the submodules by itself (`-c
   fetch.recurseSubmodules=false`): `sync.fetch` says how they are fetched. In a repository the user trusts nothing of
   this runs.
 - **Thread**: background (`ctrlgit-trust-check`, then `ctrlgit-trust-nested` for the nested repositories, waited for only
@@ -1161,6 +1163,9 @@ them and asks.
   `repo_trust_what_git_takes.rs::repo_trust__a_bare_git_folder_of_a_submodule_in_the_tree_is_asked_about`,
   `many_submodules.rs::repo_trust__a_git_folder_left_whose_working_tree_is_elsewhere_is_said_not_read`,
   `ordinary_submodules.rs::repo_trust__a_folder_of_another_user_asks_nothing`,
+  `ordinary_submodules.rs::repo_trust__a_merge_beside_another_users_folder_is_as_gits`,
+  `ordinary_submodules.rs::repo_trust__a_merge_beside_a_folder_not_listed_follows_no_renamed_folder`,
+  `commands_ahead.rs::repo_trust__a_trusted_repository_is_not_asked_about_the_commands_of_a_rebase`,
   `crates/ctrlgit-core/src/trust_nested.rs::repo_trust__a_search_that_stops_leaves_every_submodule_to_be_read`,
   `crates/ctrlgit-core/src/trust_nested.rs::repo_trust__many_folders_fit_a_command_line`,
   `ordinary_submodules.rs::repo_trust__an_ordinary_sparse_checkout_with_submodules_asks_nothing`,

@@ -571,16 +571,6 @@ impl CtrlGitApp {
         if self.refused_unread(super::unread::CHANGES) {
             return;
         }
-        let label = match kind.as_str() {
-            "merge" => "Commit merge",
-            "rebase" if self.rebase_as() == RebaseAs::Drop => "Continue drop",
-            // Git continues a rebase, and runs a rebase's hooks (`hooks::hooked_operation_of`).
-            "rebase" if self.rebase_as() == RebaseAs::CherryPick => PICK_CONTINUE,
-            "rebase" => "Continue rebase",
-            "am" => "Continue patch",
-            "revert" => "Continue revert",
-            _ => "Continue cherry-pick",
-        };
         if self.git_action_running() {
             self.set_status("A Git operation is already running");
             return;
@@ -598,6 +588,39 @@ impl CtrlGitApp {
             self.ask_leaving_operation(kind, true);
             return;
         }
+        let root = self.repo_root.clone();
+        self.continue_operation_in(&root, kind, message, skip_hooks, None);
+    }
+
+    /// [`Self::continue_operation`] in the repository at `root`, which is shown, with the commands of
+    /// the steps left the user `allowed`.
+    pub(super) fn continue_operation_in(
+        &mut self,
+        root: &str,
+        kind: String,
+        message: Option<String>,
+        skip_hooks: bool,
+        allowed: Option<ctrlgit_core::ops::CommandsAhead>,
+    ) {
+        // The changes may have become unreadable, or another action begun, while the question of its
+        // commands was open.
+        if self.refused_unread(super::unread::CHANGES) {
+            return;
+        }
+        if self.git_actions.contains_key(root) {
+            self.set_status("A Git operation is already running");
+            return;
+        }
+        let label = match kind.as_str() {
+            "merge" => "Commit merge",
+            "rebase" if self.rebase_as() == RebaseAs::Drop => "Continue drop",
+            // Git continues a rebase, and runs a rebase's hooks (`hooks::hooked_operation_of`).
+            "rebase" if self.rebase_as() == RebaseAs::CherryPick => PICK_CONTINUE,
+            "rebase" => "Continue rebase",
+            "am" => "Continue patch",
+            "revert" => "Continue revert",
+            _ => "Continue cherry-pick",
+        };
         self.inspector_state.conflict_editor = None;
         self.inspector_state.selected_file = None;
         self.inspector_state.diff_content = None;
@@ -605,17 +628,24 @@ impl CtrlGitApp {
         // Said again if the hook stops this Continue too.
         self.inspector_state.hook_stop = None;
         if skip_hooks {
-            self.runs_without_hooks(label);
+            self.runs_without_hooks(root, label);
         }
-        let root = self.repo_root.clone();
-        let made = self.expect_picked_commits(&root);
-        self.run_git_action_async(label, move |root| {
-            Picked::going_on(&root, &made, || {
-                if skip_hooks {
-                    continue_operation_without_hooks(&root, &kind, message.as_deref())
-                } else {
-                    continue_operation(&root, &kind, message.as_deref())
-                }
+        let made = self.expect_picked_commits(root);
+        let to_ask = self.commands_to_ask.clone();
+        let again = commands_ahead::GoOn::Continue {
+            operation: kind.clone(),
+            message: message.clone(),
+            skip_hooks,
+        };
+        self.run_git_action_async_in(root, label, move |root| {
+            commands_ahead::asking(&root, &to_ask, again, allowed.as_ref(), || {
+                Picked::going_on(&root, &made, || {
+                    if skip_hooks {
+                        continue_operation_without_hooks(&root, &kind, message.as_deref())
+                    } else {
+                        continue_operation(&root, &kind, message.as_deref())
+                    }
+                })
             })
             .map_err(|error| error.to_string())
         });

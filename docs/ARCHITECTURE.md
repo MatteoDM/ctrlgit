@@ -86,6 +86,7 @@ ctrlgit/
     │   │   │   ├── mod.rs        # Shared helpers and the re-exports
     │   │   │   ├── branch.rs     # Checkout (with autostash), fast-forward, create, rename, delete
     │   │   │   ├── clone.rs      # Cloning
+    │   │   │   ├── commands_ahead.rs # The commands a stopped rebase has left: what to ask, what was typed or allowed here
     │   │   │   ├── conflict.rs   # Conflicts: versions, resolving, markers left, line endings, rerere
     │   │   │   ├── diff.rs       # Diffs of the working tree, of commits and of a comparison
     │   │   │   ├── git_view.rs   # Repair Git's File Status: the index rewritten without git's caches
@@ -163,6 +164,7 @@ ctrlgit/
         │   │   ├── conflict_preview.rs # Preview Conflicts: the read and the dialog
         │   │   ├── create_pull_request.rs # The Create Pull Request window's reads, push and request
         │   │   ├── conflict_opening.rs # A conflict opened in the merge tool: its versions read on a thread, the last one asked shown
+        │   │   ├── commands_ahead.rs # "Run the Commands of This Rebase?", then the same Continue or Skip again
         │   │   ├── conflicts.rs  # Operations stopped on conflicts: banner, mark resolved, restart, merge tool, AI
         │   │   ├── diffs.rs      # A file's diff, contents, blame and history: read, settings, patches, drawn
         │   │   ├── dialog_runs.rs # What a dialog's answer runs, in the repository the dialog is about (`run_dialog`)
@@ -1088,6 +1090,7 @@ per `LatestReader`, a fixed number of Compare readers, one Git action per reposi
 | A question git or ssh asks | `askpass.rs`, `askpass_dialog.rs`, `apps/ctrlgit/src/main.rs` |
 | A request to a hosting service | `hosting/`, `forge.rs`, `forge/create_pr.rs`, `ci_status.rs` |
 | Which repositories must be trusted | `trust.rs`, `trust_keys.rs`, `trust_nested.rs`, `app/repo_tabs.rs` |
+| The commands a stopped rebase may run | `ops/commands_ahead.rs`, `app/commands_ahead.rs` |
 | SSH modes, keys, `known_hosts` | `ssh/` |
 | The AI assistant | `ai.rs`, `inspector/conflict_merge/ai.rs` |
 | The graph's lanes, and their drawing | `graph/lanes.rs`, `graph/lane_store.rs`, `graph/full_layout.rs`; `graph/canvas.rs` |
