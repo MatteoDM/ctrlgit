@@ -1103,6 +1103,56 @@ fn the_users_autocorrect_makes_every_alias_of_the_repository_count() {
     assert!(commands_run_by(repo.to_str().unwrap()).is_empty());
 }
 
+/// The aliases git calls for the merge strategy the settings name are listed, whoever names it; one's own
+/// alias, and a strategy that is a program of the user's, are not.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn repo_trust__what_a_merge_strategy_calls_is_listed() {
+    let area = area("strategy");
+    let _lock = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let global = area.0.join("global");
+    let _global = GlobalSettings::set(&global);
+    let repo = area.0.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let listed = || -> Vec<String> {
+        let found = commands_run_by(repo.to_str().unwrap());
+        found.into_iter().map(|command| command.source).collect()
+    };
+    let set = |key: &str, value: &str| git(&repo, &["config", key, value]);
+
+    // Aliases nothing names, then git's own strategies and one that is a program of the user's.
+    set("alias.merge-mine", "!true");
+    set("alias.st", "status");
+    set("alias.again", "!git st");
+    assert!(listed().is_empty(), "{:?}", listed());
+    for name in ["ort", "resolve", "ours recursive", "theirs"] {
+        set("pull.twohead", name);
+        assert!(listed().is_empty(), "{name}: {:?}", listed());
+    }
+
+    set("pull.twohead", "mine");
+    assert_eq!(listed(), ["alias.merge-mine"]);
+    // Through another alias, and named by the user's settings.
+    set("alias.merge-mine", "again");
+    assert_eq!(listed().len(), 3, "{:?}", listed());
+    git(&repo, &["config", "--unset", "pull.twohead"]);
+    assert!(listed().is_empty());
+    std::fs::write(&global, "[pull]\n\ttwohead = mine\n").unwrap();
+    assert_eq!(listed().len(), 3, "{:?}", listed());
+    // The user's own, both.
+    git(&repo, &["config", "--unset", "alias.merge-mine"]);
+    std::fs::write(
+        &global,
+        "[pull]\n\ttwohead = mine\n[alias]\n\tmerge-mine = !true\n",
+    )
+    .unwrap();
+    assert!(listed().is_empty(), "{:?}", listed());
+    // A name that is no program's.
+    set("pull.twohead", "tools/mine");
+    assert_eq!(listed(), ["pull.twohead"]);
+}
+
 /// Release review of 2026-12-06, B1 and B2: what each command is comes from the setting's real
 /// key, never from the source the question shows. A subsection may hold ": alias." and any
 /// character: a hook set in the settings named `x: alias.y` and a diff driver named `zz: alias.z`

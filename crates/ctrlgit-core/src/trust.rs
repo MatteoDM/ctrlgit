@@ -772,20 +772,26 @@ fn read_git_folder(
     // git runs the repository's alias closest to a command it does not know (`git remote-foo`
     // for a URL `foo::…`), any alias.
     let aliases_run = autocorrect_runs(entries);
+    // What a merge strategy starts in a new rebase or cherry-pick: the user's settings may name the
+    // strategy, or an alias of theirs lead to one of the repository's.
+    let by_a_strategy = started_by_a_strategy(entries);
     let rules_working_tree = working_tree.unwrap_or(opened.top);
     found.extend(
         entries
             .iter()
-            .filter(|e| e.scope == "local" || e.scope == "worktree")
-            .filter_map(|e| {
-                let kind =
-                    if runs_a_command_in(Some(rules_working_tree), &remotes, &e.key, &e.value) {
-                        CommandKind::Runs
-                    } else if aliases_run && is_alias(e) {
-                        CommandKind::Alias
-                    } else {
-                        return None;
-                    };
+            .enumerate()
+            .filter(|(_, e)| e.scope == "local" || e.scope == "worktree")
+            .filter_map(|(at, e)| {
+                let runs = by_a_strategy.contains(&at) && !e.value.trim().is_empty();
+                let kind = if runs
+                    || runs_a_command_in(Some(rules_working_tree), &remotes, &e.key, &e.value)
+                {
+                    CommandKind::Runs
+                } else if aliases_run && is_alias(e) {
+                    CommandKind::Alias
+                } else {
+                    return None;
+                };
                 Some(RepoCommand {
                     source: named(&e.key),
                     command: e.value.clone(),
@@ -945,6 +951,19 @@ fn autocorrect_runs(entries: &[Entry]) -> bool {
         .find(|e| e.key.eq_ignore_ascii_case("help.autocorrect"))
         // Written without `=`, git reads it as true: it runs the guess.
         .is_some_and(|e| e.bare || crate::trust_keys::autocorrect_runs_the_guess(&e.value))
+}
+
+/// The places among `entries` of what a merge strategy they name starts
+/// ([`crate::ops::commands_ahead::started_by_a_strategy`]). Almost always none is named.
+fn started_by_a_strategy(entries: &[Entry]) -> std::collections::BTreeSet<usize> {
+    if !entries
+        .iter()
+        .any(|e| e.key.eq_ignore_ascii_case("pull.twohead"))
+    {
+        return Default::default();
+    }
+    let settings: Vec<(&str, &str)> = entries.iter().map(|e| (&e.key[..], &e.value[..])).collect();
+    crate::ops::commands_ahead::started_by_a_strategy(&settings)
 }
 
 /// Whether `entry` defines an alias (`alias.<name>`, or `alias.<name>.command`), with a command.
@@ -1155,7 +1174,7 @@ fn list_index(dir: &Path, dirs: &GitDirs, index: &Path, partial: bool) -> Option
     listed(&["--sparse"]).or_else(|| {
         // The signature of the extension that says an index is sparse.
         let may_be_sparse = || {
-            std::fs::read(index).map_or(true, |bytes| {
+            crate::git::gitdir::regular_bytes(index).map_or(true, |bytes| {
                 bytes.windows(4).any(|signature| signature == b"sdir")
             })
         };

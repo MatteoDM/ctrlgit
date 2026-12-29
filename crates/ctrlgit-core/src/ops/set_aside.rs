@@ -497,7 +497,7 @@ fn listed_in(run: &Path) -> Option<Vec<String>> {
         return None;
     }
     let mut plain = HashSet::new();
-    std::fs::read(&list)
+    crate::git::gitdir::regular_bytes(&list)
         .ok()?
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())
@@ -694,7 +694,7 @@ pub fn keep_set_aside_of_pruned_worktrees(root: &str) -> AppResult<()> {
 /// file, a relative one (`worktree.useRelativePaths`) read from `admin` as git reads it; `None`
 /// when the file is missing or empty.
 pub(super) fn worktree_named_by(admin: &Path) -> Option<PathBuf> {
-    let named = std::fs::read_to_string(admin.join("gitdir")).ok()?;
+    let named = crate::git::gitdir::state_text(&admin.join("gitdir")).ok()?;
     let named = named.trim_end_matches(['\r', '\n']);
     (!named.is_empty()).then(|| admin.join(named))
 }

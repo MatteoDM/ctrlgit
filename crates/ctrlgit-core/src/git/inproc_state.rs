@@ -1260,6 +1260,7 @@ pub fn submodule_position(
     if dot_git_of(folder) != DotGit::Taken || git_directory(&dirs.git_dir) != Some(true) {
         return Err("git does not take its .git".into());
     }
+    crate::git::gitdir::refuse_a_file_never_read(folder).map_err(err)?;
     // The Git folder itself, its path resolved: from the submodule's folder gitoxide joins the
     // `../../.git/modules/…` of its `.git` file, longer than Windows allows in a deep folder.
     let repo = gix::open_opts(

@@ -1090,7 +1090,8 @@ per `LatestReader`, a fixed number of Compare readers, one Git action per reposi
 | A question git or ssh asks | `askpass.rs`, `askpass_dialog.rs`, `apps/ctrlgit/src/main.rs` |
 | A request to a hosting service | `hosting/`, `forge.rs`, `forge/create_pr.rs`, `ci_status.rs` |
 | Which repositories must be trusted | `trust.rs`, `trust_keys.rs`, `trust_nested.rs`, `app/repo_tabs.rs` |
-| The commands a stopped rebase may run | `ops/commands_ahead.rs`, `app/commands_ahead.rs` |
+| The commands a stopped rebase may run, and the options of a stopped patch | `ops/commands_ahead.rs`, `app/commands_ahead.rs` |
+| How a file git keeps in its folder is read | `git/gitdir.rs` (`state_text`, `regular_bytes`, `refuse_a_file_never_read`) |
 | SSH modes, keys, `known_hosts` | `ssh/` |
 | The AI assistant | `ai.rs`, `inspector/conflict_merge/ai.rs` |
 | The graph's lanes, and their drawing | `graph/lanes.rs`, `graph/lane_store.rs`, `graph/full_layout.rs`; `graph/canvas.rs` |

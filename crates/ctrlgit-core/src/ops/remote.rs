@@ -2417,7 +2417,7 @@ pub(super) fn integrate_pick_left_empty(root: &str) -> bool {
     let Some(dirs) = crate::git::gitdir::resolve_git_dirs(std::path::Path::new(root)) else {
         return false;
     };
-    let read = |name: &str| std::fs::read_to_string(dirs.git_dir.join(name)).ok();
+    let read = |name: &str| crate::git::gitdir::state_text(&dirs.git_dir.join(name)).ok();
     let (Some(marker), Some(picking)) = (read(INTEGRATE_MARKER), read("CHERRY_PICK_HEAD")) else {
         return false;
     };

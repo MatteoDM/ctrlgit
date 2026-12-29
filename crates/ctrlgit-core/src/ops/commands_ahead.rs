@@ -9,6 +9,7 @@
 //! folder (`rebase-commands.json`), never in the Git directory.
 
 use super::*;
+use crate::git::gitdir::STATE_FILE_LIMIT as LIST_LIMIT;
 use crate::trust::{CommandKind, RepoCommand};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -22,9 +23,8 @@ pub const FILE_NAME: &str = "rebase-commands.json";
 /// the oldest.
 const OPERATIONS_KEPT: usize = 64;
 
-/// The most the file is read for, and the list of a rebase (of about a million steps).
+/// The most the file is read for.
 const FILE_LIMIT: u64 = 4 << 20;
-const LIST_LIMIT: u64 = 128 << 20;
 
 /// The most a question shows: past it nobody reads them.
 const SHOWN_AT_MOST: usize = 500;
@@ -122,9 +122,10 @@ fn settings(root: &str) -> Result<Vec<(String, String)>, String> {
         .collect())
 }
 
-/// What git runs for the merge strategy the stopped operation is to use: nothing for one of git's own, or
-/// for a program of the user's on the `PATH`. Else `git merge-<name>` with the aliases it leads to, each
-/// after what it is.
+/// What git runs for the merge strategy the stopped operation is to use: nothing for one of git's own, but
+/// with options kept for one git starts as a program (those of `ort` and `recursive` it reads by
+/// itself), nor for a program of the user's on the `PATH` without any. Else `git merge-<name>` with its
+/// options, and the aliases it leads to, each after what it is.
 fn strategy_commands(
     root: &str,
     git_dir: &Path,
@@ -140,23 +141,35 @@ fn strategy_commands(
         "recursive-ours",
         "recursive-theirs",
     ];
-    let own = if kind == "rebase" {
-        state_file(&git_dir.join("rebase-merge"), "strategy")?
-            .map(|name| String::from_utf8_lossy(&name).into_owned())
+    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+    let (own, options) = if kind == "rebase" {
+        let merge = git_dir.join("rebase-merge");
+        (
+            state_file(&merge, "strategy")?.map(text),
+            state_file(&merge, "strategy_opts")?.map_or_else(String::new, text),
+        )
     } else if state_file(&git_dir.join("sequencer"), "opts")?.is_some() {
         let file = git_dir.join("sequencer/opts");
         let file = std::path::absolute(&file).unwrap_or(file);
-        let read = [
-            "config",
-            "--file",
-            &file.to_string_lossy(),
-            "options.strategy",
-        ];
-        git_exec(root, &read).ok()
+        let read = ["config", "--file", &file.to_string_lossy(), "--list", "-z"];
+        let kept = git_exec(root, &read).map_err(|error| error.to_string())?;
+        let values = |wanted: &str| -> Vec<String> {
+            kept.split('\0')
+                .filter_map(|entry| entry.split_once('\n'))
+                .filter(|(key, _)| *key == wanted)
+                .map(|(_, value)| value.to_string())
+                .collect()
+        };
+        let options = values("options.strategy-option");
+        let options = options.iter().map(|option| format!(" --{option}"));
+        (values("options.strategy").pop(), options.collect())
     } else {
-        None
+        (None, String::new())
     };
-    let is_gits = |name: &str| GITS_OWN.contains(&name);
+    let options = options.trim();
+    let is_quiet = |name: &str| {
+        GITS_OWN.contains(&name) && (options.is_empty() || ["ort", "recursive"].contains(&name))
+    };
     let first_word = |value: &str| value.split(' ').next().unwrap_or_default().to_string();
     // As git reads it, a text that ends at the first NUL.
     let own = own.map(|name| {
@@ -165,11 +178,11 @@ fn strategy_commands(
     });
     // Almost always: no strategy named anywhere, or git's own. No git started then.
     let nothing_to_look_for = match &own {
-        Some(own) => is_gits(own),
+        Some(own) => is_quiet(own),
         None => {
             crate::git::inproc::enabled()
                 && crate::git::inproc::config_strings(root, "pull.twohead")
-                    .is_ok_and(|values| values.iter().all(|value| is_gits(&first_word(value))))
+                    .is_ok_and(|values| values.iter().all(|value| is_quiet(&first_word(value))))
         }
     };
     if nothing_to_look_for {
@@ -180,23 +193,54 @@ fn strategy_commands(
         let (_, value) = settings.iter().find(|(key, _)| key == "pull.twohead")?;
         Some(first_word(value))
     });
-    let Some(name) = name.filter(|name| !is_gits(name)) else {
+    let Some(name) = name.filter(|name| !is_quiet(name)) else {
         return Ok(Vec::new());
     };
     let command = format!("merge-{name}");
-    let aliases = aliases_from(&settings, &command);
+    let listed: Vec<(&str, &str)> = settings.iter().map(|(k, v)| (&k[..], &v[..])).collect();
+    let aliases: Vec<(String, String)> = aliases_from(&listed, &command)
+        .into_iter()
+        .map(|at| settings[at].clone())
+        .collect();
     // Any other name is shown, whatever git makes of it.
-    let is_a_programs = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
-    if aliases.is_empty() && !name.is_empty() && name.bytes().all(is_a_programs) {
+    let is_a_programs = !name.is_empty() && is_a_programs_name(&name);
+    if aliases.is_empty() && is_a_programs && options.is_empty() {
         return Ok(Vec::new());
     }
-    let first = ("merge strategy".to_string(), format!("git {command}"));
+    let command = format!("git {command} {options}");
+    let first = ("merge strategy".to_string(), command.trim_end().to_string());
     Ok(std::iter::once(first).chain(aliases).collect())
 }
 
-/// The aliases of `settings` that git may go through from `git <command>`, by their keys: the one of
+/// Whether `name` can only be a program's of the `PATH`: no folder in it.
+fn is_a_programs_name(name: &str) -> bool {
+    name.bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+}
+
+/// The places among `settings` (each key with its value, of every scope) of what a merge strategy named
+/// there would start in a rebase or a cherry-pick begun now: the aliases git goes through, and the
+/// setting itself when its name is no program's of the user's. More rather than fewer: every name
+/// counts, those of git's own strategies too (some are scripts an installation may lack).
+pub(crate) fn started_by_a_strategy(settings: &[(&str, &str)]) -> BTreeSet<usize> {
+    let mut found = BTreeSet::new();
+    for (at, (key, value)) in settings.iter().enumerate() {
+        if !key.eq_ignore_ascii_case("pull.twohead") {
+            continue;
+        }
+        for name in value.split(' ') {
+            if !is_a_programs_name(name) {
+                found.insert(at);
+            }
+            found.extend(aliases_from(settings, &format!("merge-{name}")));
+        }
+    }
+    found
+}
+
+/// The places among `settings` of the aliases that git may go through from `git <command>`: the one of
 /// that name, those its value names, and so on. More rather than fewer: a name counts wherever it is.
-fn aliases_from(settings: &[(String, String)], command: &str) -> Vec<(String, String)> {
+fn aliases_from(settings: &[(&str, &str)], command: &str) -> Vec<usize> {
     let plain = |text: &str| text.replace(['\'', '"', '\\'], "").to_lowercase();
     let names = |key: &str| -> Vec<String> {
         let Some(name) = key.strip_prefix("alias.") else {
@@ -210,28 +254,29 @@ fn aliases_from(settings: &[(String, String)], command: &str) -> Vec<(String, St
             .map(plain)
             .collect()
     };
-    let mut left: Vec<(Vec<String>, &(String, String))> = settings
+    let mut left: Vec<(Vec<String>, usize)> = settings
         .iter()
-        .map(|setting| (names(&setting.0), setting))
+        .enumerate()
+        .map(|(at, (key, _))| (names(key), at))
         .filter(|(names, _)| !names.is_empty())
         .collect();
     let command = plain(command);
-    let mut found: Vec<(String, String)> = Vec::new();
-    left.retain(|(names, alias)| {
+    let mut found: Vec<usize> = Vec::new();
+    left.retain(|(names, at)| {
         let is_it = names.contains(&command);
         if is_it {
-            found.push((*alias).clone());
+            found.push(*at);
         }
         !is_it
     });
     let mut looked_at = 0;
     while looked_at < found.len() {
-        let value = plain(&found[looked_at].1);
+        let value = plain(settings[found[looked_at]].1);
         looked_at += 1;
-        left.retain(|(names, alias)| {
+        left.retain(|(names, at)| {
             let is_named = names.iter().any(|name| value.contains(name.as_str()));
             if is_named {
-                found.push((*alias).clone());
+                found.push(*at);
             }
             !is_named
         });
@@ -324,11 +369,100 @@ fn read(root: &str, kind: &str, nothing_done: &'static str) -> AppResult<Option<
     }))
 }
 
+/// Whether `option` is one `git am` and `git rebase` write among those they give `git apply` for each
+/// patch, as they write it.
+fn is_an_option_of_a_patch(option: &[u8]) -> bool {
+    // The value may be a path in any encoding.
+    let option = &*String::from_utf8_lossy(option);
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    if let Some(short) = option.strip_prefix("-C").or(option.strip_prefix("-p")) {
+        return digits(short);
+    }
+    let Some(long) = option.strip_prefix("--") else {
+        return false;
+    };
+    const ALONE: [&str; 3] = ["ignore-space-change", "ignore-whitespace", "reject"];
+    const WITH_A_VALUE: [&str; 4] = ["whitespace", "directory", "exclude", "include"];
+    match (long.split_once('='), long.strip_prefix("no-")) {
+        (Some((name, _)), _) => WITH_A_VALUE.contains(&name),
+        (None, Some(name)) => ALONE.contains(&name) || WITH_A_VALUE.contains(&name),
+        (None, None) => ALONE.contains(&long),
+    }
+}
+
+/// The words of `text`, each between single quotes as git writes them in its state files; `None` for
+/// anything else.
+fn quoted_words(text: &[u8]) -> Option<Vec<Vec<u8>>> {
+    if text.contains(&0) {
+        return None;
+    }
+    let mut words = Vec::new();
+    let mut left = text.trim_ascii();
+    while !left.is_empty() {
+        let mut word = Vec::new();
+        left = left.strip_prefix(b"'")?;
+        loop {
+            let end = left.iter().position(|byte| *byte == b'\'')?;
+            word.extend_from_slice(&left[..end]);
+            left = &left[end + 1..];
+            // `'\''` and `'\!'`: git takes these two out of the quotes.
+            let Some([mark @ (b'\'' | b'!'), b'\'', after @ ..]) = left.strip_prefix(b"\\") else {
+                break;
+            };
+            word.push(*mark);
+            left = after;
+        }
+        if left.first().is_some_and(|next| !next.is_ascii_whitespace()) {
+            return None;
+        }
+        words.push(word);
+        left = left.trim_ascii_start();
+    }
+    Some(words)
+}
+
+/// Why the options git kept for the patches left (`rebase-apply/apply-opt`) are not given to it: they
+/// are not those it writes there, or can't be read. `None` when they are, or there are none.
+fn patch_options_refused(git_dir: &Path) -> Option<String> {
+    let text = match state_file(&git_dir.join("rebase-apply"), "apply-opt") {
+        Ok(text) => text?,
+        Err(why) => return Some(format!("can't be read ({why})")),
+    };
+    quoted_words(&text)
+        .is_none_or(|options| !options.iter().all(|option| is_an_option_of_a_patch(option)))
+        .then(|| "are not options git writes there".to_string())
+}
+
+/// Before `git am --abort`, which reads the options of the patches left and uses none: those
+/// [`patch_options_refused`] tells are taken away, and *Abort* always ends the patch.
+pub(crate) fn leave_the_patch_options_out(root: &str) {
+    if let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+        && patch_options_refused(&dirs.git_dir).is_some()
+    {
+        let folder = dirs.git_dir.join("rebase-apply");
+        if std::fs::symlink_metadata(&folder).is_ok_and(|meta| meta.is_symlink()) {
+            return;
+        }
+        let kept = folder.join("apply-opt");
+        let _ = std::fs::remove_file(&kept).or_else(|_| std::fs::remove_dir_all(&kept));
+    }
+}
+
 /// Refuses *Continue* or *Skip* of the operation `kind` in `root` while the steps left run commands
-/// that were neither typed nor allowed here.
+/// that were neither typed nor allowed here, or its patches have options git does not write.
 pub(crate) fn before_going_on(root: &str, kind: &str, nothing_done: &'static str) -> AppResult<()> {
     if crate::trust_nested::is_free(Path::new(root)) {
         return Ok(());
+    }
+    if matches!(kind, "am" | "rebase")
+        && let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+        && let Some(why) = patch_options_refused(&dirs.git_dir)
+    {
+        let what = if kind == "am" { "patch" } else { "rebase" };
+        return Err(AppError::Refused(format!(
+            "{nothing_done}: the options kept for this {what} (rebase-apply/apply-opt, in the Git \
+             folder) {why}. Abort goes back to where it started."
+        )));
     }
     let Some(ahead) = read(root, kind, nothing_done)? else {
         return Ok(());
@@ -361,7 +495,7 @@ pub(crate) fn before(root: &Path, args: &[&str], at: usize) -> AppResult<()> {
     let goes_on = args[at + 1..]
         .iter()
         .any(|arg| ["--continue", "--skip"].contains(arg));
-    if !goes_on || !matches!(args[at], "rebase" | "cherry-pick") {
+    if !goes_on || !matches!(args[at], "rebase" | "cherry-pick" | "am") {
         return Ok(());
     }
     before_going_on(&root.to_string_lossy(), args[at], "Nothing was continued")

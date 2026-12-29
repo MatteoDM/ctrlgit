@@ -450,3 +450,193 @@ fn operation_continue_operation__a_plan_goes_on_without_a_question_after_a_resta
     }
     let _ = std::fs::remove_file(kept.with_extension("json.lock"));
 }
+
+/// Whatever the settings say, the list git writes for a rebase has a step for each commit and no other.
+#[test]
+fn rebase_onto__the_list_has_one_step_for_each_commit() {
+    let repo = Repo::new("one_line");
+    git(&repo.0, &["checkout", "-q", "-b", "side", "HEAD~1"]);
+    std::fs::write(repo.0.join("side"), "side").unwrap();
+    git(&repo.0, &["add", "side"]);
+    git(&repo.0, &["commit", "-q", "-m", "side"]);
+    git(&repo.0, &["config", "rebase.instructionFormat", "%s%n%s"]);
+    ops::rebase(repo.root(), "main", None).expect("rebased");
+    assert!(!repo.stopped(), "it goes to its end");
+    assert_eq!(repo.id("HEAD~1"), repo.id("main"));
+}
+
+/// Two patches, the first of which does not apply, begun with `git am <options>`.
+fn stopped_patches(name: &str, options: &[&str]) -> Repo {
+    let repo = Repo::new(name);
+    git(&repo.0, &["checkout", "-q", "-b", "side", "HEAD~2"]);
+    repo.commit("two", "another two");
+    repo.commit("four", "four");
+    let patches = repo.0.join(".git/patches");
+    let to = patches.to_str().unwrap().to_string();
+    git(&repo.0, &["format-patch", "-q", "HEAD~2", "-o", &to]);
+    git(&repo.0, &["checkout", "-q", "main"]);
+    let first = patches.join("0001-two.patch");
+    let second = patches.join("0002-four.patch");
+    let files = [first.to_str().unwrap(), second.to_str().unwrap()];
+    let (done, said) = git_with(&repo.0, &[&["am"], options, &files].concat(), &[]);
+    assert!(!done && repo.0.join(".git/rebase-apply").exists(), "{said}");
+    repo
+}
+
+/// The options git keeps for the patches left are those it writes: with any other nothing goes on, and
+/// *Abort* ends the patch.
+#[test]
+fn operation_skip__patches_go_on_with_the_options_git_writes_alone() {
+    // Each of them, as git writes it.
+    let every = [
+        "-C1",
+        "-p1",
+        "--whitespace=nowarn",
+        "--ignore-space-change",
+        "--ignore-whitespace",
+        "--exclude=it's here!",
+        "--include=*",
+        "--reject",
+        "--no-reject",
+    ];
+    let repo = stopped_patches("own_options", &every);
+    ops::skip_operation(repo.root(), "am").expect("skipped");
+    assert!(repo.0.join("four").exists());
+    // A path in another encoding.
+    let repo = stopped_patches("other_encoding", &[]);
+    let kept = repo.0.join(".git/rebase-apply/apply-opt");
+    std::fs::write(kept, b"'--exclude=caf\xe9'").unwrap();
+    ops::skip_operation(repo.root(), "am").expect("skipped");
+
+    for (at, kept) in [
+        "'--stat'",
+        "'-C1' '--stat'",
+        "'--whitespace' 'fix'",
+        "-C1",
+        "'-C1",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let repo = stopped_patches(&format!("options_{at}"), &[]);
+        let start = repo.id("HEAD");
+        let file = repo.0.join(".git/rebase-apply/apply-opt");
+        std::fs::write(&file, kept).unwrap();
+        for (how, said) in [
+            ("skipped", ops::skip_operation(repo.root(), "am")),
+            (
+                "continued",
+                ops::continue_operation(repo.root(), "am", None),
+            ),
+            (
+                "continued",
+                ops::continue_operation_without_hooks(repo.root(), "am", None),
+            ),
+        ] {
+            let said = said.expect_err(kept).to_string();
+            assert!(said.starts_with(&format!("Nothing was {how}: ")), "{said}");
+            assert!(said.contains("Abort"), "{said}");
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), *kept);
+        ops::abort_operation(repo.root(), "am").expect("aborted");
+        assert!(!file.exists());
+        assert_eq!(repo.id("HEAD"), start);
+    }
+}
+
+/// A list with a line in another encoding, as an old commit's subject may be, is changed with every other
+/// byte of it as it was; and one that can't be read is never written back without its steps.
+#[test]
+fn operation_continue_operation__a_list_in_another_encoding_keeps_its_steps() {
+    let repo = Repo::new("unread_Jos\u{e9}");
+    let steps = [
+        ("HEAD~1", RebaseAction::Reword, None),
+        ("HEAD", RebaseAction::Pick, None),
+    ];
+    let hook = repo.0.join(".git/hooks/prepare-commit-msg");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let script = "#!/bin/sh\n! grep -q reworded \"$1\"\n";
+    #[cfg(unix)]
+    common::write_executable(&hook, script);
+    #[cfg(not(unix))]
+    std::fs::write(&hook, script).unwrap();
+    let target = RebaseTarget::Branch {
+        base: Some(repo.id("HEAD~2")),
+    };
+    let _ = run_interactive_rebase(repo.root(), &target, &repo.plan(&steps));
+    assert!(repo.stopped(), "at the reword the hook refused");
+    let list = repo.0.join(".git/rebase-merge/git-rebase-todo");
+    let mut text = std::fs::read(&list).unwrap();
+    text.extend(b"# caf\xe9\n");
+    std::fs::write(&list, &text).unwrap();
+    let done = list.with_file_name("done");
+    let was = std::fs::read(&done).unwrap();
+    std::fs::write(&done, [&b"# caf\xe9\n"[..], &was].concat()).unwrap();
+    std::fs::remove_file(&hook).unwrap();
+    // One too large to be a list is refused, and stays.
+    let aside = repo.0.join(".git/aside");
+    for list in [&list, &list.with_file_name("done")] {
+        std::fs::rename(list, &aside).unwrap();
+        let large = std::fs::File::create(list).unwrap();
+        large.set_len((16 << 20) + 1).unwrap();
+        for said in [repo.go_on(), ops::skip_operation(repo.root(), "rebase")] {
+            assert!(matches!(said, Err(AppError::Refused(_))), "{said:?}");
+        }
+        assert_eq!(std::fs::metadata(list).unwrap().len(), (16 << 20) + 1);
+        std::fs::remove_file(list).unwrap();
+        std::fs::rename(&aside, list).unwrap();
+    }
+    repo.go_on().expect("continued");
+    assert!(!repo.stopped());
+    let said = git(&repo.0, &["log", "-2", "--format=%s"]);
+    assert_eq!(said, "three\nHEAD~1, reworded");
+}
+
+/// The options kept for a merge strategy that git starts as a program are shown with it; those of the
+/// strategies git has in itself ask nothing.
+#[test]
+fn operation_continue_operation__the_options_of_a_strategy_that_is_a_program_are_asked_about() {
+    for (strategy, asks) in [("ort", false), ("recursive", false), ("resolve", true)] {
+        for kind in ["rebase", "cherry-pick"] {
+            let repo = Repo::new(&format!("strategy_{strategy}_{kind}"));
+            git(&repo.0, &["checkout", "-q", "-b", "side", "HEAD~2"]);
+            repo.commit("two", "another two");
+            repo.commit("four", "four");
+            git(&repo.0, &["checkout", "-q", "main"]);
+            let with = ["--strategy=ort", "-Xpatience"];
+            let of: &[&str] = match kind {
+                "rebase" => &["side"],
+                _ => &["side~1", "side"],
+            };
+            let stops = [&[kind], &with[..], of].concat();
+            let (done, said) = git_with(&repo.0, &stops, &[]);
+            assert!(!done, "{said}");
+            if kind == "rebase" {
+                let kept = repo.0.join(".git/rebase-merge/strategy");
+                std::fs::write(kept, format!("{strategy}\n")).unwrap();
+            } else {
+                let kept = repo.0.join(".git/sequencer/opts");
+                let kept = kept.to_str().unwrap();
+                git(
+                    &repo.0,
+                    &["config", "--file", kept, "options.strategy", strategy],
+                );
+            }
+            std::fs::write(repo.0.join("two"), "both").unwrap();
+            git(&repo.0, &["add", "two"]);
+            let went_on = ops::continue_operation(repo.root(), kind, None);
+            if asks {
+                // The option is quoted by some versions of git, and kept without its dashes.
+                let ahead = asked(went_on);
+                let [("merge strategy", command)] = shown(&ahead)[..] else {
+                    panic!("{ahead:?}");
+                };
+                assert!(command.starts_with("git merge-resolve "), "{command}");
+                assert!(command.contains("patience"), "{command}");
+                ops::abort_operation(repo.root(), kind).expect("aborted");
+            } else {
+                went_on.expect("continued");
+            }
+        }
+    }
+}

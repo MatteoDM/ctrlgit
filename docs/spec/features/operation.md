@@ -271,7 +271,10 @@ message typed in the panel.
   not typed in CtrlGit. Continue from its panel to see them.* More than 500 commands, or 64 KB of them: *… run more commands
   than a question can show, not typed in CtrlGit. Go on in a terminal, or Abort.* A list that is a link, or can't be read: *Nothing was continued:
   the list of what is left of this rebase can't be read (…), and it may run commands. Abort goes back to where it
-  started.* Handler: *A Git operation is already running*; a failure: **<label> failed: <error>** (*Commit
+  started.* A patch, or a rebase that applies patches, whose kept options are not those git writes: *Nothing was continued:
+  the options kept for this patch (rebase-apply/apply-opt, in the Git folder) are not options git writes there. Abort goes back to
+  where it started.* Lists of a rebase that are not regular files, or are over 16 MB: *Nothing was continued: the steps left of this
+  rebase can't be read. Abort goes back to where it started.* Handler: *A Git operation is already running*; a failure: **<label> failed: <error>** (*Commit
   merge failed: …*).
 - **Settings**: `ctrlgit.git.skipHooksWhenReplaying` (the commit of the stopped step and the rest run without hooks,
   except a merge).
@@ -287,10 +290,15 @@ message typed in the panel.
   `commands_ahead.rs::operation_continue_operation__a_cherry_pick_ended_inside_a_plan_keeps_what_was_typed`,
   `commands_ahead.rs::operation_continue_operation__no_git_that_goes_on_passes_by_the_question`,
   `commands_ahead.rs::operation_continue_operation__more_commands_than_a_question_shows_are_refused`,
+  `commands_ahead.rs::operation_continue_operation__a_list_in_another_encoding_keeps_its_steps`,
+  `commands_ahead.rs::operation_continue_operation__the_options_of_a_strategy_that_is_a_program_are_asked_about`,
+  `crates/ctrlgit-core/tests/rebase_cut.rs::operation_continue__a_list_in_another_encoding_leaves_no_commit_out`,
+  `commands_ahead.rs::operation_skip__patches_go_on_with_the_options_git_writes_alone`,
   `crates/ctrlgit-core/src/ops/commands_ahead.rs::operation_continue_operation__a_line_of_the_list_is_read_as_git_reads_it`,
   `crates/ctrlgit-ui/src/app/e2e_tests/stopped_operation.rs::operation_continue_operation__e2e_the_commands_of_a_terminals_rebase_are_shown_and_asked_about`,
   `stopped_operation.rs::operation_continue_operation__e2e_cancel_keeps_the_message_typed_in_the_panel`,
   `stopped_operation.rs::operation_continue_operation__e2e_the_question_is_whole_and_about_the_action_just_asked`,
+  `stopped_operation.rs::operation_continue_operation__e2e_the_answer_runs_nothing_once_the_changes_cannot_be_read`,
   `crates/ctrlgit-core/tests/state_files.rs::operation_continue__a_message_kept_in_another_folder_is_not_the_reword_s`,
   `crates/ctrlgit-core/tests/rebase_cut.rs::operation_continue__operation_skip__a_reword_not_done_yet_keeps_its_message`,
   `rebase_cut.rs::operation_continue__a_reword_cancelled_in_the_post_commit_hook_keeps_its_message`,

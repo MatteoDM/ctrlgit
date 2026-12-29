@@ -1050,7 +1050,7 @@ fn read_rerere_info(root: &str) -> RerereInfo {
 
     let mut active_files = Vec::new();
     for merge_rr in [git_dir.join("MERGE_RR"), rr_cache.join("MERGE_RR")] {
-        if let Ok(bytes) = std::fs::read(&merge_rr) {
+        if let Ok(bytes) = crate::git::gitdir::regular_bytes(&merge_rr) {
             let content = String::from_utf8_lossy(&bytes);
             for record in content.split('\0') {
                 for line in record.lines() {

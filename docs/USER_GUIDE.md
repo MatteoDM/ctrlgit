@@ -551,7 +551,7 @@ For each commit choose an action from its menu or with a key on the selected row
 
 **Running a command after a commit.** **+ exec** at the right of a row (or `X`) opens a box under it for a shell command run once that commit is applied, as an `exec` line of `git rebase -i` — for example `cargo test`, to check that every commit builds. It runs in the repository folder with the same shell git uses for `exec`; if it fails, the rebase stops right there with its output in the status bar: fix the problem and **Continue Rebase** (no message to write; commit or discard the files you changed first), or **Abort**. **− exec** removes the command.
 
-**A rebase begun in a terminal with commands** (`git rebase --exec`, or `exec` lines you wrote in its list) opens as any other. When you press **Continue Rebase** or skip a commit, CtrlGit shows the commands still to run and asks **Run the Commands of This Rebase?**: **Run them and continue** goes on and does not ask again for that rebase, **Cancel** leaves everything as it is. A plan made in CtrlGit never asks, nor does a repository you trusted (*Settings → Git & Identity → Trusted Repositories*). If you did not start that rebase yourself, because the repository came as an archive or from someone else, read the commands first.
+**A rebase begun in a terminal with commands** (`git rebase --exec`, or `exec` lines you wrote in its list) opens as any other. When you press **Continue Rebase** or skip a commit, CtrlGit shows the commands still to run and asks **Run the Commands of This Rebase?**: **Run them and continue** goes on and does not ask again for that rebase, **Cancel** leaves everything as it is. A plan made in CtrlGit never asks, nor does a repository you trusted (*Settings → Git & Identity → Trusted Repositories*). If you did not start that rebase yourself, because the repository came as an archive or from someone else, read the commands first. A patch (`git am`) stopped with options Git does not write does not go on, unless you trusted the repository: **Abort** ends it.
 
 Reorder rows by dragging them (anywhere on the row, `⠿` marks it) or with `Ctrl + ↑` / `Ctrl + ↓` (`⌘` on macOS); `↑` / `↓` move the selection. **Reset** restores the original list, **Cancel** (or `Esc`) closes the editor without changing anything (the editor's keys wait while a dialog, the palette or a row's action list is open: `Esc` there closes only that), and **Start Cherry-Pick** / **Start Rebase** runs the plan in the background. It is disabled, with the reason shown, while the plan cannot run (for example a reworded commit with an empty message, or every commit of a cherry-pick dropped). Merge commits cannot be replayed in this editor, so a range that contains one is refused.
 
@@ -814,7 +814,8 @@ that its own settings do not show:
   denied on its .git*, and nothing of it is read before you answer.
 
 A file of the Git folder that cannot be read safely (a FIFO, a link to a device) is
-listed as not read, and on Windows and macOS a hook whose name is written in other capitals
+listed as not read, or, when it is one Git reads first, the repository is not read at all (*This repository can't be
+read: '…' is not a regular file.*), and on Windows and macOS a hook whose name is written in other capitals
 (`POST-INDEX-CHANGE`), which Git runs there, is listed too.
 
 Which settings count is one list in CtrlGit that names every setting of Git, Git LFS and Git
@@ -827,7 +828,10 @@ no longer count as yours), `gc.recentObjectsHook`, `tar.<format>.command`, the c
 `git send-email`, `git imap-send`, `git instaweb`, `git help --web` and `git gui`, a Git LFS
 custom transfer agent's arguments that the shell would run (`lfs.customtransfer.<name>.args`),
 `help.autoCorrect` set to run Git's guess (Git then runs the repository's alias closest to a
-command it does not find), any `include.path` and any `includeIf` (the file
+command it does not find), a merge strategy of another name than Git's own (`pull.twohead`) when Git
+would run one of the repository's aliases for it, or its name is no program's, options of a branch's merges
+that do more than say how to merge (`branch.<name>.mergeOptions`; `--no-ff`, `--squash`, `-X theirs` and the like do not count), a
+comment text that has a blank or starts with a letter or a digit (`core.commentChar`, `core.commentString`; not `auto`), any `include.path` and any `includeIf` (the file
 can change, or count only on another branch, after the question), `http.sslVerify=false`,
 `http.allowNTLMAuth=true` (Git for Windows: your Windows logon's answer to the repository's server)
 and a certificate authority the repository chose (`http.sslCAInfo`, `http.sslCAPath`), a cookie file

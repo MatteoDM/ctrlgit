@@ -197,9 +197,9 @@ fn comparable_path(path: &str) -> String {
 fn index_entries(git_dir: &Path) -> u64 {
     use std::io::Read;
     let mut header = [0u8; 12];
-    let read = std::fs::File::open(git_dir.join("index"))
-        .and_then(|mut file| file.read_exact(&mut header));
-    if read.is_err() || &header[..4] != b"DIRC" {
+    let read = crate::contained::open_regular(&git_dir.join("index"), true)
+        .is_ok_and(|(mut file, _)| file.read_exact(&mut header).is_ok());
+    if !read || &header[..4] != b"DIRC" {
         return 0;
     }
     u64::from(u32::from_be_bytes([

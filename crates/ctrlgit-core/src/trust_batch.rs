@@ -97,7 +97,7 @@ fn looked_at_in_the_users_settings(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     matches!(
         key.as_str(),
-        "core.hookspath" | "init.templatedir" | "help.autocorrect"
+        "core.hookspath" | "init.templatedir" | "help.autocorrect" | "pull.twohead"
     ) || key.starts_with("remote.")
         || key.starts_with("hook.")
         || is_conditional(&key)
@@ -472,4 +472,24 @@ pub(crate) fn read_alone(
     crate::git::exec::git_exec_bytes_within(at, &args, READ_TIMEOUT)
         .ok()
         .map(|listing| parse_scoped_listing(&listing))
+}
+
+#[cfg(test)]
+mod looked_at_tests {
+    /// What the check reads in the user's settings: a conditional file that sets one of these is not
+    /// passed over.
+    #[test]
+    fn the_settings_of_the_user_the_check_reads_are_told() {
+        for key in [
+            "core.hooksPath",
+            "help.autoCorrect",
+            "pull.twohead",
+            "hook.a.command",
+        ] {
+            assert!(super::looked_at_in_the_users_settings(key), "{key}");
+        }
+        for key in ["user.name", "pull.rebase", "alias.st"] {
+            assert!(!super::looked_at_in_the_users_settings(key), "{key}");
+        }
+    }
 }

@@ -217,7 +217,8 @@ fn made_by_the_operation(
     if steps.is_empty()
         && !git_dir.join("rebase-apply/rebasing").exists()
         && let Some((ids, left)) = made_by_a_patch(root, git_dir, mine, |patch| {
-            std::fs::copy(git_dir.join("rebase-apply/patch"), patch).is_ok()
+            crate::git::gitdir::regular_bytes(&git_dir.join("rebase-apply/patch"))
+                .is_ok_and(|text| std::fs::write(patch, text).is_ok())
         })
     {
         found(ids, left);

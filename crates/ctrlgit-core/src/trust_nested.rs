@@ -99,7 +99,7 @@ fn cut_of(root: &Path) -> Option<Cut> {
     if !whole || replaced {
         return None;
     }
-    match std::fs::read(common.join("packed-refs")) {
+    match crate::git::gitdir::regular_bytes(&common.join("packed-refs")) {
         Ok(packed) => {
             let name = b" refs/replace/";
             if packed.windows(name.len()).any(|at| at == name) {
@@ -111,7 +111,7 @@ fn cut_of(root: &Path) -> Option<Cut> {
     }
     let content = |file: &str| {
         use std::hash::{Hash, Hasher};
-        match std::fs::read(common.join(file)) {
+        match crate::git::gitdir::regular_bytes(&common.join(file)) {
             Ok(content) => {
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
                 content.hash(&mut hasher);

@@ -845,3 +845,38 @@ fn operation_continue_operation__e2e_the_question_is_whole_and_about_the_action_
         }
     );
 }
+
+/// The changes became unreadable while the question was open: its answer runs nothing, and says why.
+#[test]
+fn operation_continue_operation__e2e_the_answer_runs_nothing_once_the_changes_cannot_be_read() {
+    run_isolated!(
+        "operation_continue_operation__e2e_the_answer_runs_nothing_once_the_changes_cannot_be_read",
+        |area| {
+            let repo = terminals_rebase(area, "HEAD", "break\nexec echo a >> .git/ran\n");
+            let mut d = Driver::open(&repo);
+            d.run_until("the rebase", |app| operation(app) == Some("rebase"));
+            d.settle();
+            d.click_label("Continue Rebase");
+            d.run_until("the question", |app| {
+                app.prompt_modal.is_some() && quiet(app)
+            });
+            fs::write(repo.join(".git/index"), "not an index\n").unwrap();
+            d.app.refresh_incremental();
+            d.run_until("the failed read", |app| {
+                let repo = app.repo_state.as_ref();
+                repo.is_some_and(|repo| {
+                    repo.unread(ctrlgit_core::types::RepoPart::Changes)
+                        .is_some()
+                })
+            });
+            d.settle();
+            assert!(d.has(RUN_THEM), "{:?}", d.visible_labels());
+            d.click_label("Run them and continue");
+            d.settle();
+            assert!(!d.app.git_action_running());
+            let said = status_text(&d.app);
+            assert!(said.starts_with("Not now: the changes"), "{said}");
+            assert!(!repo.join(".git/ran").exists());
+        }
+    );
+}

@@ -821,7 +821,7 @@ pub fn stash_applied_with(root: &str, conflicted: &[String]) -> Option<StashAppl
     if conflicted.is_empty() {
         return None;
     }
-    let text = std::fs::read_to_string(stash_applied_path(root)?).ok()?;
+    let text = crate::git::gitdir::state_text(&stash_applied_path(root)?).ok()?;
     let mut fields = text.split('\0');
     // A record of an earlier CtrlGit has no version (it starts with the stash's id).
     let with_folders = match fields.next()? {

@@ -35,7 +35,8 @@ Replays the commits of the branch checked out on top of another branch or a comm
 - **Reads**: `rebase.updateRefs` and the git version (`StackedBranches::read`), the local branch tips before and
   after, to name the branches that moved.
 - **Plan**: `git rebase --update-refs <onto>` (without `--update-refs` when `rebase.updateRefs` is set, or git is
-  older than 2.38); `<onto>` is `refs/heads/<name>` when a tag has the same name. A drop onto a branch not checked
+  older than 2.38), with `-c rebase.instructionFormat= -c i18n.logOutputEncoding=UTF-8` (decision D34); `<onto>` is
+  `refs/heads/<name>` when a tag has the same name. A drop onto a branch not checked
   out checks it out first (`branch.checkout`). Untracked files that the replayed commits track only on their way are
   moved into `.git/ctrlgit-set-aside/` before and put back after.
 - **Thread**: *background*, on the repository's serial worker; cancellable from the action bar.
@@ -67,6 +68,7 @@ Replays the commits of the branch checked out on top of another branch or a comm
   `hooks.retry-without-hooks`, `sync.force-push`.
 - **Tested by**: `crates/ctrlgit-core/tests/state_files.rs::rebase_onto__files_set_aside_come_back_in_the_working_tree_alone`,
   `state_files.rs::rebase_onto__files_set_aside_do_not_come_back_as_git_s_own_or_as_hooks`,
+  `crates/ctrlgit-core/tests/commands_ahead.rs::rebase_onto__the_list_has_one_step_for_each_commit`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::rebase_onto__follows_the_commits_git_replays_in_its_order`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::rebase_onto__with_the_merges_made_again_looks_where_each_side_starts`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::rebase_onto__refuses_a_file_where_a_repository_is_on_the_way`,

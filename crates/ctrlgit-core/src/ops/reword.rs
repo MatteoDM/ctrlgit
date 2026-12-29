@@ -121,7 +121,8 @@ pub fn last_commit_reword(root: &str) -> AppResult<LastCommitReword> {
 /// amend all the same. So HEAD is that commit, or one with its parents (amended in place); after
 /// a `git reset HEAD^` (a split) HEAD is the commit before, and is refused.
 fn at_edit_stop(root: &str, git_dir: &Path) -> bool {
-    let Ok(amend) = std::fs::read_to_string(git_dir.join("rebase-merge").join("amend")) else {
+    let Ok(amend) = crate::git::gitdir::state_text(&git_dir.join("rebase-merge").join("amend"))
+    else {
         return false;
     };
     let amend = amend.trim();

@@ -1328,6 +1328,12 @@ fn git_exec_internal<S: AsRef<str>>(
 /// passed on by the `fetch --all` of an old one).
 const NOT_IN_THE_SUBMODULES: &str = "fetch.recurseSubmodules=false";
 
+/// For the commands that begin a rebase: git writes a line of its list for each commit, with the subject
+/// alone and in UTF-8, whatever the settings say. The list is git's own and nobody edits it: CtrlGit
+/// writes a plan's by itself. A `-c` reaches the rebase in a submodule too.
+const A_LIST_OF_ONE_LINE_PER_COMMIT: [&str; 2] =
+    ["rebase.instructionFormat=", "i18n.logOutputEncoding=UTF-8"];
+
 /// The `git` process for `args`, with everything each run of git gets. Prints it to the trace.
 /// Refused in a folder with no `.git`, where git would act on the repository above it
 /// ([`refuse_without_a_repository`]).
@@ -1344,6 +1350,7 @@ fn git_command(
     if dot_git == DotGit::Absent {
         refuse_without_a_repository(&folder, str_args, envs)?;
     }
+    super::gitdir::refuse_a_file_never_read(&folder)?;
     // Not println!: it panics when stdout is a pipe the reader already closed (`ctrlgit | head`).
     let _ = writeln!(
         std::io::stdout(),
@@ -1368,6 +1375,11 @@ fn git_command(
         if command.is_some_and(leaves_the_submodules) {
             // Over the setting: see there.
             cmd.arg("-c").arg("submodule.recurse=false");
+        }
+        if command.is_some_and(|command| ["rebase", "pull", "submodule"].contains(&command)) {
+            for setting in A_LIST_OF_ONE_LINE_PER_COMMIT {
+                cmd.arg("-c").arg(setting);
+            }
         }
     }
     refuse_hidden_bare_repositories(&mut cmd, &folder, dot_git, !config);

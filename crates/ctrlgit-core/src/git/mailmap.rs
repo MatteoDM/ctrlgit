@@ -91,7 +91,7 @@ impl Mailmap {
         let own = Path::new(root).join(".mailmap");
         let own = std::fs::symlink_metadata(&own)
             .is_ok_and(|meta| meta.is_file())
-            .then(|| std::fs::read(&own).ok())
+            .then(|| crate::git::gitdir::state_bytes(&own).ok())
             .flatten();
         // What starts with a dash names no blob: git would take it for an option.
         let blob = value("mailmap.blob").filter(|blob| !blob.starts_with('-'));
@@ -99,7 +99,8 @@ impl Mailmap {
             crate::git::exec::git_exec_bytes(root, &["cat-file", "blob", blob]).ok()
         });
         let file = value("mailmap.file").and_then(|file| {
-            std::fs::read(Path::new(root).join(crate::ssh::expand_home(file))).ok()
+            crate::git::gitdir::state_bytes(&Path::new(root).join(crate::ssh::expand_home(file)))
+                .ok()
         });
         let texts: Vec<String> = [own, blob, file]
             .into_iter()

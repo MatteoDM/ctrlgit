@@ -157,6 +157,9 @@ fn open_for(root: &str, references: bool) -> InprocResult<Repo> {
 /// [`open`], once counted.
 fn open_counted(root: &str, references: bool) -> InprocResult<Repo> {
     let key = PathBuf::from(root);
+    if !checked_in_this_request(&key) {
+        crate::git::gitdir::refuse_a_file_never_read(&key).map_err(err)?;
+    }
     let mut stamp = config_stamp(&key);
     let chosen_git_files = chosen_git_system_files()?;
     let repos = REPOS.get_or_init(Default::default);
@@ -384,8 +387,7 @@ pub(crate) fn index_of(repo: &Repo) -> InprocResult<gix::worktree::Index> {
 fn end_of_index(file: &std::path::Path) -> Option<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
     crate::git::gitdir::probe(|| {
-        let mut file = std::fs::File::open(file).ok()?;
-        let meta = file.metadata().ok()?;
+        let (mut file, meta) = crate::contained::open_regular(file, true).ok()?;
         let mut end = Vec::new();
         file.seek(SeekFrom::Start(meta.len().saturating_sub(32)))
             .ok()?;
@@ -501,7 +503,7 @@ fn recent_content(
     }
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    crate::git::gitdir::probe(|| std::fs::read(file))
+    crate::git::gitdir::probe(|| crate::git::gitdir::regular_bytes(file))
         .ok()
         .hash(&mut hasher);
     let hash = hasher.finish();
@@ -609,6 +611,12 @@ pub(crate) fn config_stamp(root: &std::path::Path) -> ConfigStamp {
         Some(None) => fresh_config_stamp(root),
         None => read_config_stamp(root),
     }
+}
+
+/// Whether a read of the enclosing [`config_checked_once`] has looked at the files of `root` already.
+fn checked_in_this_request(root: &std::path::Path) -> bool {
+    CHECKED
+        .with(|checked| (checked.borrow().as_ref()).is_some_and(|stamps| stamps.contains_key(root)))
 }
 
 /// [`read_config_stamp`], kept for the rest of the enclosing [`config_checked_once`].

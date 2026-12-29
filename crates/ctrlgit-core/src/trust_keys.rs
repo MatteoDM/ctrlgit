@@ -118,7 +118,7 @@ const GIT_KEYS: &[(&str, Class)] = &[
     ("branch.*.deleteMerged", Nothing),
     ("branch.*.description", Nothing),
     ("branch.*.merge", Nothing),
-    ("branch.*.mergeOptions", Nothing),
+    ("branch.*.mergeOptions", RunsIf(rules::not_an_ordinary_merge_option)),
     ("branch.*.pushRemote", RunsIf(rules::a_push_destination_that_runs_something)),
     ("branch.*.rebase", Nothing),
     ("branch.*.remote", RunsIf(rules::a_push_destination_that_runs_something)),
@@ -242,8 +242,8 @@ const GIT_KEYS: &[(&str, Class)] = &[
     ("core.bigFileThreshold", Nothing),
     ("core.checkRoundtripEncoding", Nothing),
     ("core.checkStat", Nothing),
-    ("core.commentChar", Nothing),
-    ("core.commentString", Nothing),
+    ("core.commentChar", RunsIf(rules::not_an_ordinary_comment_text)),
+    ("core.commentString", RunsIf(rules::not_an_ordinary_comment_text)),
     ("core.commitGraph", Nothing),
     ("core.compression", Nothing),
     ("core.configLockTimeout", Nothing),
@@ -677,7 +677,7 @@ const GIT_KEYS: &[(&str, Class)] = &[
     ("pull.ff", Nothing),
     ("pull.octopus", Nothing),
     ("pull.rebase", Nothing),
-    ("pull.twohead", Nothing),
+    ("pull.twohead", OwnCheck("started_by_a_strategy")),
     ("push.autoSetupRemote", Nothing),
     ("push.default", Nothing),
     ("push.followTags", Nothing),
@@ -1642,6 +1642,98 @@ mod rules {
             .is_some_and(is_number)
     }
 
+    /// `core.commentChar` and `core.commentString`: ordinary ones are `auto` or start with a sign (`;`, `//`,
+    /// `%%`) and have no blank. Any other is shown.
+    pub(super) fn not_an_ordinary_comment_text(setting: &Setting<'_>) -> bool {
+        let odd = |c: char| c.is_whitespace() || c.is_control();
+        !setting.value.eq_ignore_ascii_case("auto")
+            && (setting.as_written.contains(odd)
+                || setting
+                    .value
+                    .starts_with(|c: char| c.is_ascii_alphanumeric()))
+    }
+
+    /// `branch.<name>.mergeOptions`: the options of `git merge` that only say how it merges are ordinary. Any
+    /// other is shown.
+    pub(super) fn not_an_ordinary_merge_option(setting: &Setting<'_>) -> bool {
+        const PLAIN: [&str; 18] = [
+            "allow-unrelated-histories",
+            "autostash",
+            "commit",
+            "compact-summary",
+            "edit",
+            "ff",
+            "gpg-sign",
+            "log",
+            "overwrite-ignore",
+            "progress",
+            "quiet",
+            "rerere-autoupdate",
+            "signoff",
+            "squash",
+            "stat",
+            "summary",
+            "verbose",
+            "verify",
+        ];
+        const OF_ORT: [&str; 6] = [
+            "ours",
+            "theirs",
+            "patience",
+            "histogram",
+            "renormalize",
+            "renames",
+        ];
+        let without_no = |name: &str| name.strip_prefix("no-").unwrap_or(name).to_string();
+        let of_ort = |option: &str| {
+            let (name, _) = option.split_once('=').unwrap_or((option, ""));
+            OF_ORT.contains(&without_no(name).as_str())
+                || [
+                    "find-renames",
+                    "rename-threshold",
+                    "subtree",
+                    "diff-algorithm",
+                ]
+                .contains(&name)
+                || name.starts_with("ignore-")
+        };
+        let ordinary = |word: &str| {
+            if let Some(option) = word
+                .strip_prefix("-X")
+                .or(word.strip_prefix("--strategy-option="))
+            {
+                return of_ort(option);
+            }
+            if let Some(name) = word.strip_prefix("--strategy=").or(word.strip_prefix("-s")) {
+                return ["ort", "recursive", "resolve", "ours", "octopus", "subtree"]
+                    .contains(&name);
+            }
+            if let Some(name) = word.strip_prefix("--") {
+                return PLAIN.contains(&without_no(name).as_str())
+                    || ["ff-only", "verify-signatures", "no-verify-signatures"].contains(&name)
+                    || ["log=", "cleanup=", "gpg-sign="]
+                        .iter()
+                        .any(|with| name.starts_with(with));
+            }
+            word.starts_with("-S") || matches!(word, "-e" | "-n" | "-q" | "-v")
+        };
+        // A strategy or its option may be the next word.
+        let mut words = setting.value.split_ascii_whitespace();
+        while let Some(word) = words.next() {
+            let ok = match word {
+                "-X" | "--strategy-option" => words.next().is_some_and(of_ort),
+                "-s" | "--strategy" => words
+                    .next()
+                    .is_some_and(|name| ordinary(&format!("-s{name}"))),
+                word => ordinary(word),
+            };
+            if !ok {
+                return true;
+            }
+        }
+        false
+    }
+
     /// `sendemail.smtpServer`: a path is a program git runs as `sendmail`.
     pub(super) fn a_path(setting: &Setting<'_>) -> bool {
         setting.value.contains(['/', '\\'])
@@ -1791,6 +1883,16 @@ mod tests {
             ("help.autocorrect", "-1"),
             ("help.autocorrect", "30"),
             ("help.autocorrect", "true"),
+            // Comment texts that are not ordinary ones.
+            ("core.commentChar", "p"),
+            ("core.commentString", " #"),
+            ("core.commentString", "a b"),
+            // Merge options that are not ordinary ones.
+            ("branch.main.mergeOptions", "--no-ff -F notes.txt"),
+            ("branch.main.mergeOptions", "--file=notes.txt"),
+            ("branch.main.mergeOptions", "-s resolve -X output=notes.txt"),
+            ("branch.main.mergeOptions", "-s mine"),
+            ("branch.main.mergeOptions", "'--no-ff'"),
             // An included file can change after the question.
             ("include.path", "../shared.gitconfig"),
             ("include.path", "/etc/elsewhere"),
@@ -1854,6 +1956,28 @@ mod tests {
             ("remote.origin.url", "~other/backup.git"),
             ("remote.origin.url", "file://localhost/elsewhere/backup.git"),
             ("remote.origin.url", "file:///C:/backup.git"),
+            ("core.commentChar", ";"),
+            ("core.commentChar", "auto"),
+            ("core.commentString", "//"),
+            ("core.commentString", "%%"),
+            ("branch.main.mergeOptions", "--no-ff"),
+            (
+                "branch.main.mergeOptions",
+                "--ff-only --no-edit --log=5 -S0A1B",
+            ),
+            ("branch.main.mergeOptions", "--squash --no-commit --signoff"),
+            (
+                "branch.main.mergeOptions",
+                "--gpg-sign --no-gpg-sign --gpg-sign=0A1B --compact-summary",
+            ),
+            (
+                "branch.main.mergeOptions",
+                "-X theirs -Xignore-space-change",
+            ),
+            (
+                "branch.main.mergeOptions",
+                "--strategy=ort --strategy-option=find-renames=40",
+            ),
             ("branch.feat.pushRemote", "."),
             ("remote.pushDefault", "upstream"),
             ("branch.main.remote", "origin"),

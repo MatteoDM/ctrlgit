@@ -311,7 +311,7 @@ fn to_merge(fetch_head: &Path) -> Option<String> {
 
 /// The commits `FETCH_HEAD` says to merge.
 fn all_to_merge(fetch_head: &Path) -> Vec<String> {
-    let text = std::fs::read(fetch_head).unwrap_or_default();
+    let text = crate::git::gitdir::regular_bytes(fetch_head).unwrap_or_default();
     let text = String::from_utf8_lossy(&text);
     let for_merge = |line: &str| {
         let mut fields = line.split('\t');

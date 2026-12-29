@@ -699,7 +699,7 @@ pub(crate) fn drop_reflog_action(root: &str) -> Option<(&'static str, &'static s
 /// a reword of CtrlGit's (a `prepare-commit-msg` hook refused the amend, or left a file changed):
 /// that line, and the file holding the new message. From the files alone, no git call.
 fn stopped_at_reword(rebase_dir: &Path) -> Option<(String, PathBuf)> {
-    let done = std::fs::read_to_string(rebase_dir.join("done")).ok()?;
+    let done = crate::git::gitdir::list_text(&rebase_dir.join("done")).ok()?;
     let last = done
         .lines()
         .rev()
@@ -717,7 +717,7 @@ fn stopped_at_reword(rebase_dir: &Path) -> Option<(String, PathBuf)> {
 /// while the rebase stands right after such a line.
 pub(crate) fn failed_reword(root: &str, rebase_dir: &Path) -> Option<(String, PathBuf)> {
     let (line, path) = stopped_at_reword(rebase_dir)?;
-    let done = std::fs::read_to_string(rebase_dir.join("done")).ok()?;
+    let done = crate::git::gitdir::list_text(&rebase_dir.join("done")).ok()?;
     let mut lines = done
         .lines()
         .map(str::trim)
@@ -763,16 +763,18 @@ pub(crate) fn failed_reword(root: &str, rebase_dir: &Path) -> Option<(String, Pa
 /// `--reschedule-failed-exec` does, so continuing gives the commit its new message (without
 /// hooks when continued so). Only CtrlGit's own reword line, and only while its amend has not
 /// happened ([`failed_reword`]); a command the user added is left as git leaves it.
-pub(crate) fn reschedule_failed_reword(root: &str, rebase_dir: &Path) {
+pub(crate) fn reschedule_failed_reword(root: &str, rebase_dir: &Path) -> AppResult<()> {
     let Some((line, _)) = failed_reword(root, rebase_dir) else {
-        return;
+        return Ok(());
     };
     let todo_path = rebase_dir.join("git-rebase-todo");
-    let todo = std::fs::read_to_string(&todo_path).unwrap_or_default();
+    let Some(todo) = crate::ops::list_to_change(&todo_path) else {
+        return Ok(());
+    };
     if todo.lines().next().map(str::trim) == Some(line.as_str()) {
-        return;
+        return Ok(());
     }
-    let _ = std::fs::write(&todo_path, format!("{line}\n{todo}"));
+    crate::ops::write_the_list(&todo_path, &format!("{line}\n{todo}"))
 }
 
 /// The reword of a commit that does not go on the branch goes with it: its `exec` line, next on the
@@ -780,31 +782,32 @@ pub(crate) fn reschedule_failed_reword(root: &str, rebase_dir: &Path) {
 /// rebased onto, maybe pushed). Called before a *Skip*, and before a *Continue* with nothing staged,
 /// which git takes for a commit dropped. Not when the commit is there already, committed by hand at
 /// the stop or by git, stopped (*Cancel*) before the `exec`; nor for a command of the user's own.
-pub(crate) fn drop_the_reword_of_a_commit_left_out(root: &str, rebase_dir: &Path) {
-    let read = |name: &str| std::fs::read_to_string(rebase_dir.join(name)).unwrap_or_default();
+pub(crate) fn drop_the_reword_of_a_commit_left_out(root: &str, rebase_dir: &Path) -> AppResult<()> {
+    let read =
+        |name: &str| crate::git::gitdir::list_text(&rebase_dir.join(name)).unwrap_or_default();
     let done = read("done");
     let stopped = done.lines().map(str::trim).rfind(|line| !line.is_empty());
     if !stopped.is_some_and(|line| line.starts_with("pick ") || line.starts_with("p ")) {
-        return;
+        return Ok(());
     }
     let todo = read("git-rebase-todo");
     let Some(line) = todo
         .split_inclusive('\n')
         .find(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
     else {
-        return;
+        return Ok(());
     };
     let ours = reword_file(line).is_some();
     if !ours
         || crate::ops::stopped_commit_is_head(root, rebase_dir)
         || crate::ops::last_pick_is_made(root, rebase_dir)
     {
-        return;
+        return Ok(());
     }
-    let _ = std::fs::write(
-        rebase_dir.join("git-rebase-todo"),
-        todo.replacen(line, "", 1),
-    );
+    crate::ops::write_the_list(
+        &rebase_dir.join("git-rebase-todo"),
+        &todo.replacen(line, "", 1),
+    )
 }
 
 /// What dropping some commits of the current branch does, read before asking: what the
@@ -1097,7 +1100,7 @@ fn run_drop(root: &str, plan: &DropPlan) -> AppResult<RebaseOutcome> {
 /// names the tip and the base git's `rebase-merge/orig-head` and `onto` hold (no base for a
 /// drop of the root commit).
 pub fn is_drop_in_progress(git_dir: &Path) -> bool {
-    let read = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
+    let read = |name: &str| crate::git::gitdir::state_text(&git_dir.join(name)).ok();
     let (Some(marker), Some(orig)) = (read(DROP_MARKER), read("rebase-merge/orig-head")) else {
         return false;
     };
@@ -1112,7 +1115,7 @@ pub fn is_drop_in_progress(git_dir: &Path) -> bool {
 /// [`CHERRY_PICK_MARKER`] names the tip git's `rebase-merge/orig-head` holds (a rebase started
 /// later in a terminal has its own `rebase-merge` folder, without the marker).
 pub fn is_cherry_pick_in_progress(git_dir: &Path) -> bool {
-    let read = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
+    let read = |name: &str| crate::git::gitdir::state_text(&git_dir.join(name)).ok();
     let (Some(marker), Some(orig)) = (read(CHERRY_PICK_MARKER), read("rebase-merge/orig-head"))
     else {
         return false;
@@ -1129,7 +1132,7 @@ pub fn cherry_pick_started_at(root: &str) -> Option<(String, Option<String>)> {
     if !is_cherry_pick_in_progress(&git_dir) {
         return None;
     }
-    let read = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
+    let read = |name: &str| crate::git::gitdir::state_text(&git_dir.join(name)).ok();
     let tip = crate::git::gitdir::id_in_file(&git_dir.join("rebase-merge/orig-head"))?;
     let branch = read("rebase-merge/head-name")
         .and_then(|name| name.trim().strip_prefix("refs/heads/").map(str::to_string));

@@ -22,7 +22,7 @@ fn ended(root: &str, git_dir: &Path) -> Option<Ended> {
     if git_dir.join("rebase-merge").is_dir() {
         return rebase_ended(root, git_dir);
     }
-    let merged = std::fs::read_to_string(git_dir.join("MERGE_HEAD")).ok()?;
+    let merged = crate::git::gitdir::state_text(&git_dir.join("MERGE_HEAD")).ok()?;
     let head = super::checked_out(root).tip?;
     let parents = parents_of(root, &head)?;
     // All of them: an octopus may have fast-forwarded to the first. An annotated tag is there by its own id.
@@ -63,7 +63,7 @@ fn parents_of(root: &str, commit: &str) -> Option<Vec<String>> {
 /// `HEAD`, nothing says more than its last pick written down.
 fn rebase_ended(root: &str, git_dir: &Path) -> Option<Ended> {
     let merge = git_dir.join("rebase-merge");
-    let read = |name: &str| std::fs::read_to_string(merge.join(name)).ok();
+    let read = |name: &str| crate::git::gitdir::list_text(&merge.join(name)).ok();
     let steps = |name: &str| {
         let text = read(name)?;
         let is_step = |line: &&str| !line.trim().is_empty() && !line.trim_start().starts_with('#');
@@ -162,7 +162,7 @@ pub(super) fn clean_up(root: &str) -> AppResult<Option<Option<String>>> {
 /// The branches of `--update-refs`, which git moves last of all: those still where they were, to where git
 /// wrote they go. `update-refs` has three lines for each: its name, where it was, where it goes.
 fn move_the_stacked_branches(root: &str, merge: &Path) -> AppResult<()> {
-    let text = std::fs::read_to_string(merge.join("update-refs")).unwrap_or_default();
+    let text = crate::git::gitdir::state_text(&merge.join("update-refs")).unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
     for branch in lines.as_chunks::<3>().0 {
         let [name, before, after] = branch.map(str::trim);

@@ -369,7 +369,7 @@ const EXCEPTIONS: &[(&str, usize, &str)] = &[
     ),
     (
         "core/interactive_rebase.rs",
-        5,
+        3,
         "the files of a rebase, in the Git directory",
     ),
     (
@@ -384,7 +384,7 @@ const EXCEPTIONS: &[(&str, usize, &str)] = &[
     ),
     (
         "core/ops/operation.rs",
-        7,
+        5,
         "the files of a stopped operation, in the Git directory",
     ),
     ("core/ops/patch.rs", 1, "a copy of the index, for a read"),

@@ -45,8 +45,19 @@ and stops if the section is missing.
 - In a repository with a folder CtrlGit may go through but not list, a merge, a pull, a rebase or a cherry-pick no longer
   follows a folder that one side renamed, unless you trust the repository. On Linux and macOS a folder it may not even enter
   (another user's, a container's data) changes nothing.
+- **Trust This Repository?** also lists, when the repository's own settings have them, the aliases Git runs for a merge strategy of
+  another name than its own, merge options of a branch that do more than say how to merge, and a `core.commentChar` that is a
+  letter or has a blank.
+- A rebase begun in CtrlGit lists each commit by its subject, whatever `rebase.instructionFormat` says: `git status` and `git
+  rebase --edit-todo` in a terminal, while it is stopped, show it so.
+- A stopped patch, or a rebase that applies patches, goes on only with the options Git itself writes for it, unless you trust the
+  repository; **Abort** ends it.
 
 ### Fixed
+- On Linux and macOS, opening and refreshing a repository no longer wait forever for a settings, index, reference or state file that
+  is not a regular one, of the repository, its worktrees or the submodules in its Git folder: CtrlGit says which file it is, or, for one of a stopped operation, goes on without it.
+- *Continue* of a rebase Git was stopped in no longer leaves a commit out when another one's subject is not in UTF-8, and a *Reword*
+  a hook refused there gets its new message.
 - **With one branch shown alone, a stash made on a commit in the graph could be missing**, also with the whole history loaded, where
   commits are dated before their parents (a computer's clock behind).
 - **A commit could appear twice in the graph, or be missing**, where Git reads the history (a shallow clone, a path filter, in-process

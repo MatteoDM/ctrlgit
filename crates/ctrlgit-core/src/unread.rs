@@ -112,13 +112,13 @@ pub(crate) fn changes(root: &str) -> Result<(String, WorkingState), String> {
 /// (`index.skipHash`) or not SHA-1. Reads the whole file: only after a status failed.
 pub(crate) fn index_damaged(root: &str) -> Option<String> {
     let dirs = crate::git::gitdir::resolve_git_dirs(std::path::Path::new(root))?;
-    let config = std::fs::read(dirs.common_dir.join("config")).ok()?;
+    let config = crate::git::gitdir::state_bytes(&dirs.common_dir.join("config")).ok()?;
     let config = String::from_utf8_lossy(&config).to_ascii_lowercase();
     if config.contains("objectformat") {
         return None;
     }
     let file = dirs.git_dir.join("index");
-    let bytes = std::fs::read(&file).ok()?;
+    let bytes = crate::git::gitdir::regular_bytes(&file).ok()?;
     let whole = bytes.starts_with(b"DIRC") && bytes.len() >= 32;
     if whole {
         let (held, end) = bytes.split_at(bytes.len() - 20);

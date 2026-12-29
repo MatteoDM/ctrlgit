@@ -74,7 +74,8 @@ fn patterns_by_hand(root: &str) -> bool {
     let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
         return false;
     };
-    let Ok(text) = std::fs::read(dirs.git_dir.join("info/sparse-checkout")) else {
+    let Ok(text) = crate::git::gitdir::regular_bytes(&dirs.git_dir.join("info/sparse-checkout"))
+    else {
         return false;
     };
     String::from_utf8_lossy(&text).lines().any(|line| {

@@ -711,6 +711,11 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   on the repository above it, if there is one.* (in the colour and with the room of a warning), what was read last staying on screen. No action runs there either, with
   the same sentence: every git CtrlGit starts looks at its folder first (`git::exec::git_command`), as git goes up to the
   repository above; the service's CLI (`gh`, `glab`) does not start there either, nor where the `.git` is empty.
+  On Linux and macOS, a file git reads first (`HEAD`, the index, the settings, `info/exclude`, a reference, its log, a table of them) that is a FIFO or a
+  device, but the null one: *This repository can't be read: '<file>' is not a regular file.*, and no git starts there; as the
+  repository opens, those of its linked worktrees, of the submodules kept in its Git folder (not of a repository with a `.git`
+  folder of its own inside the working tree) and the ones `core.excludesFile` and `core.attributesFile` name too. Of a stopped
+  operation, a file that is not a regular one, or is over 16 MB, is as one not there.
 - **Settings**: `ctrlgit.git.inProcessReads`, `ctrlgit.graph.initialLoadCommits`.
 - **Uses**: `repo.auto-refresh`, `repo.unread-part`, `graph.show`, `changes.show`, `pr.list`.
 - **Tested by**: `unread_parts.rs::repo_refresh__an_index_with_the_same_or_an_older_time_is_read_again`,
@@ -718,6 +723,11 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   `crates/ctrlgit-core/tests/reftable.rs::repo_refresh__a_reftable_repository_shows_what_git_has`,
   `reftable.rs::repo_refresh__a_commit_from_a_terminal_shows_in_a_reftable_repository`,
   `crates/ctrlgit-core/tests/state_files.rs::repo_refresh__a_state_file_with_a_value_that_is_not_an_object_id_is_ignored`,
+  `crates/ctrlgit-core/tests/git_files_not_waited_on.rs::repo_refresh__no_file_of_a_stopped_operation_is_waited_on`,
+  `git_files_not_waited_on.rs::repo_refresh__no_file_of_a_worktree_or_a_submodule_is_waited_on`,
+  `git_files_not_waited_on.rs::repo_refresh__no_log_of_a_reference_is_waited_on`,
+  `git_files_not_waited_on.rs::repo_refresh__no_file_of_a_reftable_is_waited_on`,
+  `git_files_not_waited_on.rs::repo_refresh__an_exclude_file_that_is_the_null_device_is_read`,
   `refresh_ops.rs::full_refresh_runs_no_git_in_an_ordinary_repository`,
   `inproc_vs_cli.rs::repo_refresh__untracked_files_walked_on_several_threads_are_the_ones_git_lists`,
   `inproc_vs_cli.rs::working_tree_status_matches_git`, `inproc_vs_cli.rs::status_follows_show_untracked_files_in_process_and_with_git`,
@@ -1072,6 +1082,9 @@ them and asks.
   already open, or that a commit would bring to it, and whose folder is already a repository.
 - **Offered when**: the repository's `.git/config` (or what it includes, or a worktree's `config.worktree`), its hooks,
   its submodules' at any depth, or the cases the guide lists, would run a command; ordinary repositories open directly.
+  Of a merge strategy the settings name, the user's too, count the repository's aliases git goes through and a name that is no
+  program's; so do a branch's merge options that do more than say how to merge, and a comment text that has a blank or starts with a letter
+  or a digit (decision D34).
 - **Asks**: **Trust This Repository?**: "The settings or hooks of '<name>' itself run these commands, and Git runs them
   while CtrlGit only reads the repository (when it opens, on every refresh):", the commands one per line (control and
   invisible characters escaped; a remote's address, `remote.<name>.url`, `pushurl` or an `insteadOf`, ends with why it
@@ -1147,6 +1160,7 @@ them and asks.
   `repo_trust.rs::an_ordinary_repository_runs_nothing`,
   `repo_trust.rs::settings_hooks_and_included_files_that_run_commands_are_listed`,
   `repo_trust.rs::worktrees_share_the_trust_of_their_repository`,
+  `crates/ctrlgit-core/tests/repo_trust_what_git_takes.rs::repo_trust__what_a_merge_strategy_calls_is_listed`,
   `crates/ctrlgit-ui/src/app/prompt_modal.rs::repo_trust__a_remote_address_on_the_list_says_why_it_is_there`,
   `crates/ctrlgit-core/src/trust.rs::repo_trust__a_core_worktree_longer_than_the_systems_limit_is_followed_as_git_does`,
   `many_submodules.rs::repo_trust__the_git_processes_do_not_grow_with_the_submodules`,

@@ -489,7 +489,7 @@ impl Followed {
             if applying.is_dir() {
                 return self.patches_left(&applying);
             }
-            let todo = std::fs::read_to_string(merging.join("git-rebase-todo")).ok()?;
+            let todo = crate::git::gitdir::list_text(&merging.join("git-rebase-todo")).ok()?;
             let todo = self.todo(&todo);
             return self.go_through(todo);
         }
@@ -768,7 +768,7 @@ impl Followed {
                 self.move_to(&head, "HEAD")?;
             }
             // The one it stopped at is first in the list.
-            let todo = std::fs::read_to_string(git_dir.join("sequencer/todo")).ok()?;
+            let todo = crate::git::gitdir::list_text(&git_dir.join("sequencer/todo")).ok()?;
             let rest = todo.split_once('\n').map_or("", |(_, rest)| rest);
             let mainline = read_small_text(&git_dir.join("sequencer/opts")).and_then(|opts| {
                 let line = opts
@@ -897,7 +897,9 @@ impl Followed {
         let number = |file: &str| read_small_text(&applying.join(file))?.trim().parse().ok();
         let (stopped, last): (usize, usize) = (number("next")?, number("last")?);
         for patch in stopped + 1..=last {
-            self.patches(&std::fs::read(applying.join(format!("{patch:04}"))).ok()?);
+            self.patches(
+                &crate::git::gitdir::regular_bytes(&applying.join(format!("{patch:04}"))).ok()?,
+            );
         }
         Some(())
     }
@@ -1094,7 +1096,8 @@ impl Followed {
         if known && !self.any_has_a_file(&may_pick)? {
             return Some(());
         }
-        let limited = std::fs::read_to_string(git_dir.join("BISECT_NAMES")).unwrap_or_default();
+        let limited =
+            crate::git::gitdir::state_text(&git_dir.join("BISECT_NAMES")).unwrap_or_default();
         let picked: Vec<String> = if !not_before.is_empty() {
             not_before
         } else if !limited.trim().is_empty() || given.contains(&"--") {

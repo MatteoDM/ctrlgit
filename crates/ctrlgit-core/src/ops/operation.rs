@@ -4,8 +4,20 @@
 use super::submodule::is_git_directory;
 use super::*;
 
+/// Whether `rev`, when it is a file git keeps for an operation (`MERGE_HEAD`), is a regular one: another
+/// is as one not there, and never waited on. One `stat`, none for an id.
+fn is_read_here(root: &str, rev: &str) -> bool {
+    !rev.ends_with("_HEAD")
+        || crate::git::gitdir::resolve_git_dirs(Path::new(root))
+            .and_then(|dirs| std::fs::metadata(dirs.git_dir.join(rev)).ok())
+            .is_none_or(|meta| meta.is_file())
+}
+
 /// The short id git gives `rev` (`core.abbrev`), or `None` when `rev` names nothing.
 pub(super) fn short_hash(root: &str, rev: &str) -> Option<String> {
+    if !is_read_here(root, rev) {
+        return None;
+    }
     if crate::git::inproc::enabled() {
         match crate::git::inproc::short_id(root, rev) {
             Ok(hash) => return hash,
@@ -20,6 +32,9 @@ pub(super) fn short_hash(root: &str, rev: &str) -> Option<String> {
 
 /// A branch pointing at `rev`, local ones first, or `None`.
 fn branch_at(root: &str, rev: &str) -> Option<String> {
+    if !is_read_here(root, rev) {
+        return None;
+    }
     let in_process = crate::git::inproc::enabled()
         .then(|| crate::git::inproc::branches_at(root, rev))
         .and_then(|names| {
@@ -180,7 +195,7 @@ pub fn checked_out(root: &str) -> CheckedOut {
 /// Describes the in-progress `kind` operation ("merge", "rebase", "cherry-pick", "revert").
 pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
     let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))?.git_dir;
-    let read = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
+    let read = |name: &str| crate::git::gitdir::state_text(&git_dir.join(name)).ok();
     // A rebase commits the replayed commit with `rebase-merge/message`; am uses `rebase-apply/final-commit` or `rebase-apply/msg`; the others use MERGE_MSG.
     // Stopped after a reword's amend failed: the new message, which continuing commits.
     let reword = (kind == "rebase")
@@ -201,7 +216,7 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
         "MERGE_MSG"
     };
     let message = match &reword {
-        Some((_, file)) => std::fs::read_to_string(file).ok(),
+        Some((_, file)) => crate::git::gitdir::state_text(file).ok(),
         None => read(message_file),
     }
     .map(|text| without_conflicts_comment(&text, &comment_string(root)))
@@ -321,7 +336,8 @@ fn next_pick_not_made(root: &str) -> Option<String> {
     if !between_two_picks(&git_dir) {
         return None;
     }
-    let read = |name: &str| std::fs::read_to_string(git_dir.join("sequencer").join(name)).ok();
+    let read =
+        |name: &str| crate::git::gitdir::list_text(&git_dir.join("sequencer").join(name)).ok();
     let left_at = read("abort-safety")?;
     if checked_out(root).tip.as_deref().map(str::trim) != Some(left_at.trim()) {
         return None;
@@ -340,11 +356,13 @@ fn commit_split(root: &str) -> bool {
     let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
         return false;
     };
-    std::fs::read_to_string(dirs.git_dir.join("rebase-merge/amend")).is_ok_and(|stopped_at| {
-        checked_out(root)
-            .tip
-            .is_some_and(|head| head.trim() != stopped_at.trim())
-    })
+    crate::git::gitdir::state_text(&dirs.git_dir.join("rebase-merge/amend")).is_ok_and(
+        |stopped_at| {
+            checked_out(root)
+                .tip
+                .is_some_and(|head| head.trim() != stopped_at.trim())
+        },
+    )
 }
 
 /// Whether the rebase is stopped at a `break`, or at an `exec` of the plan's that failed: git then
@@ -365,7 +383,7 @@ fn after_a_command(root: &str) -> bool {
 /// The command of the last step git began in the rebase whose folder is `merge`: the first word of
 /// the last line of its `done`.
 pub(super) fn last_step_begun(merge: &Path) -> Option<String> {
-    let done = std::fs::read_to_string(merge.join("done")).ok()?;
+    let done = crate::git::gitdir::list_text(&merge.join("done")).ok()?;
     done.lines()
         .rev()
         .map(str::trim)
@@ -452,7 +470,7 @@ pub fn has_resolutions(root: &str) -> bool {
 /// from `.git/` state files and in-process commit walk (falling back to `git rev-list` when
 /// `ctrlgit.git.inProcessReads` is off), so it survives interrupting or closing the application.
 fn operation_steps(root: &str, git_dir: &Path, kind: &str) -> (Option<usize>, Option<usize>) {
-    let read = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
+    let read = |name: &str| crate::git::gitdir::list_text(&git_dir.join(name)).ok();
     let is_commit_cmd = |line: &str| {
         let cmd = line.split_whitespace().next().unwrap_or("");
         matches!(
@@ -692,6 +710,7 @@ fn continue_operation_with(
     }
     super::commands_ahead::before_going_on(root, kind, "Nothing was continued")?;
     if kind == "rebase" {
+        refuse_lists_not_read(root, "Nothing was continued")?;
         go_on_from_where_it_was_cut(root, "Nothing was continued")?;
     }
     if kind == "rebase" && step_applied(root) && commit_split(root) && has_staged_changes(root) {
@@ -754,7 +773,7 @@ fn continue_operation_with(
         .flatten()
         .map(|dirs| dirs.git_dir.join("rebase-merge"));
     if let Some(rebase_dir) = &rebase_dir {
-        stop_rescheduled_rebase_step(root, rebase_dir);
+        stop_rescheduled_rebase_step(root, rebase_dir)?;
     }
     // The typed message, once written as the message of the rebase step git commits on continue.
     let mut rebase_message: Option<(PathBuf, &str)> = None;
@@ -791,9 +810,9 @@ fn continue_operation_with(
         }
     }
     if let Some(rebase_dir) = &rebase_dir {
-        crate::interactive_rebase::reschedule_failed_reword(root, rebase_dir);
+        crate::interactive_rebase::reschedule_failed_reword(root, rebase_dir)?;
         if !step_applied(root) && !has_staged_changes(root) {
-            crate::interactive_rebase::drop_the_reword_of_a_commit_left_out(root, rebase_dir);
+            crate::interactive_rebase::drop_the_reword_of_a_commit_left_out(root, rebase_dir)?;
         }
     }
     match kind {
@@ -933,7 +952,7 @@ pub(crate) fn cut_at(root: &str, git_dir: &Path) -> Option<CutAt> {
     {
         return None;
     }
-    let read = |name: &str| std::fs::read_to_string(merge.join(name)).unwrap_or_default();
+    let read = |name: &str| crate::git::gitdir::list_text(&merge.join(name)).unwrap_or_default();
     let (done, todo) = (read("done"), read("git-rebase-todo"));
     let next = todo_commands(&todo).next().map(|(_, next)| next.trim());
     let again = |last: &str| next.is_some_and(|next| same_step(last, next));
@@ -1001,7 +1020,7 @@ pub(crate) fn cut_at(root: &str, git_dir: &Path) -> Option<CutAt> {
 /// --edit-todo`), at a stop: there git left `REBASE_HEAD`, of a commit not written again yet, or the last
 /// step is an `exec` or a `break` (its other marks were looked for before).
 fn a_step_is_in_neither_list(root: &str, git_dir: &Path, done: &str, todo: &str) -> bool {
-    let end = std::fs::read_to_string(git_dir.join("rebase-merge/end")).unwrap_or_default();
+    let end = crate::git::gitdir::state_text(&git_dir.join("rebase-merge/end")).unwrap_or_default();
     let Ok(end) = end.trim().parse::<usize>() else {
         return false;
     };
@@ -1024,7 +1043,7 @@ fn a_step_is_in_neither_list(root: &str, git_dir: &Path, done: &str, todo: &str)
 /// `done` first), still where the rebase started.
 fn never_at_the_base(root: &str, merge: &Path, done: &str, todo: &str) -> bool {
     let id = |name: &str| {
-        std::fs::read_to_string(merge.join(name))
+        crate::git::gitdir::state_text(&merge.join(name))
             .map(|id| id.trim().to_string())
             .unwrap_or_default()
     };
@@ -1070,7 +1089,7 @@ fn written_after(a: &Path, b: &Path) -> bool {
 /// The commit a ref git keeps for itself names (`REBASE_HEAD`), in Git directory `git_dir`: a file, or,
 /// with the reftable format, asked to git.
 fn own_ref(root: &str, git_dir: &Path, name: &str) -> Option<String> {
-    let id = std::fs::read_to_string(git_dir.join(name))
+    let id = crate::git::gitdir::state_text(&git_dir.join(name))
         .ok()
         .or_else(|| {
             let common = crate::git::gitdir::resolve_git_dirs(Path::new(root))?.common_dir;
@@ -1084,7 +1103,7 @@ fn own_ref(root: &str, git_dir: &Path, name: &str) -> Option<String> {
 /// melded with the next one.
 fn is_rewritten(merge: &Path, commit: &str) -> bool {
     ["rewritten-list", "rewritten-pending"].iter().any(|name| {
-        std::fs::read_to_string(merge.join(name)).is_ok_and(|text| {
+        crate::git::gitdir::state_text(&merge.join(name)).is_ok_and(|text| {
             text.lines()
                 .filter_map(|line| line.split_whitespace().next())
                 .any(|rewritten| same_commit(rewritten, commit))
@@ -1114,7 +1133,7 @@ fn same_step(a: &str, b: &str) -> bool {
 /// commits of a script have all the rest the same), or it moved after `done` was written. The reflog has
 /// whole seconds, so that alone misses the first, which git does in the same one.
 fn is_made(root: &str, merge: &Path, commit: &str) -> bool {
-    let read = |name: &str| std::fs::read_to_string(merge.join(name)).unwrap_or_default();
+    let read = |name: &str| crate::git::gitdir::list_text(&merge.join(name)).unwrap_or_default();
     let before = read("rewritten-list")
         .lines()
         .last()
@@ -1166,7 +1185,7 @@ fn is_made(root: &str, merge: &Path, commit: &str) -> bool {
 /// (the `exec` of a reword) still to do. Never at a stop of its own (`stopped-sha`), nor for a pick git
 /// could not start (`REBASE_HEAD`) and the user took off the list.
 pub(crate) fn last_pick_is_made(root: &str, merge: &Path) -> bool {
-    let done = std::fs::read_to_string(merge.join("done")).unwrap_or_default();
+    let done = crate::git::gitdir::list_text(&merge.join("done")).unwrap_or_default();
     let Some((_, commit)) = todo_commands(&done)
         .last()
         .and_then(|(_, line)| pick_of(line))
@@ -1219,7 +1238,8 @@ fn base_never_reached(root: &str) -> Option<String> {
         return None;
     }
     // The last of the picks git had passed over, when there is one: it was on its way there.
-    let done = std::fs::read_to_string(git_dir.join("rebase-merge/done")).unwrap_or_default();
+    let done =
+        crate::git::gitdir::list_text(&git_dir.join("rebase-merge/done")).unwrap_or_default();
     if let Some((_, commit)) = todo_commands(&done)
         .last()
         .and_then(|(_, line)| pick_of(line))
@@ -1269,14 +1289,15 @@ fn go_on_from_where_it_was_cut(root: &str, nothing_done: &str) -> AppResult<()> 
         return Ok(());
     };
     let Some(cut) = cut_at(root, &dirs.git_dir) else {
-        return name_again(root, &dirs.git_dir);
+        return name_again(root, &dirs.git_dir, nothing_done);
     };
     if let Some(why) = cut_for_good(&cut) {
         return Err(AppError::Refused(format!("{nothing_done}: {why}")));
     }
     let merge = dirs.git_dir.join("rebase-merge");
-    let read = |name: &str| std::fs::read_to_string(merge.join(name)).unwrap_or_default();
-    let (done, todo) = (read("done"), read("git-rebase-todo"));
+    let Some((done, todo)) = lists_to_change(&merge) else {
+        return Err(lists_not_read(nothing_done));
+    };
     let Some((at, line)) = todo_commands(&done).last() else {
         return Ok(());
     };
@@ -1314,6 +1335,48 @@ fn go_on_from_where_it_was_cut(root: &str, nothing_done: &str) -> AppResult<()> 
     back_on_the_list(&merge, (&done, at), &todo)
 }
 
+/// The text of `done` and of the todo list in the rebase's folder `merge`, to write them back changed: one
+/// not there is empty, and neither is changed when one can't be read, whose steps would be lost.
+fn lists_to_change(merge: &Path) -> Option<(String, String)> {
+    let read = |name: &str| list_to_change(&merge.join(name));
+    Some((read("done")?, read("git-rebase-todo")?))
+}
+
+/// [`lists_to_change`] of one list.
+pub(crate) fn list_to_change(list: &Path) -> Option<String> {
+    match crate::git::gitdir::list_text(list) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        text => text.ok(),
+    }
+}
+
+/// Writes `text`, made of parts of the lists of a rebase, in the list at `path`.
+pub(crate) fn write_the_list(path: &Path, text: &str) -> AppResult<()> {
+    std::fs::write(path, crate::git::gitdir::list_bytes(text)).map_err(|error| {
+        AppError::Refused(format!(
+            "The rebase does not go on: '{}' can't be written ({error}).",
+            path.display()
+        ))
+    })
+}
+
+fn lists_not_read(nothing_done: &str) -> AppError {
+    AppError::Refused(format!(
+        "{nothing_done}: the steps left of this rebase can't be read. Abort goes back to where it started."
+    ))
+}
+
+/// Refuses to go on with the rebase stopped in `root` when its lists can't be read: a reword refused by a
+/// hook, or the one of a commit left out, could not be told.
+fn refuse_lists_not_read(root: &str, nothing_done: &str) -> AppResult<()> {
+    let merge = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+        .map(|dirs| dirs.git_dir.join("rebase-merge"));
+    match merge {
+        Some(merge) if lists_to_change(&merge).is_none() => Err(lists_not_read(nothing_done)),
+        _ => Ok(()),
+    }
+}
+
 /// The last step of `done`, at `at`, at the top of the todo list again. The todo list first: a stop
 /// between the two leaves the step in both, as git itself does.
 fn back_on_the_list(
@@ -1322,8 +1385,8 @@ fn back_on_the_list(
     todo: &str,
 ) -> AppResult<()> {
     let line = done[at.clone()].trim_end();
-    std::fs::write(merge.join("git-rebase-todo"), format!("{line}\n{todo}"))?;
-    std::fs::write(merge.join("done"), &done[..at.start])?;
+    write_the_list(&merge.join("git-rebase-todo"), &format!("{line}\n{todo}"))?;
+    write_the_list(&merge.join("done"), &done[..at.start])?;
     Ok(())
 }
 
@@ -1331,7 +1394,7 @@ fn back_on_the_list(
 /// says whether git did it, and doing it twice is doing it once. Left out, a stacked branch was deleted,
 /// or a merge took the commits of before. Not at a stop of git's own: up to 2.42 git writes the step before
 /// the one it stops at in `done` once more, and `HEAD` is somewhere else by now.
-fn name_again(root: &str, git_dir: &Path) -> AppResult<()> {
+fn name_again(root: &str, git_dir: &Path, nothing_done: &str) -> AppResult<()> {
     let merge = &git_dir.join("rebase-merge");
     let stopped = ["stopped-sha", "message", "amend"]
         .iter()
@@ -1340,8 +1403,9 @@ fn name_again(root: &str, git_dir: &Path) -> AppResult<()> {
     if stopped {
         return Ok(());
     }
-    let read = |name: &str| std::fs::read_to_string(merge.join(name)).unwrap_or_default();
-    let (done, todo) = (read("done"), read("git-rebase-todo"));
+    let Some((done, todo)) = lists_to_change(merge) else {
+        return Err(lists_not_read(nothing_done));
+    };
     let Some((at, line)) = todo_commands(&done).last() else {
         return Ok(());
     };
@@ -1364,13 +1428,14 @@ fn name_again(root: &str, git_dir: &Path) -> AppResult<()> {
 /// continuing commits those changes with the replayed commit's message and goes on with the next
 /// step. Only what git did not write is written. A squash or fixup is left to git: its message
 /// depends on the rest of the chain.
-fn stop_rescheduled_rebase_step(root: &str, rebase_dir: &Path) {
+fn stop_rescheduled_rebase_step(root: &str, rebase_dir: &Path) -> AppResult<()> {
     let Some(step) = rescheduled_rebase_step(root, rebase_dir, true) else {
-        return;
+        return Ok(());
     };
     if write_the_stop(root, rebase_dir, &step.stopped) {
-        step.take_off_the_todo_list(rebase_dir);
+        step.take_off_the_todo_list(rebase_dir)?;
     }
+    Ok(())
 }
 
 /// Writes in `rebase_dir` what git writes when it stops with the changes of `commit` staged and not
@@ -1400,13 +1465,13 @@ struct RescheduledStep {
 }
 
 impl RescheduledStep {
-    fn take_off_the_todo_list(&self, rebase_dir: &Path) {
+    fn take_off_the_todo_list(&self, rebase_dir: &Path) -> AppResult<()> {
         let rest = format!(
             "{}{}",
             &self.todo[..self.line.start],
             &self.todo[self.line.end..]
         );
-        let _ = std::fs::write(rebase_dir.join("git-rebase-todo"), rest);
+        write_the_list(&rebase_dir.join("git-rebase-todo"), &rest)
     }
 }
 
@@ -1485,8 +1550,8 @@ fn step_put_back(rebase_dir: &Path) -> Option<(String, std::ops::Range<usize>, S
     if !rebase_dir.join("author-script").is_file() || rebase_dir.join("amend").exists() {
         return None;
     }
-    let todo = std::fs::read_to_string(rebase_dir.join("git-rebase-todo")).ok()?;
-    let done = std::fs::read_to_string(rebase_dir.join("done")).ok()?;
+    let todo = crate::git::gitdir::list_text(&rebase_dir.join("git-rebase-todo")).ok()?;
+    let done = crate::git::gitdir::list_text(&rebase_dir.join("done")).ok()?;
     let (line, first) = todo_commands(&todo).next()?;
     let (command, hash) = pick_of(first)?;
     let done: Vec<&str> = todo_commands(&done).map(|(_, line)| line).collect();
@@ -1524,7 +1589,7 @@ pub(super) fn pick_of(line: &str) -> Option<(&str, &str)> {
 /// The signing option of the rebase whose folder is `rebase_dir`, for a commit made in its place, as
 /// git reads it back: `-S`, with a key or without; anything else is no option of its.
 fn signing_option(rebase_dir: &Path) -> String {
-    std::fs::read_to_string(rebase_dir.join("gpg_sign_opt"))
+    crate::git::gitdir::state_text(&rebase_dir.join("gpg_sign_opt"))
         .ok()
         .map(|option| option.trim().to_string())
         .filter(|option| option.starts_with("-S"))
@@ -1599,13 +1664,13 @@ fn its_changes_are_staged(root: &str, stopped: &str) -> bool {
 /// git put back on the todo list is in both.
 fn step_both_done_and_to_do(rebase_dir: &Path) -> bool {
     let commands = |name: &str| {
-        std::fs::read_to_string(rebase_dir.join(name)).map(|text| {
+        crate::git::gitdir::list_text(&rebase_dir.join(name)).map(|text| {
             text.lines()
                 .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
                 .count()
         })
     };
-    let end = std::fs::read_to_string(rebase_dir.join("end"))
+    let end = crate::git::gitdir::list_text(&rebase_dir.join("end"))
         .ok()
         .and_then(|text| text.trim().parse::<usize>().ok());
     match (commands("done"), commands("git-rebase-todo"), end) {
@@ -1657,7 +1722,7 @@ fn commit_stopped_rebase_step(
         })
     };
     if !(message.lines().any(is_comment) || keeps_template())
-        || std::fs::read_to_string(rebase_dir.join("current-fixups"))
+        || crate::git::gitdir::state_text(&rebase_dir.join("current-fixups"))
             .is_ok_and(|fixups| !fixups.trim().is_empty())
     {
         return Ok(());
@@ -1681,7 +1746,7 @@ fn commit_stopped_rebase_step(
         let date = date.clone();
         author.push(("GIT_COMMITTER_DATE", date));
     }
-    let amend = match std::fs::read_to_string(rebase_dir.join("amend")) {
+    let amend = match crate::git::gitdir::state_text(&rebase_dir.join("amend")) {
         Ok(amend) => {
             let head = git_exec(root, &["rev-parse", "--verify", "-q", "HEAD"])?;
             if head.trim() != amend.trim() {
@@ -1762,7 +1827,7 @@ fn amend_message_at_an_edit_stop(
     hooks: &[&str],
     no_editor: &[(&str, &str)],
 ) -> AppResult<()> {
-    let Ok(amend) = std::fs::read_to_string(rebase_dir.join("amend")) else {
+    let Ok(amend) = crate::git::gitdir::state_text(&rebase_dir.join("amend")) else {
         return Ok(());
     };
     let head = git_exec(root, &["rev-parse", "--verify", "-q", "HEAD"])?;
@@ -1839,7 +1904,7 @@ fn amend_message_at_an_edit_stop(
 /// from its `author-script`, which git writes with the shell's quoting (`'…'`, a quote as `'\''`)
 /// and reads back strictly: `None` unless it holds those three and nothing else.
 fn read_author_script(path: &Path) -> Option<Vec<(&'static str, String)>> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = crate::git::gitdir::state_text(path).ok()?;
     let mut author = Vec::new();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let (key, quoted) = line.split_once('=')?;
@@ -2084,6 +2149,7 @@ fn abort_now(root: &str, actual_kind: &str) -> AppResult<()> {
             if actual_kind == "rebase" {
                 super::leaving::track_what_a_cut_step_wrote(root)?;
             }
+            super::commands_ahead::leave_the_patch_options_out(root);
             let res = super::hidden_autostash::keeping_the_autostash(root, || {
                 git_exec(root, &[actual_kind, "--abort"])
             });
@@ -2354,6 +2420,9 @@ fn skip_operation_as(
         )));
     }
     super::commands_ahead::before_going_on(root, actual_kind, "Nothing was skipped")?;
+    if actual_kind == "rebase" {
+        refuse_lists_not_read(root, "Nothing was skipped")?;
+    }
     if matches!(actual_kind, "rebase" | "cherry-pick" | "revert" | "am") {
         // Before the bin takes anything: it may refuse.
         crate::over_repositories::before_going_on(root, actual_kind, true)?;
@@ -2378,9 +2447,9 @@ fn skip_now(root: &str, actual_kind: &str) -> AppResult<()> {
             {
                 let rebase_dir = dirs.git_dir.join("rebase-merge");
                 if let Some(step) = rescheduled_rebase_step(root, &rebase_dir, false) {
-                    step.take_off_the_todo_list(&rebase_dir);
+                    step.take_off_the_todo_list(&rebase_dir)?;
                 }
-                crate::interactive_rebase::drop_the_reword_of_a_commit_left_out(root, &rebase_dir);
+                crate::interactive_rebase::drop_the_reword_of_a_commit_left_out(root, &rebase_dir)?;
             }
             let res = git_exec_env(root, &[actual_kind, "--skip"], &env);
             if let Err(ref e) = res

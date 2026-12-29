@@ -332,6 +332,11 @@ const DELETIONS: &[(&str, usize, &str)] = &[
         "the versions written for a merge tool",
     ),
     (
+        "ctrlgit-core/ops/commands_ahead.rs",
+        2,
+        "the options git kept for a stopped patch, when git did not write them, before Abort",
+    ),
+    (
         "ctrlgit-core/ops/clone.rs",
         3,
         "a cancelled clone: its Git directory, and the files git writes there, by name and never through a \

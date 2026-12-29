@@ -129,7 +129,7 @@ pub(crate) fn goes_on_beside(git_dir: &std::path::Path) -> bool {
         return false;
     }
     // Each file timed here is written once, as the operation starts.
-    let text = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
+    let text = |name: &str| crate::git::gitdir::state_text(&git_dir.join(name)).ok();
     if has("rebase-merge") || has("rebase-apply/rebasing") {
         let of = text("rebase-merge/head-name").or_else(|| text("rebase-apply/head-name"));
         let Some(of) = of else {

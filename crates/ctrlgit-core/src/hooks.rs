@@ -716,7 +716,7 @@ fn manager_of(path: &Path, metadata: &std::fs::Metadata) -> Option<HookManager> 
 fn read_start(path: &Path, limit: u64) -> String {
     use std::io::Read;
     let mut bytes = Vec::new();
-    if let Ok(file) = std::fs::File::open(path) {
+    if let Ok((file, _)) = crate::contained::open_regular(path, true) {
         let _ = file.take(limit).read_to_end(&mut bytes);
     }
     String::from_utf8_lossy(&bytes).into_owned()

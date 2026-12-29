@@ -23,11 +23,26 @@ pub(crate) struct OwnRefs {
 /// Which tables the references of Git directory `git_dir` are in: git names a new one at every
 /// write, so the list tells a change by itself. `None` when they are in files.
 pub(crate) fn tables(git_dir: &Path) -> Option<Vec<u8>> {
-    let list = git_dir.join("reftable").join("tables.list");
+    let list = list_of_tables(git_dir);
     super::gitdir::probe(|| {
         crate::contained::read_small_file(&list, super::gitdir::SMALL_FILE_LIMIT)
     })
     .ok()
+}
+
+/// The file that lists the tables of Git directory `git_dir`.
+pub(crate) fn list_of_tables(git_dir: &Path) -> PathBuf {
+    git_dir.join("reftable").join("tables.list")
+}
+
+/// The files of the tables of Git directory `git_dir`; none when its references are in files.
+pub(crate) fn table_files(git_dir: &Path) -> Vec<PathBuf> {
+    let list = tables(git_dir).unwrap_or_default();
+    let folder = git_dir.join("reftable");
+    String::from_utf8_lossy(&list)
+        .lines()
+        .map(|name| folder.join(name))
+        .collect()
 }
 
 /// As many worktrees and submodules as are remembered; a bound, not a limit.
@@ -66,6 +81,7 @@ pub(crate) fn own_refs(git_dir: &Path) -> Option<Result<OwnRefs, String>> {
 
 fn ask(git_dir: &Path) -> crate::error::AppResult<OwnRefs> {
     use crate::git::exec::git_exec;
+    super::gitdir::refuse_a_table_never_read(git_dir)?;
     // In the Git directory itself: it may be a worktree's or a submodule's, its folder unknown here.
     let listed = git_exec(
         git_dir,

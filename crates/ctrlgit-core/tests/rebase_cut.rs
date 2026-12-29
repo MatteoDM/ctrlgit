@@ -172,6 +172,52 @@ fn operation_continue__applies_the_commit_git_was_stopped_in() {
     );
 }
 
+/// The list of a rebase may have a subject that is not UTF-8 (an import wrote it with no encoding): the
+/// commit is applied again there too, and none is left out.
+#[test]
+fn operation_continue__a_list_in_another_encoding_leaves_no_commit_out() {
+    let repo = Repo::new("encoding");
+    repo.write("f.txt", "f\n");
+    repo.commit("first");
+    repo.write("f.bin", "f\n");
+    repo.commit("second");
+    repo.write("g.txt", "g\n");
+    repo.commit("coffee");
+    let commit = common::git()
+        .args(["cat-file", "commit", "HEAD"])
+        .current_dir(&repo.0)
+        .output()
+        .unwrap()
+        .stdout;
+    let headers = &commit[..commit.len() - b"coffee\n".len()];
+    let raw = repo.0.join(".git/raw");
+    fs::write(&raw, [headers, b"caf\xe9\n"].concat()).unwrap();
+    let id = repo.git(&["hash-object", "-t", "commit", "-w", raw.to_str().unwrap()]);
+    repo.git(&["reset", "-q", "--hard", id.trim()]);
+    repo.write("h.txt", "h\n");
+    repo.commit("last");
+    repo.filter(false);
+    let _ = ops::rebase(repo.root(), "main", None);
+    repo.filter(true);
+    assert!(repo.rebasing());
+    assert!(matches!(repo.cut_at(), Some(CutAt::Commit(_))));
+    let list = repo.0.join(".git/rebase-merge/git-rebase-todo");
+    let before = fs::read(&list).unwrap();
+    assert!(
+        std::str::from_utf8(&before).is_err(),
+        "the subject is there"
+    );
+    repo.discard_all();
+    repo.go_on().expect("continued");
+    assert!(!repo.rebasing());
+    let subjects = repo.subjects("topic");
+    let there = |subject: &str| subjects.iter().any(|one| one == subject);
+    assert!(
+        ["first", "second", "last"].into_iter().all(there) && subjects.len() >= 6,
+        "{subjects:?}"
+    );
+}
+
 /// What git had written of it is in the way: said, instead of git's "edit all merge conflicts".
 #[test]
 fn operation_continue__asks_to_discard_the_files_of_the_commit_it_applies_again() {

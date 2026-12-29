@@ -160,3 +160,311 @@ fn a_refresh_with_a_submodule_whose_git_is_a_fifo_answers() {
         .expect("the refresh answers");
     let _ = fs::remove_dir_all(area);
 }
+
+/// The regular files under `folder`, by their path in it, but for the objects and the sample hooks.
+fn state_files_in(folder: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut left = vec![PathBuf::new()];
+    while let Some(at) = left.pop() {
+        for entry in fs::read_dir(folder.join(&at)).unwrap().flatten() {
+            let name = at.join(entry.file_name());
+            let kind = entry.file_type().unwrap();
+            let shown = name.to_str().unwrap().to_string();
+            if kind.is_dir() {
+                if !["objects", "hooks"].contains(&shown.as_str()) {
+                    left.push(name);
+                }
+            } else if kind.is_file() {
+                found.push(shown);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Whatever file of the Git folder is a FIFO while an operation is stopped, the opening, the refresh and what the panel of the
+/// operation reads answer.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn repo_refresh__no_file_of_a_stopped_operation_is_waited_on() {
+    let area = scratch("operations");
+    let stopped = |name: &str, start: &dyn Fn(&Path)| {
+        let me = area.join(name);
+        init(&me);
+        let commit = |text: &str, said: &str| {
+            fs::write(me.join("a.txt"), text).unwrap();
+            git(&me, &["add", "a.txt"]);
+            git(&me, &["commit", "-qm", said]);
+        };
+        commit("0\n", "zero");
+        git(&me, &["checkout", "-qb", "side"]);
+        commit("1\n", "one");
+        commit("2\n", "two");
+        git(&me, &["checkout", "-q", "main"]);
+        commit("3\n", "three");
+        start(&me);
+        me
+    };
+    let fails = |dir: &Path, args: &[&str]| {
+        let mut git = common::git();
+        git.current_dir(dir).args(args).env("GIT_EDITOR", "true");
+        assert!(
+            !git.output().unwrap().status.success(),
+            "git {args:?} stops"
+        );
+    };
+    let patches = area.join("patches");
+    let operations = [
+        stopped("merge", &|me| fails(me, &["merge", "side"])),
+        stopped("rebase", &|me| fails(me, &["rebase", "side"])),
+        stopped("rebase_apply", &|me| {
+            fails(me, &["rebase", "--apply", "side"]);
+        }),
+        stopped("cherry_pick", &|me| {
+            fails(me, &["cherry-pick", "side~1", "side"]);
+        }),
+        stopped("revert", &|me| fails(me, &["revert", "HEAD~1", "HEAD"])),
+        stopped("am", &|me| {
+            let to = patches.to_str().unwrap();
+            git(me, &["format-patch", "-q", "main~1..side", "-o", to]);
+            let mut args = vec!["am".to_string()];
+            args.extend(state_files_in(&patches).iter().map(|p| format!("{to}/{p}")));
+            fails(me, &args.iter().map(String::as_str).collect::<Vec<_>>());
+        }),
+        stopped("bisect", &|me| {
+            git(me, &["bisect", "start", "side", "side~2", "--", "a.txt"]);
+        }),
+    ];
+    ctrlgit_core::git::inproc::set_enabled(true);
+    let mut waited = Vec::new();
+    for me in &operations {
+        let git_dir = me.join(".git");
+        for name in state_files_in(&git_dir) {
+            let (file, aside) = (git_dir.join(&name), area.join("aside"));
+            fs::rename(&file, &aside).unwrap();
+            mkfifo(&file);
+            let root = me.to_string_lossy().into_owned();
+            let answered = answers_within_20_seconds(move || {
+                let config = AppConfig::default();
+                let cursor = refresh_repo_state(&root, 50, None, None, &config, None)
+                    .ok()
+                    .map(|(_, cursor)| cursor);
+                let _ = refresh_repo_state(&root, 50, None, None, &config, cursor.as_ref());
+                ctrlgit_core::ops::operation_step(&root);
+                ctrlgit_core::ops::get_merge_side_labels(&root);
+                ctrlgit_core::bisect::step_off(&root);
+                ctrlgit_core::trust::commands_run_by(&root);
+            });
+            if answered.is_none() {
+                waited.push(format!("{}: {name}", me.file_name().unwrap().display()));
+            }
+            // More than one read may wait on it.
+            for _ in 0..200 {
+                if answered.is_some() {
+                    break;
+                }
+                free(&file);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            fs::remove_file(&file).unwrap();
+            fs::rename(&aside, &file).unwrap();
+        }
+    }
+    assert!(waited.is_empty(), "waited on {waited:#?}");
+    let _ = fs::remove_dir_all(area);
+}
+
+/// The same for the files git reads of a linked worktree and of a submodule, and for those that are there
+/// only in some repositories: the opening says which one it is.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn repo_refresh__no_file_of_a_worktree_or_a_submodule_is_waited_on() {
+    let area = scratch("inside");
+    let library = area.join("library");
+    init(&library);
+    fs::write(library.join("l.txt"), "l\n").unwrap();
+    git(&library, &["add", "."]);
+    git(&library, &["commit", "-qm", "l"]);
+    let me = area.join("me");
+    init(&me);
+    let from = library.to_str().unwrap();
+    let local = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    git(&me, &[&local[..], &[from, "libs/one"]].concat());
+    git(&me, &["commit", "-qm", "sub"]);
+    let linked = area.join("linked");
+    let to = linked.to_str().unwrap();
+    git(&me, &["worktree", "add", "-q", "-b", "side", to]);
+    let git_dir = me.join(".git");
+    ctrlgit_core::git::inproc::set_enabled(true);
+    for (opened, name) in [
+        (&me, "info/grafts"),
+        (&me, "commondir"),
+        (&me, "worktrees/linked/HEAD"),
+        (&me, "worktrees/linked/gitdir"),
+        (&me, "worktrees/linked/commondir"),
+        (&me, "modules/libs/one/HEAD"),
+        (&me, "modules/libs/one/packed-refs"),
+        (&me, "modules/libs/one/index"),
+        (&linked, "HEAD"),
+    ] {
+        let (file, aside) = (git_dir.join(name), area.join("aside"));
+        let there = fs::rename(&file, &aside).is_ok();
+        mkfifo(&file);
+        let root = opened.to_string_lossy().into_owned();
+        let said = answers_within_20_seconds(move || {
+            let config = AppConfig::default();
+            refresh_repo_state(&root, 50, None, None, &config, None)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        free(&file);
+        fs::remove_file(&file).unwrap();
+        if there {
+            fs::rename(&aside, &file).unwrap();
+        }
+        let said = said.unwrap_or_else(|| panic!("waited on {name}"));
+        let said = said.expect_err(name);
+        assert!(said.contains("is not a regular file"), "{name}: {said}");
+    }
+    // Nor one the settings name.
+    let named = me.join("named");
+    mkfifo(&named);
+    for (key, value) in [
+        ("core.excludesFile", "named"),
+        ("core.attributesFile", "named"),
+        ("core.excludesFile", ":(optional)named"),
+    ] {
+        git(&me, &["config", key, value]);
+        let root = me.to_string_lossy().into_owned();
+        let said = answers_within_20_seconds(move || {
+            let config = AppConfig::default();
+            refresh_repo_state(&root, 50, None, None, &config, None).is_err()
+        });
+        free(&named);
+        assert_eq!(said, Some(true), "{key}");
+        git(&me, &["config", "--unset", key]);
+    }
+    fs::remove_file(&named).unwrap();
+    let config = AppConfig::default();
+    let read = refresh_repo_state(me.to_str().unwrap(), 50, None, None, &config, None);
+    assert!(read.is_ok(), "{:?}", read.err());
+    let _ = fs::remove_dir_all(area);
+}
+
+/// The null device in the place of a file is an empty one, as for git.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn repo_refresh__an_exclude_file_that_is_the_null_device_is_read() {
+    let area = scratch("null");
+    let me = area.join("me");
+    init(&me);
+    fs::write(me.join("a.txt"), "a\n").unwrap();
+    let exclude = me.join(".git/info/exclude");
+    let _ = fs::remove_file(&exclude);
+    fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("/dev/null", &exclude).unwrap();
+    let config = AppConfig::default();
+    let read = refresh_repo_state(me.to_str().unwrap(), 50, None, None, &config, None);
+    assert!(read.is_ok(), "{:?}", read.err());
+    let _ = fs::remove_dir_all(area);
+}
+
+/// The same for the logs of references a refresh reads: the stash's and the branch's.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn repo_refresh__no_log_of_a_reference_is_waited_on() {
+    let area = scratch("logs");
+    let me = area.join("me");
+    init(&me);
+    fs::write(me.join("a.txt"), "a\n").unwrap();
+    git(&me, &["add", "."]);
+    git(&me, &["commit", "-qm", "a"]);
+    fs::write(me.join("a.txt"), "b\n").unwrap();
+    git(&me, &["stash", "-q"]);
+    ctrlgit_core::git::inproc::set_enabled(true);
+    let logs = me.join(".git/logs");
+    let files = state_files_in(&logs);
+    assert_eq!(files, ["HEAD", "refs/heads/main", "refs/stash"]);
+    for name in files {
+        let (file, aside) = (logs.join(&name), area.join("aside"));
+        fs::rename(&file, &aside).unwrap();
+        mkfifo(&file);
+        let root = me.to_string_lossy().into_owned();
+        let said = answers_within_20_seconds(move || {
+            refresh_repo_state(&root, 50, None, None, &AppConfig::default(), None)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        free(&file);
+        fs::remove_file(&file).unwrap();
+        fs::rename(&aside, &file).unwrap();
+        let said = said.unwrap_or_else(|| panic!("waited on {name}"));
+        let said = said.expect_err(&name);
+        assert!(said.contains("is not a regular file"), "{name}: {said}");
+    }
+    let _ = fs::remove_dir_all(area);
+}
+
+/// The same with the references in a reftable, a linked worktree's too: its list and its tables.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn repo_refresh__no_file_of_a_reftable_is_waited_on() {
+    let area = scratch("reftable");
+    let format = "--ref-format=reftable";
+    let made = common::git()
+        .args(["init", "-q", format, "me"])
+        .current_dir(&area)
+        .output()
+        .unwrap();
+    if !made.status.success() {
+        eprintln!("this git has no reftable");
+        return;
+    }
+    let me = area.join("me");
+    // Not `init`: a second `git init` takes it back to references in files.
+    git(&me, &["config", "user.name", "T"]);
+    git(&me, &["config", "user.email", "t@example.invalid"]);
+    git(&me, &["config", "commit.gpgsign", "false"]);
+    fs::write(me.join("a.txt"), "a\n").unwrap();
+    git(&me, &["add", "."]);
+    git(&me, &["commit", "-qm", "a"]);
+    ctrlgit_core::git::inproc::set_enabled(true);
+    let refreshed = |root: &Path| {
+        let root = root.to_string_lossy().into_owned();
+        answers_within_20_seconds(move || {
+            refresh_repo_state(&root, 50, None, None, &AppConfig::default(), None)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        })
+    };
+    let linked = area.join("linked");
+    let to = linked.to_str().unwrap();
+    git(&me, &["worktree", "add", "-q", "--detach", to]);
+    let folder = me.join(".git");
+    let mut files = state_files_in(&folder);
+    files.retain(|name| name.contains("reftable/"));
+    let of_the_linked = files.iter().filter(|name| name.starts_with("worktrees"));
+    assert!(of_the_linked.count() > 1, "lists and tables: {files:?}");
+    assert!(files.len() > 3, "lists and tables: {files:?}");
+    for name in files {
+        let (file, aside) = (folder.join(&name), area.join("aside"));
+        fs::rename(&file, &aside).unwrap();
+        mkfifo(&file);
+        let said = refreshed(&me);
+        for _ in 0..200 {
+            if said.is_some() {
+                break;
+            }
+            free(&file);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        fs::remove_file(&file).unwrap();
+        fs::rename(&aside, &file).unwrap();
+        let said = said.unwrap_or_else(|| panic!("waited on {name}"));
+        let said = said.expect_err(&name);
+        assert!(said.contains("is not a regular file"), "{name}: {said}");
+    }
+    assert_eq!(refreshed(&me), Some(Ok(())));
+    let _ = fs::remove_dir_all(area);
+}

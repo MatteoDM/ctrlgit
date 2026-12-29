@@ -183,6 +183,10 @@ fn refresh(
 ) -> AppResult<(RefreshOutcome, RefreshCursor)> {
     // The one above it is not the repository of this tab.
     crate::git::exec::refuse_a_repository_gone(Path::new(root))?;
+    crate::git::gitdir::refuse_a_file_never_read(Path::new(root))?;
+    if cursor.is_none() {
+        crate::git::gitdir::refuse_a_file_never_read_inside(Path::new(root))?;
+    }
     // Before anything reads a submodule that came since the repository was looked at.
     let commands = crate::trust_nested::commands_in_the_index(root)?;
     if !commands.is_empty() {
@@ -205,7 +209,7 @@ fn read(
 ) -> AppResult<(RefreshOutcome, RefreshCursor)> {
     let root_path = Path::new(root);
     // Taken before reading anything, so a change made during the refresh is seen next time.
-    let history = crate::git::gitdir::history_fingerprint(root_path);
+    let history = crate::git::gitdir::history_to_read(root_path)?;
     let worktrees_at = crate::git::gitdir::other_worktrees_stamp(root_path);
 
     let tried = cursor

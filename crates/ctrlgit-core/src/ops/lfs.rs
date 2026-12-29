@@ -95,8 +95,9 @@ fn read_lfs_local_state(root: &str) -> LfsState {
     let common_dir = crate::git::gitdir::resolve_git_dirs(root)
         .map_or_else(|| root.join(".git"), |dirs| dirs.common_dir);
     let store = common_dir.join("lfs").join("objects");
-    let patterns_of =
-        |file: PathBuf| std::fs::read(file).map_or_else(|_| Vec::new(), |c| lfs_patterns(&c));
+    let patterns_of = |file: PathBuf| {
+        crate::git::gitdir::state_bytes(&file).map_or_else(|_| Vec::new(), |c| lfs_patterns(&c))
+    };
     let top = root.join(".gitattributes");
     // git reads no `.gitattributes` of the working tree that is a link. Without one there, it reads
     // the index's.

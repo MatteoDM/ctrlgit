@@ -79,6 +79,254 @@ pub(crate) fn read_small_text(path: &Path) -> Option<String> {
         .and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
+/// The most a file of a stopped operation is read for: the list of a rebase of some 150 000 commits.
+pub(crate) const STATE_FILE_LIMIT: u64 = 16 << 20;
+
+/// The most a file that grows with the repository is read for.
+pub(crate) const LONG_FILE_LIMIT: u64 = 1 << 30;
+
+/// The bytes of a file git, or CtrlGit, keeps in a Git directory (a list, a message, an id), when it is
+/// a regular file of at most [`STATE_FILE_LIMIT`]: nothing else is waited on or read whole. As
+/// [`std::fs::read`] otherwise.
+pub(crate) fn state_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    bytes_within(path, STATE_FILE_LIMIT)
+}
+
+/// [`state_bytes`] of a file that may be large in an ordinary repository (`packed-refs`, `FETCH_HEAD`,
+/// the index, a patch): at most [`LONG_FILE_LIMIT`].
+pub(crate) fn regular_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    bytes_within(path, LONG_FILE_LIMIT)
+}
+
+fn bytes_within(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+    use crate::contained::Refusal;
+    crate::contained::read_small_file(path, limit).map_err(|refusal| match refusal {
+        Refusal::Missing => std::io::ErrorKind::NotFound.into(),
+        refusal => std::io::Error::other(refusal.why()),
+    })
+}
+
+/// [`state_bytes`] as text, as [`std::fs::read_to_string`].
+pub(crate) fn state_text(path: &Path) -> std::io::Result<String> {
+    String::from_utf8(state_bytes(path)?)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+}
+
+/// What stands in [`list_text`] for a byte that is not UTF-8: a character of a private range, this plus the
+/// byte.
+const NOT_UTF_8: u32 = 0xF700;
+
+fn byte_not_utf_8(c: char) -> Option<u8> {
+    let byte = u32::from(c).checked_sub(NOT_UTF_8)?;
+    u8::try_from(byte).ok().filter(|byte| !byte.is_ascii())
+}
+
+/// The text of a list of steps (`done`, a todo list). A commit's subject may be in another encoding, which
+/// git writes as it is: each byte of it that is not UTF-8 is a character of its own
+/// ([`NOT_UTF_8`]), and [`list_bytes`] gives the bytes back.
+pub(crate) fn list_text(path: &Path) -> std::io::Result<String> {
+    Ok(text_of_a_list(state_bytes(path)?))
+}
+
+fn text_of_a_list(bytes: Vec<u8>) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    let stands_for = |byte: &u8| char::from_u32(NOT_UTF_8 + u32::from(*byte)).unwrap_or_default();
+    for part in bytes.utf8_chunks() {
+        for c in part.valid().chars() {
+            // One of that range already: its bytes, not to be taken for another.
+            if byte_not_utf_8(c).is_some() {
+                let mut utf_8 = [0; 4];
+                text.extend(c.encode_utf8(&mut utf_8).as_bytes().iter().map(stands_for));
+            } else {
+                text.push(c);
+            }
+        }
+        text.extend(part.invalid().iter().map(stands_for));
+    }
+    text
+}
+
+/// The bytes of `text`, made of parts of what [`list_text`] gave, of one list or more.
+pub(crate) fn list_bytes(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        match byte_not_utf_8(c) {
+            Some(byte) => bytes.push(byte),
+            None => bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
+        }
+    }
+    bytes
+}
+
+/// Whether a read of the file with this metadata may never end: a FIFO without a writer, a device but
+/// the null one (which some have in the place of `info/exclude`). Windows has none among its files.
+fn may_never_end(meta: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let kind = meta.file_type();
+        let is_null = || fs::metadata("/dev/null").is_ok_and(|null| null.rdev() == meta.rdev());
+        kind.is_fifo() || kind.is_block_device() || (kind.is_char_device() && !is_null())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+/// Refuses to read the repository at `root` while a file that git, and the in-process reads, open first
+/// of all in its Git folder may never end ([`may_never_end`]). A few `stat`s and a read of `HEAD`; none
+/// on Windows.
+pub(crate) fn refuse_a_file_never_read(root: &Path) -> crate::AppResult<()> {
+    if cfg!(not(unix)) {
+        return Ok(());
+    }
+    let Some(dirs) = resolve_git_dirs(root) else {
+        return Ok(());
+    };
+    first_never_read(&dirs).map_or(Ok(()), |file| Err(never_read(&file)))
+}
+
+fn never_ends(file: &Path) -> bool {
+    fs::metadata(file).is_ok_and(|meta| may_never_end(&meta))
+}
+
+fn first_never_read(dirs: &GitDirs) -> Option<PathBuf> {
+    let own = [
+        "HEAD",
+        "index",
+        "config.worktree",
+        "info/sparse-checkout",
+        "logs/HEAD",
+    ];
+    // `HEAD` is the main working tree's there, which the list of worktrees shows.
+    let shared = [
+        "HEAD",
+        "config",
+        "packed-refs",
+        "shallow",
+        "commondir",
+        "info/exclude",
+        "info/attributes",
+        "info/grafts",
+        "objects/info/alternates",
+        "logs/refs/stash",
+    ];
+    let own = own.iter().map(|name| dirs.git_dir.join(name));
+    let shared = shared.iter().map(|name| dirs.common_dir.join(name));
+    own.chain(shared)
+        .find(|file| never_ends(file))
+        .or_else(|| {
+            let head = read_small_text(&dirs.git_dir.join("HEAD"))?;
+            let branch = head.strip_prefix("ref:")?.trim();
+            // Its log says what was rewritten here.
+            let files = [branch.into(), Path::new("logs").join(branch)];
+            let mut files = files
+                .map(|file: PathBuf| dirs.common_dir.join(file))
+                .into_iter();
+            files.find(|file| never_ends(file))
+        })
+        .or_else(|| table_never_read(&dirs.git_dir))
+        .or_else(|| {
+            (dirs.common_dir != dirs.git_dir)
+                .then(|| table_never_read(&dirs.common_dir))
+                .flatten()
+        })
+}
+
+/// Where Git directory `git_dir` keeps its references in a reftable, its list or a table the list names
+/// that may never end.
+fn table_never_read(git_dir: &Path) -> Option<PathBuf> {
+    let list = super::reftable::list_of_tables(git_dir);
+    if never_ends(&list) {
+        return Some(list);
+    }
+    let mut tables = super::reftable::table_files(git_dir).into_iter();
+    tables.find(|table| never_ends(table))
+}
+
+/// [`refuse_a_file_never_read`] for git started in the Git directory `git_dir` itself, for its references
+/// in a reftable. None on Windows.
+pub(crate) fn refuse_a_table_never_read(git_dir: &Path) -> crate::AppResult<()> {
+    if cfg!(not(unix)) {
+        return Ok(());
+    }
+    table_never_read(git_dir).map_or(Ok(()), |file| Err(never_read(&file)))
+}
+
+/// [`refuse_a_file_never_read`] for the files its settings name, the linked worktrees of the repository at `root`
+/// and the Git folders of its submodules kept in its own (`modules/`), which git reads too: as the repository opens, not at each
+/// refresh. None on Windows.
+pub(crate) fn refuse_a_file_never_read_inside(root: &Path) -> crate::AppResult<()> {
+    if cfg!(not(unix)) {
+        return Ok(());
+    }
+    let Some(dirs) = resolve_git_dirs(root) else {
+        return Ok(());
+    };
+    // Those the settings name, as git reads them: from the working tree.
+    for key in ["core.excludesFile", "core.attributesFile"] {
+        let at = root.to_string_lossy();
+        let named = super::inproc::config_strings(&at, key).or_else(|_| {
+            super::exec::git_exec(root, &["config", "--get-all", key])
+                .map(|all| all.lines().map(str::to_string).collect::<Vec<_>>())
+        });
+        for file in named.unwrap_or_default() {
+            let file = file.strip_prefix(":(optional)").unwrap_or(&file);
+            let file = root.join(crate::ssh::expand_home(file));
+            if never_ends(&file) {
+                return Err(never_read(&file));
+            }
+        }
+    }
+    let common = &dirs.common_dir;
+    let folders_in = |folder: &Path| {
+        let mut found = Vec::new();
+        list_folder(folder, |entry, kind| {
+            if kind.is_dir() {
+                found.push(entry.path());
+            }
+        });
+        found
+    };
+    for worktree in folders_in(&common.join("worktrees")) {
+        let files = ["HEAD", "gitdir", "commondir"].map(|name| worktree.join(name));
+        if let Some(file) = files.iter().find(|file| never_ends(file)) {
+            return Err(never_read(file));
+        }
+        refuse_a_table_never_read(&worktree)?;
+    }
+    let mut left = folders_in(&common.join("modules"));
+    if dirs.git_dir != *common {
+        left.extend(folders_in(&dirs.git_dir.join("modules")));
+    }
+    while let Some(folder) = left.pop() {
+        // A folder of the submodule's name (`libs/a`), or its Git folder.
+        if fs::symlink_metadata(folder.join("HEAD")).is_err() {
+            left.extend(folders_in(&folder));
+            continue;
+        }
+        left.extend(folders_in(&folder.join("modules")));
+        let dirs = GitDirs {
+            git_dir: folder.clone(),
+            common_dir: folder,
+        };
+        if let Some(file) = first_never_read(&dirs) {
+            return Err(never_read(&file));
+        }
+    }
+    Ok(())
+}
+
+/// Why nothing is read in the repository `file` belongs to ([`refuse_a_file_never_read`]).
+fn never_read(file: &Path) -> crate::AppError {
+    crate::AppError::Refused(format!(
+        "This repository can't be read: '{}' is not a regular file.",
+        file.display()
+    ))
+}
+
 /// `text`, a line of one of git's state files (`rebase-merge/onto`, `MERGE_AUTOSTASH`), as the full
 /// object id git writes there; `None` for anything else. What these files hold goes on to git as a
 /// revision: nothing but an id is taken from them.
@@ -575,6 +823,19 @@ pub(crate) fn history_and_operation(root: &Path) -> (Option<u64>, Option<String>
     }
 }
 
+/// [`history_fingerprint`] for the refresh, which reads the references next: refused when one of them
+/// may never end ([`may_never_end`]), as the listing tells.
+pub(crate) fn history_to_read(root: &Path) -> crate::AppResult<Option<u64>> {
+    let stamps = resolve_git_dirs(root).and_then(|dirs| history_stamps(&dirs, SystemTime::now()));
+    match stamps {
+        Some(Stamps {
+            never_ends: Some(file),
+            ..
+        }) => Err(never_read(&file)),
+        stamps => Ok(stamps.map(|stamps| stamps.hasher.finish())),
+    }
+}
+
 fn history_fingerprint_in(dirs: &GitDirs) -> Option<u64> {
     history_stamps(dirs, SystemTime::now()).map(|stamps| stamps.hasher.finish())
 }
@@ -594,6 +855,7 @@ fn history_stamps(dirs: &GitDirs, now: SystemTime) -> Option<Stamps> {
         now,
         recent: false,
         in_tables: false,
+        never_ends: None,
     };
     let head =
         crate::contained::read_small_file(&dirs.git_dir.join("HEAD"), SMALL_FILE_LIMIT).ok()?;
@@ -658,6 +920,7 @@ pub(crate) fn other_worktrees_stamp(root: &Path) -> Option<u64> {
         now: SystemTime::now(),
         recent: false,
         in_tables: false,
+        never_ends: None,
     };
     let entries = fs::read_dir(dirs.common_dir.join("worktrees"));
     let entries = entries.into_iter().flatten().flatten();
@@ -706,6 +969,8 @@ struct Stamps {
     recent: bool,
     /// The references are in a reftable, not in files.
     in_tables: bool,
+    /// A reference whose read may never end ([`may_never_end`]).
+    never_ends: Option<PathBuf>,
 }
 
 impl Stamps {
@@ -746,7 +1011,14 @@ impl Stamps {
                 // The listing already holds each ref's size and time on Windows; asking for them
                 // again opens every loose ref, once per refresh tick.
                 match entry.metadata() {
-                    Ok(meta) => self.add(Some(stamp_of(&meta))),
+                    Ok(meta) => {
+                        let odd = !meta.is_file()
+                            && fs::metadata(&path).is_ok_and(|meta| may_never_end(&meta));
+                        self.add(Some(stamp_of(&meta)));
+                        if odd {
+                            self.never_ends = Some(path);
+                        }
+                    }
                     Err(_) => self.add_file(&path),
                 }
             }
@@ -1404,6 +1676,25 @@ mod tests {
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(path);
+    }
+
+    /// The text of a list gives its bytes back, whatever they are, also joined with another's.
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn operation_continue_operation__a_list_gives_back_its_bytes() {
+        let latin = b"pick 1234567 caf\xe9 \x85\xa0\n".to_vec();
+        let utf_8 = "exec 'Jos\u{e9}/\u{65e5}\u{672c}'\n".as_bytes().to_vec();
+        let odd = "pick 1234567 \u{f7e9}\u{f700}\u{feff}\r\n"
+            .as_bytes()
+            .to_vec();
+        let all = [&latin[..], &utf_8, &odd].concat();
+        for bytes in [&latin, &utf_8, &odd, &all] {
+            assert_eq!(list_bytes(&text_of_a_list(bytes.clone())), *bytes);
+        }
+        let joined = [&latin, &utf_8, &odd].map(|part| text_of_a_list(part.clone()));
+        assert_eq!(list_bytes(&joined.concat()), all);
+        assert_eq!(text_of_a_list(utf_8.clone()).as_bytes(), utf_8, "as it is");
+        assert_eq!(text_of_a_list(latin).split_whitespace().count(), 4);
     }
 
     /// A `.git`, `commondir`, `HEAD` or `packed-refs` that is a FIFO is never waited on (review

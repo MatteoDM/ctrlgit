@@ -282,7 +282,7 @@ const ELSEWHERE: &[(&str, usize, &str)] = &[
     ("remote_tags.rs", 1, "a setting of a remote"),
     ("trust.rs", 2, "read by git too, or asked about"),
     ("trust_batch.rs", 3, "the same"),
-    ("trust_nested.rs", 2, "unread counts as may move"),
+    ("trust_nested.rs", 1, "unread counts as may move"),
 ];
 
 const WINDOW_FILES: &[&str] = &["repo.rs", "unread.rs", "git/parse.rs", "git/head.rs"];

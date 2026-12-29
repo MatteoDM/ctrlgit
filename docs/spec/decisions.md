@@ -602,6 +602,31 @@ Cost: one question for a rebase begun in a terminal with `--exec`, or stopped by
 
 *29/12/2026, first phase of the 0.37.*
 
+## D34 — What a merge strategy starts is asked about when the repository opens; the list of a new rebase is fixed
+
+Git calls a merge strategy that is not one of its own by its name (`git merge-<name>`), in a rebase and in a cherry-pick. When the
+settings name one (`pull.twohead`), the repository's aliases that lead to it, or a name that is no program's, are commands of
+the repository like its other settings: they are listed in **Trust This Repository?** (D12, `trust::commands_run_by`), once, before
+anything starts. An alias of that kind that no setting names, one of the user's own settings and a program of the user's on the
+`PATH` are not asked about. So are listed there two settings read with the merge itself: the options of a branch's merges
+(`branch.<name>.mergeOptions`) that are not only about how it merges, and a comment text (`core.commentChar`, `core.commentString`) that
+has a blank or starts with a letter or a digit. The options kept for a strategy that is a program are shown with it when the operation goes on (D33).
+
+For the list of steps git writes as it begins a rebase nothing is asked: every rebase, pull and submodule update CtrlGit starts
+gets `rebase.instructionFormat` empty and `i18n.logOutputEncoding=UTF-8`, so that it has one line for each commit, with its subject.
+Nobody edits that list: CtrlGit writes the one of a plan by itself.
+
+Why: these settings are there when the repository opens, as those of D12, while the commands of D33 belong to one rebase,
+which one may never go on with. A question for the format would be about something nobody sees.
+
+Rejected: a question as each operation starts (the same one again and again, in each way in); giving the strategy to git on the
+command line (a user's own would no longer count).
+
+Cost: the question at the opening of a repository with such settings. A rebase begun in CtrlGit and looked at in a terminal (`git
+status`, `git rebase --edit-todo`) shows the subjects alone, whatever format the user chose.
+
+*29/12/2026, first phase of the 0.37.*
+
 ## D35 — What can't be read stays as it was shown, and what goes by it refuses
 
 A part of the repository a refresh can't read (the changes, the branches, the history, the stashes, the operation in
