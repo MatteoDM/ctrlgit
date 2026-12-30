@@ -159,7 +159,10 @@ fn refresh_all(d: &mut Driver) {
 
 pub(super) fn all_read(d: &mut Driver) {
     d.run_until("every read", |app| {
-        !app.is_refreshing && !app.pending_full_refresh && app.reads_pending == 0
+        !app.is_refreshing
+            && !app.pending_full_refresh
+            && app.reads_pending == 0
+            && app.more_commits_epoch.is_none()
     });
     d.settle();
 }
@@ -477,6 +480,7 @@ fn graph_filter_search__the_end_of_the_found_brings_more_of_them() {
                 (0..2700).map(|n| (format!("work {n}"), ANA)).collect();
             let repo = repo_over(area, &commits);
             let mut d = Driver::open(&repo);
+            d.only_refreshes_asked_for();
             filter_by(&mut d, "work");
             // All counted, a page listed.
             d.settle();

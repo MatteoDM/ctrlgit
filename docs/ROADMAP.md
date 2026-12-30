@@ -684,7 +684,11 @@ Tra parentesi, i client che ce l'hanno.
        liberata. **Fatto quando** dopo la ricerca torna al sistema, o una misura su Windows dice che lì non succede e resta così. **S**;
      - `↑` dal primo trovato va all'ultimo **elencato**, non all'ultimo trovato. **Fatto quando** ci va, o lo dice. **S**;
      - un salto vicino (fino a 50 000 righe) carica le righe sopra, e da lì ogni azione costa di più (0,4 s a 50 000, misura
-       dell'analisi). **Fatto quando**, dopo il passo 4, la soglia è rivista con la misura nuova. **S**.
+       dell'analisi). **Fatto quando**, dopo il passo 4, la soglia è rivista con la misura nuova. **S**;
+     - un **salto perso** (provato il 30/12/2026 rallentando la pagina): se la storia si muove, per esempio con un commit fatto nel
+       terminale, mentre arrivano le pagine fino al commit scelto, la pagina si scarta. Il commit scelto si deseleziona e il
+       grafo non ci va, senza dirlo; con *Show in Graph* il grafo si apre da quel commit, anche se è vicino. Scegliendolo di
+       nuovo funziona. **Fatto quando**, nel passo 4, il salto riparte dalla storia nuova, con un test per i due casi. **S**.
   3. **La prova sul grafo mostrato** (S–M; condizione obbligatoria, decisa da Matteo il 23/12/2026: i passi 4, 5 e 6 non si
      uniscono se trova anche un solo grafo sbagliato, su Linux o su Windows, e ognuno mostra che la prova si accorge del suo
      guasto tipico). Azioni a caso su storie generate, e il grafo mostrato confrontato con uno riletto da git e ridisegnato da

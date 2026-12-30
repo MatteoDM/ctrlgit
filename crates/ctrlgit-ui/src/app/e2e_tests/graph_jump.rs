@@ -566,6 +566,7 @@ fn graph_from_commit__a_commit_found_far_down_is_shown_with_what_comes_before_it
         "graph_from_commit__a_commit_found_far_down_is_shown_with_what_comes_before_it",
         |area| {
             let (repo, mut d) = opened(area);
+            d.only_refreshes_asked_for();
             filter_by(&mut d, "\"main 100\"");
             let found = hash_of(&repo, "main~600");
             assert_eq!(selected(&d.app).as_ref(), Some(&found));
