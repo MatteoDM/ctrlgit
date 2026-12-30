@@ -663,7 +663,7 @@ impl CtrlGitApp {
                 self.compare_image = None;
             } else if self.graph_search_open {
                 self.close_graph_search();
-            } else if self.graph_path_filter.is_some() {
+            } else if self.path_shown().is_some() {
                 self.set_graph_path_filter(None);
             } else if self
                 .inspector_state
@@ -727,6 +727,11 @@ impl CtrlGitApp {
                 if let Some(ref d) = self.commit_detail {
                     self.selected_hashes.insert(d.hash.clone());
                 }
+            } else if self.active_tab == AppTab::Graph
+                && !self.bisect_open
+                && self.graph_place.from.is_some()
+            {
+                self.show_whole_graph();
             }
         }
     }

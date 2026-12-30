@@ -234,7 +234,7 @@ amend or a force push changed.
 - **After**: *N the same, N changed, N only in the old version, N only in the new one*; each pair `=` the same, `!`
   changed, `<` only in the old version, `>` only in the new one; the first changed pair selected, its difference on the
   right (`+` and `-` lines: what the new version has and lacks), message and author included; **Show in Graph**
-  closes the window and selects the commit (the new side's, else the old). `↑`/`↓` move through the pairs; `Esc`
+  closes the window and goes to the commit (the new side's, else the old) in the graph (`graph.load-more`). `↑`/`↓` move through the pairs; `Esc`
   closes. The window closes when the repository shown changes.
 - **Refuses**: the palette: *The repository has no commit yet*, *HEAD is not on a branch*, *The current branch has no
   upstream*, *The current branch's upstream is gone from the remote: nothing to compare with*. No previous version: *'<branch>' has no earlier version in its reflog here (<error>)*. Nothing on either

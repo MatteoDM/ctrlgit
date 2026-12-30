@@ -7,9 +7,13 @@
 
 mod common;
 
-use ctrlgit_core::repo::assemble_repo_state;
-use ctrlgit_core::types::{Filter, RepoState, Scope};
+use ctrlgit_core::history_search::{
+    Found, HitPlace, Hits, SearchAnswer, catch_up, found_rows, search,
+};
+use ctrlgit_core::repo::{GraphView, assemble_repo_state};
+use ctrlgit_core::types::{Filter, RepoState, Row, Scope, SearchEnd};
 use ctrlgit_core::{CommitSearchQuery, CtrlGitConfig};
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -94,8 +98,13 @@ impl TestRepo {
     }
 
     fn git(&self, args: &[&str]) -> String {
+        self.git_with(args, &[])
+    }
+
+    fn git_with(&self, args: &[&str], envs: &[(&str, &str)]) -> String {
         let out = common::git()
             .args(args)
+            .envs(envs.iter().copied())
             .current_dir(&self.0)
             .output()
             .expect("run git");
@@ -140,19 +149,46 @@ impl TestRepo {
         assert!(child.wait().expect("wait for git fast-import").success());
     }
 
+    fn state(&self, scope: Option<&Scope>) -> RepoState {
+        assemble_repo_state(self.root(), 10, None, scope, &CtrlGitConfig::default()).expect("read")
+    }
+
+    /// What the graph shows while `query` is asked: `limit` rows of those found.
     fn search_in(&self, query: &str, limit: usize, scope: Option<&Scope>) -> RepoState {
-        let filter = Filter::Message {
-            query: query.to_string(),
-            path: None,
-        };
-        assemble_repo_state(
-            self.root(),
-            limit,
-            Some(&filter),
-            scope,
-            &CtrlGitConfig::default(),
-        )
-        .expect("search")
+        self.searched(query, limit, self.state(scope))
+    }
+
+    fn searched(&self, query: &str, limit: usize, mut state: RepoState) -> RepoState {
+        let (found, answer) = self.look(query, limit, &GraphView::of(&state));
+        state.has_more = found.rows.len() < found.hits.len();
+        state.search = Some(SearchEnd {
+            error: answer.error.clone(),
+            outside: answer.outside(),
+            found: found.hits.len(),
+            walked: answer.walked,
+            running: false,
+        });
+        state.rows = found.rows;
+        state
+    }
+
+    fn look(&self, query: &str, limit: usize, view: &GraphView) -> (Found, SearchAnswer) {
+        let query = CommitSearchQuery::parse(query);
+        let mut all = Found::default();
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let answer = search(self.root(), &query, view, limit, &never, &mut |found| {
+            all.rows.extend(found.rows);
+            all.hits.append(&found.hits);
+            all.walked = found.walked;
+        })
+        .expect("search");
+        let listed = all.rows.iter().map(|row| row.hash.clone());
+        assert!(
+            listed
+                .enumerate()
+                .all(|(at, hash)| all.hits.hash(at) == hash)
+        );
+        (all, answer)
     }
 
     fn search(&self, query: &str) -> RepoState {
@@ -275,70 +311,6 @@ fn graph_filter_search__the_name_of_a_ref_not_shown_finds_nothing() {
     }
 }
 
-/// A refresh of a search whose history did not move keeps its answer: no `git log`. Whatever
-/// moves makes it search again.
-#[test]
-fn graph_filter_search__a_refresh_searches_again_only_when_something_moved() {
-    if !in_a_process_with(
-        "graph_filter_search__a_refresh_searches_again_only_when_something_moved",
-        &[],
-    ) {
-        return;
-    }
-    use ctrlgit_core::repo::{KnownSearch, RefreshOutcome, refresh_repo_state_until};
-    let repo = TestRepo::with("known", &[made("okapi one"), made("other")]);
-    let read = |query: &str, before: Option<&RepoState>| -> (RepoState, usize) {
-        ctrlgit_core::clear_git_command_log();
-        let filter = Filter::Message {
-            query: query.to_string(),
-            path: None,
-        };
-        let never = std::sync::atomic::AtomicBool::new(false);
-        let (outcome, _) = refresh_repo_state_until(
-            repo.root(),
-            1000,
-            Some(&filter),
-            None,
-            &CtrlGitConfig::default(),
-            None,
-            before.and_then(KnownSearch::of),
-            &never,
-        )
-        .expect("read");
-        let RefreshOutcome::Full(state) = outcome else {
-            panic!("a full read");
-        };
-        let logs = ctrlgit_core::get_git_command_log()
-            .iter()
-            .filter(|entry| entry.command.contains("log -z"))
-            .count();
-        (*state, logs)
-    };
-    let (first, logs) = read("okapi", None);
-    assert_eq!((subjects(&first).len(), logs), (1, 1));
-    std::fs::write(repo.0.join("src/main.txt"), "edited\n").expect("edit");
-    repo.git(&["add", "-A"]);
-    let (staged, logs) = read("okapi", Some(&first));
-    assert_eq!((subjects(&staged), logs), (subjects(&first), 0));
-    assert_eq!(staged.search, first.search);
-    assert_eq!(staged.working.staged.len(), 1, "the rest is read");
-    let (other, logs) = read("other", Some(&staged));
-    assert_eq!((subjects(&other), logs), (vec!["other".to_string()], 1));
-    repo.git(&["commit", "-qm", "okapi two"]);
-    let (committed, logs) = read("okapi", Some(&staged));
-    assert_eq!((subjects(&committed).len(), logs), (2, 1));
-    repo.git(&["branch", "okapi-branch", "main~1"]);
-    let (named, logs) = read("okapi", Some(&committed));
-    assert_eq!((subjects(&named).len(), logs), (3, 1));
-    std::fs::write(
-        repo.0.join(".mailmap"),
-        "Okapi <o@x> <ana@example.invalid>\n",
-    )
-    .expect("write .mailmap");
-    let (_, logs) = read("okapi", Some(&named));
-    assert_eq!(logs, 1);
-}
-
 fn with_a_mailmap() -> TestRepo {
     let repo = TestRepo::with(
         "mailmap",
@@ -422,12 +394,41 @@ fn graph_filter_search__a_regex_match_older_than_the_newest_2050_commits_is_foun
     assert_eq!(repo.found(r"regex:login\s\S+\sBruno"), ["Login of Bruno"]);
 }
 
+/// Whatever a question finds is counted whole, a page of it listed, and the next page read by its
+/// hashes (D22): the rows are those a longer list has.
 #[test]
-fn graph_filter_search__more_than_the_cap_is_said_with_a_filter_too() {
-    let repo = long_history("cap");
-    let state = repo.search("author:rossi work");
-    assert_eq!(state.rows.len(), 2000);
-    assert!(state.has_more);
+fn graph_filter_search__a_query_that_matches_everything_counts_all_and_lists_a_page() {
+    let repo = long_history("count");
+    let query = CommitSearchQuery::parse("author:rossi work");
+    let view = GraphView::of(&repo.state(None));
+    let (found, answer) = repo.look("author:rossi work", 500, &view);
+    assert_eq!((found.rows.len(), found.hits.len()), (500, 2200));
+    assert_eq!(answer.walked, 2202);
+    let page = found_rows(repo.root(), &query, &view, &found.hits, 500..1000).expect("a page");
+    let (whole, _) = repo.look("author:rossi work", 5000, &view);
+    let rows: Vec<Row> = found.rows.into_iter().chain(page).collect();
+    assert_eq!(seen(&rows), seen(&whole.rows[..1000]));
+    // The place of each in the graph is known from the walk.
+    assert_eq!(whole.hits.place(0), HitPlace::Down(0));
+    assert_eq!(whole.hits.place(2199), HitPlace::Down(2199));
+    assert_eq!(whole.hits.position(&whole.rows[700].hash), Some(700));
+}
+
+/// All a row shows.
+fn seen(rows: &[Row]) -> Vec<(String, Vec<String>, String, String, i64, String, String)> {
+    rows.iter()
+        .map(|row| {
+            (
+                row.hash.clone(),
+                row.parents.clone(),
+                row.author.to_string(),
+                row.email.to_string(),
+                row.date,
+                row.subject.clone(),
+                row.description.clone(),
+            )
+        })
+        .collect()
 }
 
 #[test]
@@ -509,13 +510,19 @@ fn graph_filter_search__two_authors_are_one_person() {
 }
 
 #[test]
-fn graph_filter_search__a_git_that_fails_is_said_not_zero_results() {
+fn graph_filter_search__a_commit_missing_is_said_not_zero_results() {
+    // Reads without git are turned off for a while.
+    if !in_a_process_with(
+        "graph_filter_search__a_commit_missing_is_said_not_zero_results",
+        &[],
+    ) {
+        return;
+    }
     let repo = TestRepo::with(
         "missing",
         &[
             made("oldest zebra"),
             made("lost"),
-            // git reads a commit's parents before it writes the commit: not this one either.
             made("over the hole zebra"),
             made("newest zebra"),
         ],
@@ -548,9 +555,32 @@ fn graph_filter_search__a_git_that_fails_is_said_not_zero_results() {
     let _ = std::fs::remove_file(&object);
     assert!(!object.exists());
     let state = repo.search("zebra");
+    assert_eq!(
+        subjects(&state),
+        ["newest zebra", "over the hole zebra"],
+        "what was found is kept"
+    );
+    let error = state.search.expect("a search").error.expect("said");
+    assert!(error.contains(&lost), "{error}");
+    // The other branches are searched all the same, though newer commits end at the hole.
+    let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
+    let apart = repo.git(&["commit-tree", &tree, "-m", "apart zebra"]);
+    repo.git(&["update-ref", "refs/heads/apart", &apart]);
+    assert_eq!(repo.found("zebra").len(), 3);
+    // git reads a commit's parents before it writes the commit, and stops there: the commits
+    // above the hole's child are what it gives.
+    ctrlgit_core::git::inproc::set_enabled(false);
+    let state = repo.search_in("zebra", 1000, Some(&solo_main()));
+    ctrlgit_core::git::inproc::set_enabled(true);
     assert_eq!(subjects(&state), ["newest zebra"], "what was found is kept");
     let error = state.search.expect("a search").error.expect("said");
     assert!(error.contains(&lost), "{error}");
+}
+
+fn solo_main() -> Scope {
+    Scope::Refs {
+        refs: vec!["refs/heads/main".to_string()],
+    }
 }
 
 /// The hash asked for is a tag's whose commit is missing: that is said, and the commits that name
@@ -668,22 +698,29 @@ fn graph_filter_search__a_hash_outside_the_graph_is_found_and_said() {
     assert_eq!(shown.search.expect("a search").outside, 0);
 }
 
-/// One `git log` a search, whatever it asks.
+/// No git a search, whatever it asks; where git reads the history, one.
 #[test]
-fn graph_filter_search__a_search_is_one_git_log() {
-    if !in_a_process_with("graph_filter_search__a_search_is_one_git_log", &[]) {
+fn graph_filter_search__a_search_starts_no_git_and_one_where_git_reads_the_history() {
+    if !in_a_process_with(
+        "graph_filter_search__a_search_starts_no_git_and_one_where_git_reads_the_history",
+        &[],
+    ) {
         return;
     }
     let repo = with_a_mailmap();
-    for query in ["one", "author:nuovo two", "since:2020-01-01 /o/", "dead"] {
-        ctrlgit_core::clear_git_command_log();
-        repo.search(query);
-        let ran: Vec<String> = ctrlgit_core::get_git_command_log()
-            .into_iter()
-            .map(|entry| entry.command)
-            .collect();
-        assert_eq!(ran.len(), 1, "{query}: {ran:?}");
-        assert!(ran[0].contains("log -z"), "{ran:?}");
+    let view = GraphView::of(&repo.state(None));
+    for on in [true, false] {
+        ctrlgit_core::git::inproc::set_enabled(on);
+        for query in ["one", "author:nuovo two", "since:2020-01-01 /o/", "dead"] {
+            ctrlgit_core::clear_git_command_log();
+            repo.look(query, 500, &view);
+            let ran: Vec<String> = ctrlgit_core::get_git_command_log()
+                .into_iter()
+                .map(|entry| entry.command)
+                .collect();
+            assert_eq!(ran.len(), usize::from(!on), "{query}: {ran:?}");
+            assert!(ran.iter().all(|ran| ran.contains("log -z")), "{ran:?}");
+        }
     }
 }
 
@@ -712,18 +749,13 @@ fn graph_filter_search__with_a_path_only_its_commits_are_searched() {
     std::fs::write(repo.0.join("other.txt"), "x\n").expect("write");
     repo.git(&["add", "-A"]);
     repo.git(&["commit", "-qm", "okapi two"]);
-    let filter = Filter::Message {
-        query: "okapi".to_string(),
-        path: Some("other.txt".to_string()),
+    let filter = Filter::Path {
+        path: "other.txt".to_string(),
+        renamed_from: Vec::new(),
     };
-    let state = assemble_repo_state(
-        repo.root(),
-        1000,
-        Some(&filter),
-        None,
-        &CtrlGitConfig::default(),
-    )
-    .expect("search");
+    let config = CtrlGitConfig::default();
+    let state = assemble_repo_state(repo.root(), 10, Some(&filter), None, &config).expect("read");
+    let state = repo.searched("okapi", 1000, state);
     assert_eq!(subjects(&state), ["okapi two"]);
 }
 
@@ -772,7 +804,12 @@ fn graph_filter_search__where_a_commit_is_down_the_history() {
     };
     let down = |state: &RepoState, hash: &str, most: usize| {
         GraphView::of(state)
-            .commit_down(repo.root(), hash, most)
+            .commit_down(
+                repo.root(),
+                hash,
+                most,
+                &std::sync::atomic::AtomicBool::new(false),
+            )
             .expect("asked")
     };
     let state = read(None, false);
@@ -843,30 +880,17 @@ fn graph_filter_search__where_a_commit_is_down_the_history() {
 fn graph_filter_search__a_search_stopped_ends_at_once() {
     let commits: Vec<Made> = (0..60_000).map(|n| made(&format!("work {n}"))).collect();
     let repo = TestRepo::with("stopped", &commits);
-    let filter = Filter::Message {
-        query: "nothing has this".to_string(),
-        path: None,
-    };
+    let view = GraphView::of(&repo.state(None));
+    let query = CommitSearchQuery::parse("nothing has this");
     let stop = std::sync::atomic::AtomicBool::new(false);
-    let search = || {
-        ctrlgit_core::repo::refresh_repo_state_until(
-            repo.root(),
-            1000,
-            Some(&filter),
-            None,
-            &CtrlGitConfig::default(),
-            None,
-            None,
-            &stop,
-        )
-    };
+    let look = || search(repo.root(), &query, &view, 500, &stop, &mut |_| {});
     let start = std::time::Instant::now();
-    search().expect("not stopped");
+    look().expect("not stopped");
     let whole = start.elapsed();
     std::thread::scope(|scope| {
         let searching = scope.spawn(|| {
             let start = std::time::Instant::now();
-            (search(), start.elapsed())
+            (look(), start.elapsed())
         });
         std::thread::sleep(whole / 4);
         stop.store(true, Ordering::Relaxed);
@@ -1119,4 +1143,837 @@ fn graph_find__the_mailmap_is_read_as_git_reads_it() {
             "{own:?} then {more:?}"
         );
     }
+}
+
+/// A history of merges, dates out of order and texts in several encodings, with branches, tags and
+/// stashes, to ask the same questions of the two engines and before and after it moves.
+struct Tangle {
+    repo: TestRepo,
+    cases: Cases,
+    /// Counts the marks of the stream: a commit is told from another by its message too.
+    made: usize,
+    dates: Dates,
+}
+
+/// How the commits of a [`Tangle`] are dated.
+#[derive(Clone, Copy, PartialEq)]
+enum Dates {
+    /// Some after their children, some of the same second.
+    Any,
+    /// Some after their children, no two of the same second.
+    Apart,
+    /// All after their parents, or of the same second.
+    InOrder,
+}
+
+impl Tangle {
+    fn new(seed: u64) -> Self {
+        Self::dated(seed, Dates::Any)
+    }
+
+    fn dated(seed: u64, dates: Dates) -> Self {
+        let repo = TestRepo::new("tangle");
+        std::fs::write(
+            repo.0.join(".mailmap"),
+            "Nuovo Nome <nuovo@example.invalid> <VECCHIO@example.invalid>\n",
+        )
+        .expect("write .mailmap");
+        let mut tangle = Self {
+            repo,
+            cases: Cases(seed),
+            made: 0,
+            dates,
+        };
+        let commits = 60 + tangle.cases.below(200);
+        tangle.grow(commits, &["main", "side", "fix/usb", "perché"]);
+        tangle.repo.git(&["reset", "-q", "--hard"]);
+        tangle
+    }
+
+    /// The date of a commit made now.
+    fn date(&mut self) -> i64 {
+        let any = T0 + self.cases.below(40) as i64 * DAY / 4;
+        match self.dates {
+            Dates::Any => any,
+            Dates::Apart => any + self.made as i64,
+            Dates::InOrder => T0 + (self.made / 3) as i64 * 60,
+        }
+    }
+
+    /// `git` making a commit, dated [`Self::date`].
+    fn commit(&mut self, args: &[&str]) {
+        let date = format!("@{} +0000", self.date());
+        self.made += 1;
+        self.repo.git_with(
+            args,
+            &[("GIT_COMMITTER_DATE", &date), ("GIT_AUTHOR_DATE", &date)],
+        );
+    }
+
+    /// `count` commits on `branches`, one after the other or merged, with `git fast-import`.
+    fn grow(&mut self, count: usize, branches: &[&str]) {
+        let mut stream: Vec<u8> = Vec::new();
+        let known: Vec<String> = self
+            .repo
+            .git(&["for-each-ref", "--format=%(refname:short)", "refs/heads"])
+            .lines()
+            .map(str::to_string)
+            .collect();
+        let mut begun: Vec<&str> = branches
+            .iter()
+            .copied()
+            .filter(|branch| known.iter().any(|known| known == branch))
+            .collect();
+        let before = begun.clone();
+        for _ in 0..count {
+            self.made += 1;
+            let branch = if begun.is_empty() {
+                branches[0]
+            } else {
+                self.cases.one_of(branches)
+            };
+            let text = |cases: &mut Cases, most: usize| {
+                let words: Vec<&str> = (0..=cases.below(most))
+                    .map(|_| cases.one_of(&WORDS))
+                    .collect();
+                words.join(" ")
+            };
+            let mut message = text(&mut self.cases, 4);
+            if self.cases.below(2) == 0 {
+                message.push_str(&format!(
+                    "\n\n{}\n{}",
+                    text(&mut self.cases, 5),
+                    text(&mut self.cases, 5)
+                ));
+            }
+            // Its message in UTF-8, in ISO-8859-1, which is read in process, or in an encoding
+            // git converts.
+            let (encoding, bytes): (Option<&str>, Vec<u8>) = match self.cases.below(12) {
+                0 | 1 => (
+                    Some("ISO-8859-1"),
+                    message
+                        .chars()
+                        .map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?'))
+                        .collect(),
+                ),
+                2 => (
+                    Some("ISO-8859-2"),
+                    message
+                        .chars()
+                        .map(|c| {
+                            if c == 'é' {
+                                0xe9
+                            } else {
+                                u8::try_from(u32::from(c)).unwrap_or(b'?')
+                            }
+                        })
+                        .collect(),
+                ),
+                _ => (None, message.into_bytes()),
+            };
+            let (name, email) = PEOPLE[self.cases.below(PEOPLE.len())];
+            let (authored, committed) = (self.date(), self.date());
+            write!(
+                stream,
+                "commit refs/heads/{branch}\nmark :{}\nauthor {name} <{email}> {authored} +0000\n\
+                 committer Ctrl Git <c@example.invalid> {committed} +0000\n",
+                self.made
+            )
+            .expect("write");
+            if let Some(encoding) = encoding {
+                writeln!(stream, "encoding {encoding}").expect("write");
+            }
+            writeln!(stream, "data {}", bytes.len()).expect("write");
+            stream.extend_from_slice(&bytes);
+            stream.push(b'\n');
+            if before.contains(&branch) {
+                // Goes on from where the repository has it, once.
+                if !began_in(&stream, branch) {
+                    writeln!(stream, "from refs/heads/{branch}^0").expect("write");
+                }
+            } else if !begun.contains(&branch) && !begun.is_empty() {
+                writeln!(stream, "from refs/heads/{}", self.cases.one_of(&begun)).expect("write");
+            }
+            if begun.contains(&branch) && self.cases.below(5) == 0 {
+                let other = self.cases.one_of(&begun);
+                if other != branch {
+                    writeln!(stream, "merge refs/heads/{other}").expect("write");
+                }
+            }
+            if !begun.contains(&branch) {
+                begun.push(branch);
+            }
+            write!(
+                stream,
+                "M 100644 inline {branch}.txt\ndata 2\n{}\n\n",
+                self.made % 10
+            )
+            .expect("write");
+        }
+        let mut child = common::git()
+            .args(["fast-import", "--quiet", "--force", "--date-format=raw"])
+            .current_dir(&self.repo.0)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("start git fast-import");
+        let mut input = child.stdin.take().expect("its input");
+        input.write_all(&stream).expect("feed git fast-import");
+        drop(input);
+        assert!(child.wait().expect("wait for git fast-import").success());
+    }
+
+    fn question(&mut self) -> String {
+        let cases = &mut self.cases;
+        let mut parts = Vec::new();
+        for _ in 0..=cases.below(3) {
+            parts.push(match cases.below(8) {
+                0 => format!(
+                    "author:{}",
+                    cases.one_of(&["ana", "NUOVO", "vecchio@", "fix", "élodie"])
+                ),
+                1 => format!("since:{}", day(T0 + cases.below(10) as i64 * DAY)),
+                2 => format!("until:{}", day(T0 + cases.below(10) as i64 * DAY)),
+                3 => format!(
+                    "regex:{}",
+                    cases.one_of(&[r"^\S+$", "^usb", "fix$", "perch.$"])
+                ),
+                4 => format!(
+                    "\"{} {}\"",
+                    cases.one_of(&WORDS[..9]),
+                    cases.one_of(&WORDS[..9])
+                ),
+                _ => cases.one_of(&WORDS).to_string(),
+            });
+        }
+        parts.join(" ")
+    }
+
+    fn scopes(&self) -> Vec<Option<Scope>> {
+        let muted = |branches: &[&str], hide_tags, hide_stashes| Scope::Muted {
+            visible_refs: Vec::new(),
+            muted_branches: branches.iter().map(|b| b.to_string()).collect(),
+            muted_tags: Vec::new(),
+            muted_stashes: Vec::new(),
+            hide_tags,
+            hide_stashes,
+        };
+        vec![
+            None,
+            Some(Scope::Refs {
+                refs: vec!["refs/heads/side".to_string()],
+            }),
+            Some(muted(&["side", "perché"], false, true)),
+            Some(muted(&["main"], true, false)),
+            Some(Scope::From {
+                commit: self.repo.git(&["rev-parse", "main~3"]),
+            }),
+        ]
+    }
+
+    fn stash(&mut self) {
+        let text = format!("edited {}\n", self.made);
+        std::fs::write(self.repo.0.join("main.txt"), text).expect("edit");
+        let message = self.cases.one_of(&["usb work", "fix"]).to_string();
+        self.commit(&["stash", "push", "-q", "-m", &message]);
+    }
+}
+
+/// Whether `stream` has a commit of `branch` that goes on from the repository's.
+fn began_in(stream: &[u8], branch: &str) -> bool {
+    let from = format!("from refs/heads/{branch}^0\n");
+    stream.windows(from.len()).any(|w| w == from.as_bytes())
+}
+
+/// Read in process and by git, the same question finds the same commits, in the same order and with
+/// the same words beside them: several words, encodings, solo, hidden branches, first parents,
+/// stashes, the history from a commit.
+#[test]
+fn graph_filter_search__in_process_and_git_find_the_same_commits() {
+    if !in_a_process_with(
+        "graph_filter_search__in_process_and_git_find_the_same_commits",
+        &[],
+    ) {
+        return;
+    }
+    let mut compared = 0;
+    for seed in 1..=6 {
+        let mut tangle = Tangle::new(0x9E37_79B9_7F4A_7C15 ^ (seed << 20));
+        tangle.stash();
+        tangle.stash();
+        tangle.repo.git(&["tag", "login-1.0", "main~4"]);
+        for scope in tangle.scopes() {
+            for first_parent in [false, true] {
+                let root = tangle.repo.root().to_string();
+                let mut config = CtrlGitConfig::default();
+                if first_parent {
+                    config.graph_first_parent.insert(root.clone());
+                }
+                let state =
+                    assemble_repo_state(&root, 10, None, scope.as_ref(), &config).expect("read");
+                assert_eq!(state.first_parent, first_parent);
+                let view = GraphView::of(&state);
+                for _ in 0..8 {
+                    let query = tangle.question();
+                    let look = |on: bool| {
+                        ctrlgit_core::git::inproc::set_enabled(on);
+                        ctrlgit_core::clear_git_command_log();
+                        let (found, answer) = tangle.repo.look(&query, 1000, &view);
+                        assert_eq!(answer.error, None);
+                        let walked = ctrlgit_core::get_git_command_log().iter().any(|ran| {
+                            ran.command.contains("log -z") && !ran.command.contains("--no-walk")
+                        });
+                        assert_eq!(walked, !on, "{query}: read by the other engine");
+                        (seen(&found.rows), found.hits, answer.walked)
+                    };
+                    let (inproc, git) = (look(true), look(false));
+                    assert_eq!(inproc, git, "seed {seed}, {scope:?}: {query}");
+                    compared += inproc.0.len();
+                }
+            }
+        }
+    }
+    ctrlgit_core::git::inproc::set_enabled(true);
+    assert!(compared > 2_000, "too few to tell: {compared}");
+}
+
+/// Many commits in an encoding only git converts are not a git process each block: git goes on with
+/// the search from where they are too many, and what is found is the same.
+#[test]
+fn graph_filter_search__a_history_in_an_encoding_git_converts_is_searched_by_git_from_there() {
+    if !in_a_process_with(
+        "graph_filter_search__a_history_in_an_encoding_git_converts_is_searched_by_git_from_there",
+        &[],
+    ) {
+        return;
+    }
+    let repo = TestRepo::new("encoded");
+    let mut stream = Vec::new();
+    for n in 0..6_000 {
+        write!(
+            stream,
+            "commit refs/heads/main\nauthor A <a@example.invalid> {0} +0000\ncommitter A <a@example.invalid> {0} +0000\n\
+             encoding ISO-8859-2\ndata 8\nperch\u{0}{1}\n",
+            T0 + n,
+            n % 2
+        )
+        .expect("write");
+    }
+    // The letter as ISO-8859-2 has it.
+    stream
+        .iter_mut()
+        .filter(|b| **b == 0)
+        .for_each(|b| *b = 0xe9);
+    let mut child = common::git()
+        .args(["fast-import", "--quiet"])
+        .current_dir(&repo.0)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start git fast-import");
+    child
+        .stdin
+        .take()
+        .expect("its input")
+        .write_all(&stream)
+        .expect("feed it");
+    assert!(child.wait().expect("wait").success());
+    let view = GraphView::of(&repo.state(None));
+    ctrlgit_core::clear_git_command_log();
+    let (found, answer) = repo.look("PERCHÉ1", 500, &view);
+    assert_eq!((found.hits.len(), answer.walked), (3_000, 6_000));
+    let ran = ctrlgit_core::get_git_command_log().len();
+    assert!(ran <= 12, "{ran} git processes");
+    let places: Vec<HitPlace> = (0..3_000).map(|at| found.hits.place(at)).collect();
+    assert_eq!(
+        places,
+        (0..3_000)
+            .map(|n| HitPlace::Down(2 * n))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// After each move of the history, what was found brought up to date is what a search of the whole
+/// history finds: commits, amends, resets, branches made, renamed, moved and deleted, tags, stashes.
+#[test]
+fn graph_filter_search__catching_up_finds_what_a_whole_search_finds() {
+    if !in_a_process_with(
+        "graph_filter_search__catching_up_finds_what_a_whole_search_finds",
+        &[],
+    ) {
+        return;
+    }
+    let (mut caught_up, mut again, mut changed) = (0, 0, 0);
+    for seed in 1..=15 {
+        // git tells what changed only where the dates are in order.
+        let on = seed % 4 != 0;
+        let dates = match seed % 3 != 0 || !on {
+            true => Dates::InOrder,
+            false => Dates::Apart,
+        };
+        let mut tangle = Tangle::dated(0xD1B5_4A32_D192_ED03 ^ (seed << 20), dates);
+        tangle.stash();
+        let scopes = tangle.scopes();
+        let scope = &scopes[seed as usize % 5];
+        let queries: Vec<String> = ["fix", "usb", "okapi", "perché author:ana"]
+            .into_iter()
+            .map(str::to_string)
+            .chain([tangle.question()])
+            .collect();
+        ctrlgit_core::git::inproc::set_enabled(on);
+        let view = GraphView::of(&tangle.repo.state(scope.as_ref()));
+        let mut known: Vec<(Vec<Row>, Hits, SearchAnswer)> = queries
+            .iter()
+            .map(|query| {
+                let (found, answer) = tangle.repo.look(query, 20, &view);
+                (found.rows, found.hits, answer)
+            })
+            .collect();
+        for step in 0..14 {
+            let n = tangle.made;
+            let down = |tangle: &mut Tangle| format!("main~{}", tangle.cases.below(12));
+            let what = match tangle.cases.below(13) {
+                0 | 1 => {
+                    let message = format!("okapi fix {n}\n\nusb");
+                    tangle.commit(&["commit", "-q", "--allow-empty", "-m", &message]);
+                    "commit"
+                }
+                2 => {
+                    let message = format!("usb amended {n}");
+                    tangle.commit(&["commit", "-q", "--allow-empty", "--amend", "-m", &message]);
+                    "amend"
+                }
+                3 => {
+                    tangle.repo.git(&["reset", "-q", "--hard", "HEAD~2"]);
+                    "reset"
+                }
+                4 => {
+                    let at = down(&mut tangle);
+                    tangle.repo.git(&["branch", "-f", "okapi-branch", &at]);
+                    "branch"
+                }
+                5 => {
+                    let back = ["update-ref", "refs/heads/side", "side~1"];
+                    tangle.repo.git(&back);
+                    "a branch back by one"
+                }
+                6 => {
+                    let git = |args: &[&str]| tangle.repo.git(args);
+                    let there = git(&["for-each-ref", "refs/heads/fix/usb"]);
+                    match there.is_empty() {
+                        true => git(&["branch", "fix/usb", "main~5"]),
+                        false => git(&["branch", "-D", "fix/usb"]),
+                    };
+                    "a branch deleted, or made"
+                }
+                7 => {
+                    let at = down(&mut tangle);
+                    tangle.repo.git(&["tag", "-f", "okapi-tag", &at]);
+                    "tag"
+                }
+                8 => {
+                    let git = |args: &[&str]| tangle.repo.git(args);
+                    if !git(&["tag", "--list", "okapi-tag"]).is_empty() {
+                        git(&["tag", "-d", "okapi-tag"]);
+                    }
+                    "tag deleted"
+                }
+                9 => {
+                    tangle.stash();
+                    "stash"
+                }
+                10 => {
+                    if !tangle.repo.git(&["stash", "list"]).is_empty() {
+                        tangle.repo.git(&["stash", "drop", "-q"]);
+                    }
+                    "stash dropped"
+                }
+                11 => {
+                    if !tangle.repo.git(&["stash", "list"]).is_empty() {
+                        let there = ["update-ref", "refs/heads/side", "stash@{0}"];
+                        tangle.repo.git(&there);
+                    }
+                    "a branch on a stash"
+                }
+                _ => {
+                    // As a fetch: older and newer than what is there.
+                    let count = 5 + tangle.cases.below(20);
+                    tangle.grow(count, &["perché", "fetched"]);
+                    "fetch"
+                }
+            };
+            tangle.made += 1;
+            let view = GraphView::of(&tangle.repo.state(scope.as_ref()));
+            for (query, known) in queries.iter().zip(&mut known) {
+                let what = format!("seed {seed}, step {step}, {what}, {scope:?}: {query}");
+                let parsed = CommitSearchQuery::parse(query);
+                let never = std::sync::atomic::AtomicBool::new(false);
+                let (rows, hits, answer) = known;
+                let shown = rows.len().max(20);
+                let caught = catch_up(
+                    tangle.repo.root(),
+                    &parsed,
+                    (answer, hits),
+                    &view,
+                    shown,
+                    &never,
+                )
+                .expect("catch up");
+                let (whole, fresh) = tangle.repo.look(query, 1000, &view);
+                let Some(caught) = caught else {
+                    // A commit dated before its parent came, or left.
+                    assert!(dates == Dates::Apart, "{what}: the whole history again");
+                    *known = (whole.rows, whole.hits, fresh);
+                    again += 1;
+                    continue;
+                };
+                caught_up += 1;
+                let hashes = |hits: &Hits| -> Vec<String> {
+                    (0..hits.len()).map(|at| hits.hash(at)).collect()
+                };
+                // Two of the same second may stay as they were.
+                let mut listed = [hashes(&caught.hits), hashes(&whole.hits)];
+                if dates == Dates::InOrder {
+                    let when = tangle
+                        .repo
+                        .git(&["log", "--all", "--reflog", "--format=%H %ct"]);
+                    let when: HashMap<&str, &str> = when
+                        .lines()
+                        .filter_map(|line| line.split_once(' '))
+                        .collect();
+                    let [caught, whole] = &listed;
+                    assert!(
+                        (caught.iter().zip(whole))
+                            .all(|(a, b)| when[a.as_str()] == when[b.as_str()]),
+                        "{what}"
+                    );
+                    listed.iter_mut().for_each(|listed| listed.sort());
+                }
+                assert_eq!(listed[0], listed[1], "{what}");
+                assert_eq!(caught.answer.walked, fresh.walked, "{what}");
+                changed += usize::from(caught.hits != *hits);
+                // The rows it did not have come with it, and each says what a new search says.
+                let mut now = Vec::new();
+                for at in 0..caught.hits.len().min(shown) {
+                    let hash = caught.hits.hash(at);
+                    let row = caught
+                        .rows
+                        .get(&hash)
+                        .or(rows.iter().find(|row| row.hash == hash));
+                    let Some(row) = row else { break };
+                    let same = whole
+                        .rows
+                        .iter()
+                        .find(|row| row.hash == hash)
+                        .expect("found");
+                    assert_eq!(
+                        seen(std::slice::from_ref(row)),
+                        seen(std::slice::from_ref(same)),
+                        "{what}"
+                    );
+                    now.push(row.clone());
+                }
+                *known = (now, caught.hits, caught.answer);
+            }
+        }
+    }
+    ctrlgit_core::git::inproc::set_enabled(true);
+    assert_eq!(caught_up + again, 15 * 14 * 5);
+    assert!(
+        caught_up > 700 && changed > 250,
+        "too few to tell: {caught_up}, {changed}"
+    );
+}
+
+/// `query` asked of a repository of `commits`, then again once `act` moved it: brought up to date,
+/// the list is the one of a search from the start, in its order too.
+#[track_caller]
+fn caught_up_as_searched(repo: &TestRepo, scope: Option<&Scope>, act: impl Fn()) -> Option<usize> {
+    let what = std::panic::Location::caller();
+    let (query, never) = ("fix", std::sync::atomic::AtomicBool::new(false));
+    let (before, answer) = repo.look(query, 500, &GraphView::of(&repo.state(scope)));
+    act();
+    let view = GraphView::of(&repo.state(scope));
+    let caught = catch_up(
+        repo.root(),
+        &CommitSearchQuery::parse(query),
+        (&answer, &before.hits),
+        &view,
+        500,
+        &never,
+    )
+    .expect("catch up")?;
+    let list = |hits: &Hits| -> Vec<String> { (0..hits.len()).map(|at| hits.hash(at)).collect() };
+    let whole = repo.look(query, 500, &view).0;
+    assert_eq!(list(&caught.hits), list(&whole.hits), "{what}");
+    Some(caught.hits.len())
+}
+
+fn fixes(dates: &[i64]) -> Vec<Made> {
+    let fix = |(n, date): (usize, &i64)| made(&format!("fix {n}")).on(*date);
+    dates.iter().enumerate().map(fix).collect()
+}
+
+/// A tag or a branch put on, or taken from, a commit in the middle of the history shown: the commit
+/// stays among those found. It is at no tip of a branch shown alone, nor of the graph from a commit.
+#[test]
+fn graph_filter_search__a_name_put_on_a_commit_found_keeps_it() {
+    let repo = TestRepo::with("named", &fixes(&[T0; 6]));
+    let from = Scope::From {
+        commit: repo.git(&["rev-parse", "HEAD"]),
+    };
+    for scope in [Some(&solo_main()), Some(&from), None] {
+        for args in [
+            ["tag", "v1", "main~2"],
+            ["tag", "-d", "v1"],
+            ["branch", "here", "main~3"],
+            ["branch", "-D", "here"],
+        ] {
+            let all = caught_up_as_searched(&repo, scope, || {
+                repo.git(&args);
+            });
+            assert_eq!(all, Some(6), "{scope:?}, {args:?}");
+        }
+    }
+}
+
+/// With one branch shown alone, a stash a branch goes on from is a commit of the history: dropped, or
+/// with more commits after it, it stays where it was among those found. Those the branch does not
+/// have are listed after it, in the order of the stashes whatever their dates.
+#[test]
+fn graph_filter_search__a_stash_in_a_branch_shown_alone_stays_in_its_place() {
+    if !in_a_process_with(
+        "graph_filter_search__a_stash_in_a_branch_shown_alone_stays_in_its_place",
+        &[],
+    ) {
+        return;
+    }
+    for in_process in [true, false] {
+        ctrlgit_core::git::inproc::set_enabled(in_process);
+        let repo = TestRepo::with("stashed", &fixes(&[T0, T0 + 10, T0 + 20]));
+        let dated = |args: &[&str], date: i64| {
+            let date = format!("@{date} +0000");
+            repo.git_with(
+                args,
+                &[("GIT_COMMITTER_DATE", &date), ("GIT_AUTHOR_DATE", &date)],
+            );
+        };
+        let stash = |message: &str, date: i64| {
+            std::fs::write(repo.0.join("src/main.txt"), message).expect("edit");
+            dated(&["stash", "push", "-q", "-m", message], date);
+        };
+        let commit = |date: i64| {
+            let message = format!("fix at {date}");
+            dated(&["commit", "-q", "--allow-empty", "-m", &message], date);
+        };
+        stash("fix rescued", T0 + 100);
+        repo.git(&["checkout", "-q", "-b", "rescue", "stash@{0}"]);
+        commit(T0 + 200);
+        let alone = Scope::Refs {
+            refs: vec!["refs/heads/rescue".to_string()],
+        };
+        let follow = |act: &dyn Fn()| caught_up_as_searched(&repo, Some(&alone), act);
+        assert_eq!(follow(&|| commit(T0 + 300)), Some(6));
+        let drop = || {
+            repo.git(&["stash", "drop", "-q"]);
+        };
+        // And git's own commit inside it, *index on main: … fix 2*, is one of the branch now.
+        assert_eq!(follow(&drop), Some(7), "in process {in_process}");
+        stash("fix one", T0 + 500);
+        stash("fix two", T0 + 400);
+        assert_eq!(follow(&|| commit(T0 + 600)), Some(10));
+        assert_eq!(follow(&|| stash("fix three", T0 + 450)), Some(11));
+        assert_eq!(follow(&drop), Some(10));
+    }
+    ctrlgit_core::git::inproc::set_enabled(true);
+}
+
+/// Commits of a machine whose clock was years behind: git's own list of what a branch left takes for
+/// gone commits that others still have, once six or more are so. None found is lost for it, read in
+/// process and by git; and where the others are listed in another order for it, the whole history is
+/// searched again.
+#[test]
+fn graph_filter_search__a_clock_behind_loses_no_commit_found() {
+    if !in_a_process_with(
+        "graph_filter_search__a_clock_behind_loses_no_commit_found",
+        &[],
+    ) {
+        return;
+    }
+    for wrong in [1, 4, 6, 8, 40] {
+        let mut dates: Vec<i64> = (0..30).map(|n| T0 + n * 100).collect();
+        dates.extend((0..wrong).map(|n| 1_000_000_000 + n * 100));
+        dates.extend([T0 + DAY, T0 + 2 * DAY]);
+        for in_process in [true, false] {
+            ctrlgit_core::git::inproc::set_enabled(in_process);
+            // The branch deleted has the commits before the wrong ones, some of these, or all.
+            for down in [1, 2, wrong + 1, wrong + 2, wrong + 9] {
+                let repo = TestRepo::with("clock", &fixes(&dates));
+                repo.git(&["branch", "done", &format!("main~{down}")]);
+                let what = format!("{wrong} commits, {down} down, in process {in_process}");
+                let all = caught_up_as_searched(&repo, None, || {
+                    repo.git(&["branch", "-D", "done"]);
+                });
+                let told = in_process && down < wrong + 2;
+                assert_eq!(all, told.then_some(dates.len()), "{what}");
+                // What comes, and goes, on top of them moves none.
+                let all = caught_up_as_searched(&repo, None, || {
+                    repo.git(&["commit", "-q", "--allow-empty", "-m", "fix more"]);
+                });
+                assert_eq!(all, in_process.then_some(dates.len() + 1), "{what}");
+                let all = caught_up_as_searched(&repo, None, || {
+                    let again = ["commit", "-q", "--allow-empty", "--amend", "-m", "fix it"];
+                    repo.git(&again);
+                });
+                assert_eq!(all, in_process.then_some(dates.len() + 1), "{what}");
+            }
+        }
+    }
+    ctrlgit_core::git::inproc::set_enabled(true);
+    for (dates, new, told) in [
+        // Dated between the two there are, the last one years ahead.
+        (vec![T0, T0 + 9_000 * DAY], T0 + DAY, false),
+        // Of the same second as the last one.
+        (vec![T0, T0 + DAY], T0 + DAY, true),
+    ] {
+        let repo = TestRepo::with("clock_new", &fixes(&dates));
+        // `fixes` dates them a second apart.
+        let date = format!("@{} +0000", new + 1);
+        let date = [("GIT_COMMITTER_DATE", date.as_str())];
+        let all = caught_up_as_searched(&repo, None, || {
+            for n in 0..8 {
+                let message = format!("fix again {n}");
+                repo.git_with(&["commit", "-q", "--allow-empty", "-m", &message], &date);
+            }
+        });
+        assert_eq!(all, told.then_some(10));
+    }
+}
+
+/// A hash asked for is followed too: its commit left by its branch is outside the graph, and back
+/// in it with another.
+#[test]
+fn graph_filter_search__catching_up_says_when_the_commit_of_a_hash_leaves_the_graph() {
+    let repo = TestRepo::with("leaves", &[made("base")]);
+    repo.git(&["branch", "work"]);
+    repo.git(&["checkout", "-q", "work"]);
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "of work"]);
+    let hash = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["checkout", "-q", "main"]);
+    let query = CommitSearchQuery::parse(&hash);
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let (found, mut answer) = repo.look(&hash, 500, &GraphView::of(&repo.state(None)));
+    let mut hits = found.hits;
+    for (args, outside) in [
+        (vec!["branch", "-D", "work"], 1),
+        (vec!["tag", "kept", hash.as_str()], 0),
+    ] {
+        repo.git(&args);
+        let view = GraphView::of(&repo.state(None));
+        let caught = catch_up(repo.root(), &query, (&answer, &hits), &view, 500, &never)
+            .expect("catch up")
+            .expect("only commits changed");
+        assert_eq!((caught.hits.len(), caught.answer.outside()), (1, outside));
+        assert_eq!(caught.hits.place(0) == HitPlace::Outside, outside == 1);
+        (hits, answer) = (caught.hits, caught.answer);
+    }
+}
+
+/// A missing commit that is back (a `git fetch`, its object copied from another clone) moves no
+/// branch: the next read shows the history past it all the same.
+#[test]
+fn graph_show__a_missing_commit_back_shows_what_comes_before_it() {
+    let repo = TestRepo::with("back_again", &fixes(&[T0]));
+    for n in 0..6 {
+        repo.git(&["commit", "-q", "--allow-empty", "-m", &format!("later {n}")]);
+    }
+    let lost = repo.git(&["rev-parse", "main~3"]);
+    let (dir, file) = lost.split_at(2);
+    let (object, away) = (
+        repo.0.join(".git/objects").join(dir).join(file),
+        repo.0.join(".git/away"),
+    );
+    std::fs::rename(&object, &away).expect("lose the commit");
+    assert_eq!(repo.state(None).rows.len(), 3);
+    std::fs::rename(&away, &object).expect("find it again");
+    let state = repo.state(None);
+    assert_eq!((state.rows.len(), state.unread.len()), (7, 0));
+}
+
+/// A commit missing from the middle of the history, as after a disk error: the graph has the commits
+/// down to it and the other branches, a note says which is missing, and what is done goes on. Read in
+/// process, by git, and a page past the first.
+#[test]
+fn graph_show__a_commit_missing_leaves_the_commits_above_it_and_is_named() {
+    if !in_a_process_with(
+        "graph_show__a_commit_missing_leaves_the_commits_above_it_and_is_named",
+        &[],
+    ) {
+        return;
+    }
+    use ctrlgit_core::types::RepoPart;
+    let repo = TestRepo::with("cut_short", &[made("base")]);
+    for n in 0..30 {
+        repo.git(&["commit", "-q", "--allow-empty", "-m", &format!("later {n}")]);
+    }
+    let lost = repo.git(&["rev-parse", "main~20"]);
+    let (dir, file) = lost.split_at(2);
+    let object = repo.0.join(".git/objects").join(dir).join(file);
+    let mut permissions = std::fs::metadata(&object).expect("loose").permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&object, permissions).expect("make it writable");
+    std::fs::remove_file(&object).expect("lose the commit");
+    let read = |limit| {
+        assemble_repo_state(repo.root(), limit, None, None, &CtrlGitConfig::default())
+            .expect("read")
+    };
+    let cut_short = |state: &RepoState| {
+        let part = state
+            .unread
+            .iter()
+            .find(|part| part.part == RepoPart::History);
+        part.map(|part| (part.only.clone(), part.why.clone()))
+    };
+    for in_process in [true, false] {
+        ctrlgit_core::git::inproc::set_enabled(in_process);
+        let state = read(1000);
+        let later = state
+            .rows
+            .iter()
+            .filter(|row| row.subject.starts_with("later"));
+        // git reads a commit's parents before it writes the commit.
+        let above = if in_process { 20 } else { 19 };
+        assert_eq!(later.count(), above, "in process {in_process}");
+        assert!(!state.has_more);
+        let (_, why) = cut_short(&state).expect("said");
+        assert!(why.contains(&lost), "{why}");
+        // Part of it: the history is not one that can't be read.
+        assert!(state.unread(RepoPart::History).is_none());
+        // The next read shows what there is, not what an earlier one had.
+        let mut before = state;
+        before.unread.clear();
+        before.rows.truncate(3);
+        let mut again = read(1000);
+        again.keep_what_was_read(&mut before);
+        assert!(again.rows.len() > 3);
+    }
+    ctrlgit_core::git::inproc::set_enabled(true);
+    ctrlgit_core::repo::set_history_lookahead(2);
+    let state = read(5);
+    assert_eq!(cut_short(&state), None, "not come to yet");
+    let page =
+        ctrlgit_core::repo::load_more_history(repo.root(), state.history.expect("more"), 100);
+    let ctrlgit_core::repo::HistoryPage::More {
+        rows, cut_short, ..
+    } = page
+    else {
+        panic!("a page");
+    };
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.subject.starts_with("later"))
+            .count(),
+        15
+    );
+    assert!(cut_short.expect("said").why.contains(&lost));
+    ctrlgit_core::repo::set_history_lookahead(usize::MAX);
 }

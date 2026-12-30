@@ -1,25 +1,18 @@
 //! Searching the graph (Ctrl+F): matches among the loaded commits, the commits git finds,
 //! stepping through them, and the path filter.
 
+use super::found::{GraphRows, HistorySearch, shows_the_found};
+use super::graph_jump::{NotReached, reached_rows};
 use super::*;
 use ctrlgit_core::commit_search::OUTSIDE_THE_GRAPH;
 use ctrlgit_core::git::mailmap::Mailmap;
-use ctrlgit_core::repo::{CommitDown, GraphView, KnownSearch};
+use ctrlgit_core::repo::{CommitDown, GraphView};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
-/// How long the typing pauses before the funnel asks git: a word typed at once is one search,
-/// not one a letter (each is a process, and reads the repository again).
+/// How long the typing pauses before the funnel looks through the history: a word typed at once is
+/// one search, not one a letter.
 const TYPING_PAUSE: Duration = Duration::from_millis(200);
-
-/// How far down the graph a commit chosen among those found is reached when the search closes:
-/// as many rows as the settings let the graph open with. Loading more of them (a commit of 2010
-/// in the Linux kernel is a million rows down) takes minutes and slows every action after.
-const REACHED_ROWS: usize = 50_000;
-
-/// How many rows found are kept through a refresh whose history did not move (they are copied
-/// for its thread); a longer list is searched again.
-const KEPT_ROWS: usize = 5_000;
 
 /// The search of the whole history (the funnel): what was asked, and what its answer does.
 #[derive(Default)]
@@ -29,24 +22,25 @@ pub(crate) struct Funnel {
     asked: String,
     /// A letter typed since, not asked yet.
     typed_at: Option<Instant>,
-    /// The search a refresh runs.
-    running: Option<Running>,
-    /// What to select once the answer to a new question comes.
+    /// The search of that question.
+    pub(super) search: Option<HistorySearch>,
+    /// Asked for with *Refresh*: the whole history is looked through again.
+    pub(super) search_again: bool,
+    /// How many of the commits found a tab was left with: as many are listed on the return.
+    pub(super) listed_before: usize,
+    /// The rows of the graph the commits found took the place of.
+    pub(super) aside: Option<GraphRows>,
+    /// What to select once the first answer to a new question comes.
     pick: Option<PickFound>,
     /// *Find* has just taken over from the funnel: it stays on the commit selected.
     find_stays: bool,
     /// The commit to go back to once the graph shows its history again.
-    reach: Option<Reach>,
+    pub(super) reach: Option<Reach>,
     chosen: ChosenCommit,
+    /// Counted for the tests.
+    pub(super) searches_started: usize,
     /// The question typed, read once.
     read: std::cell::RefCell<Option<(String, Arc<CommitSearchQuery>)>>,
-}
-
-/// A search under way: what it looks for, and what stops it.
-struct Running {
-    filter: Option<Filter>,
-    scope: Option<Scope>,
-    stop: Arc<AtomicBool>,
 }
 
 /// What is known of the commit selected; of another one selected, nothing yet. Kept with a tab's
@@ -59,21 +53,31 @@ pub(super) struct ChosenCommit {
     /// Not among the rows once the search closed, for they do not show it (a hidden branch, first
     /// parents) or do not reach it, but held by a branch, tag or stash, or not known yet.
     held: Option<Held>,
+    /// The commit the graph goes back to, in a tab left before its history was read.
+    reach: Option<Reach>,
 }
 
 struct Held {
-    hash: String,
+    hashes: Vec<String>,
     /// The references that held it ([`refs_stamp`]); `None` until git said so.
     refs: Option<u64>,
     /// git is being asked.
     asking: bool,
+    /// One no reference holds is not selected any more. Not one no graph had (lost, of the reflog):
+    /// it stays, as wherever it is chosen.
+    let_go: bool,
 }
 
 /// The commit chosen as the search closed.
-struct Reach {
-    hash: String,
+#[derive(Clone)]
+pub(super) struct Reach {
+    pub hash: String,
     /// The graph had it: [`ChosenCommit::was_shown`].
-    was_shown: bool,
+    pub was_shown: bool,
+    /// The user asked for the graph there ([`CtrlGitApp::show_in_graph`]).
+    pub asked: bool,
+    /// How many commits come before it, when the search went that way.
+    pub place: Option<usize>,
 }
 
 /// The first commit found is selected when a new question is answered, unless the user went on
@@ -134,7 +138,7 @@ impl CtrlGitApp {
     /// While the graph shows only the commits that changed a path, a bar under the toolbar
     /// names it, with the button that shows every commit again (Esc too).
     pub(super) fn render_path_filter_banner(&mut self, ui: &mut egui::Ui) {
-        let Some(path) = self.graph_path_filter.clone() else {
+        let Some(path) = self.path_shown() else {
             return;
         };
         let mut clear = false;
@@ -240,18 +244,35 @@ impl CtrlGitApp {
     }
 
     /// What the history is read through: the search filtering it, among the commits of the path
-    /// filter when there is one, or that filter.
+    /// filter when there is one, or that filter. No path in the graph from a commit down.
     pub(super) fn history_filter(&self) -> Option<Filter> {
+        let path = self.path_shown();
         if self.graph_filter_active() {
             Some(Filter::Message {
                 query: self.graph_funnel.asked.clone(),
-                path: self.graph_path_filter.clone(),
+                path,
             })
         } else {
-            self.graph_path_filter.as_ref().map(|path| Filter::Path {
-                path: path.clone(),
+            path.map(|path| Filter::Path {
+                path,
                 renamed_from: Vec::new(),
             })
+        }
+    }
+
+    /// The path the graph is filtered by now: not while it is shown from a commit down.
+    pub(super) fn path_shown(&self) -> Option<String> {
+        (self.graph_path_filter.clone()).filter(|_| self.graph_place.from.is_none())
+    }
+
+    /// Whether `state`, just read, is of the history asked for now. Not the question of a search,
+    /// which has its own thread.
+    pub(super) fn reads_what_is_asked(&self, state: &RepoState) -> bool {
+        match (&state.filter, &self.history_filter()) {
+            (Some(Filter::Message { path, .. }), Some(Filter::Message { path: asked, .. })) => {
+                path == asked
+            }
+            (read, asked) => read == asked,
         }
     }
 
@@ -298,47 +319,64 @@ impl CtrlGitApp {
         }
     }
 
-    /// A refresh starts: it reads the graph for what is typed now, before the typing pauses.
-    pub(super) fn take_the_search_typed_for_a_refresh(&mut self) {
-        let before = self.graph_funnel.asked.clone();
-        self.take_the_search_typed();
-        if self.graph_filter_active() && self.graph_funnel.asked != before {
-            self.graph_funnel.reach = None;
-            self.graph_funnel.pick = Some(PickFound {
-                keep: false,
-                then: self.in_view(),
-            });
-        }
-    }
-
-    /// Reads the graph for what is typed now, when that is another question: the search running
-    /// for the one before stops. `keep`: the commit selected stays, when it is found too.
+    /// Looks for what is typed now, when that is another question: the search running for the one
+    /// before stops. `keep`: the commit selected stays, when it is found too.
     fn search_the_history(&mut self, keep: bool) {
         let before = self.history_filter();
         self.take_the_search_typed();
         let wanted = self.history_filter();
         let shown = self.repo_state.as_ref().map(|repo| &repo.filter);
-        // Asked again when it failed.
-        if wanted == before && (self.is_refreshing || shown == Some(&wanted)) {
-            return;
-        }
         if self.graph_filter_active() {
+            // Asked again when it failed.
+            let search = self.graph_funnel.search.as_ref();
+            if search.is_some_and(|search| search.is_for(wanted.as_ref()) && !search.failed()) {
+                return;
+            }
             self.graph_funnel.reach = None;
+            self.graph_funnel.listed_before = 0;
             self.graph_funnel.pick = Some(PickFound {
                 keep,
                 then: self.in_view(),
             });
-        } else {
+            self.start_the_search(false);
+        } else if wanted != before || shown.is_some_and(|shown| *shown != wanted) {
             self.leave_the_found();
+            self.refresh_state_with_status(false);
         }
-        self.stop_the_search_running();
-        self.refresh_state_with_status(false);
     }
 
     /// The graph goes back to its history: it scrolls to the commit selected among those found.
     fn leave_the_found(&mut self) {
         self.graph_funnel.pick = None;
+        self.graph_funnel.search = None;
         self.graph_funnel.reach = self.commit_to_go_back_to();
+        self.hold_the_commits_selected();
+    }
+
+    /// Several commits selected among those found: the graph may not show them all (first parents,
+    /// a hash of elsewhere), which does not mean they are gone.
+    fn hold_the_commits_selected(&mut self) {
+        let shown = self
+            .repo_state
+            .as_ref()
+            .filter(|repo| shows_the_found(repo));
+        if shown.is_none() || self.selected_hashes.len() < 2 {
+            return;
+        }
+        self.hold_what_is_selected(true);
+    }
+
+    /// The graph changes to one that may lack the commits selected: they stay, unless `let_go` and
+    /// no reference holds them ([`ChosenCommit::held`]).
+    pub(super) fn hold_what_is_selected(&mut self, let_go: bool) {
+        let hashes = self.selected_hashes.iter();
+        let hashes: Vec<String> = hashes.filter(|hash| *hash != "WORKTREE").cloned().collect();
+        self.graph_funnel.chosen.held = (!hashes.is_empty()).then_some(Held {
+            hashes,
+            refs: None,
+            asking: false,
+            let_go,
+        });
     }
 
     fn commit_to_go_back_to(&self) -> Option<Reach> {
@@ -350,6 +388,8 @@ impl CtrlGitApp {
         Some(Reach {
             hash: hash.clone(),
             was_shown: self.commit_shown_selected().is_some(),
+            asked: false,
+            place: (self.graph_funnel.search.as_ref()).and_then(|search| search.place_of(hash)),
         })
     }
 
@@ -376,11 +416,18 @@ impl CtrlGitApp {
     pub(super) fn note_the_commit_shown(&mut self) {
         self.graph_funnel.chosen.was_shown = self.commit_shown_selected();
         // Among the rows again, a commit held elsewhere is followed as any other.
+        // Not among those of the graph being left, from a commit down.
+        let of_this_graph = |repo: &&RepoState| {
+            crate::branch_menu::shown_from(repo) == self.graph_place.from.as_deref()
+        };
         let back = (self.graph_funnel.chosen.held.as_ref())
-            .zip(self.repo_state.as_ref())
+            .zip(self.repo_state.as_ref().filter(of_this_graph))
             .is_some_and(|(held, repo)| {
+                let [hash] = held.hashes.as_slice() else {
+                    return false;
+                };
                 (repo.rows.iter())
-                    .any(|row| row.hash == held.hash && row.description != OUTSIDE_THE_GRAPH)
+                    .any(|row| row.hash == *hash && row.description != OUTSIDE_THE_GRAPH)
             });
         if back {
             self.graph_funnel.chosen.held = None;
@@ -389,7 +436,10 @@ impl CtrlGitApp {
 
     /// Whether `hash`, not among the rows, is not to be taken for gone ([`ChosenCommit::held`]).
     pub(super) fn is_held_elsewhere(&self, hash: &str) -> bool {
-        (self.graph_funnel.chosen.held.as_ref()).is_some_and(|held| held.hash == hash)
+        let held = self.graph_funnel.chosen.held.as_ref();
+        held.is_some_and(|held| held.hashes.iter().any(|held| held == hash))
+            // Or the graph is still to go back to it.
+            || (self.graph_funnel.reach.as_ref()).is_some_and(|reach| reach.hash == hash)
     }
 
     pub(super) fn take_the_chosen(&mut self) -> ChosenCommit {
@@ -398,13 +448,15 @@ impl CtrlGitApp {
             // An answer that lands in another tab is dropped: asked again on the return.
             held.asking = false;
         }
+        // Left before the graph was back: it goes there on the return.
+        chosen.reach = self.graph_funnel.reach.take();
         chosen
     }
 
-    /// git answered about the commit `hash`: whether that still matters.
-    fn answered_about(&mut self, hash: &str) -> bool {
+    /// git answered about the commits `hashes`: whether that still matters.
+    fn answered_about(&mut self, hashes: &[String]) -> bool {
         let held = self.graph_funnel.chosen.held.as_mut();
-        held.filter(|held| held.hash == hash)
+        held.filter(|held| held.hashes == hashes)
             .map(|held| held.asking = false)
             .is_some()
     }
@@ -412,53 +464,68 @@ impl CtrlGitApp {
     fn held_by(&mut self, refs: u64) {
         if let Some(held) = &mut self.graph_funnel.chosen.held {
             held.refs = Some(refs);
+            held.let_go = true;
         }
         // They can have moved while git answered.
         self.look_again_at_the_held();
     }
 
-    /// The references moved since a commit the graph does not show was last seen held: asked
-    /// again on a thread, and let go when none has it any more.
+    /// The references moved since the commits the graph does not show were last seen held: asked
+    /// again on a thread, and those let go that none has any more.
     fn look_again_at_the_held(&mut self) {
-        let (Some(held), Some(repo)) = (&self.graph_funnel.chosen.held, &self.repo_state) else {
+        let (Some(held), Some(repo)) = (&mut self.graph_funnel.chosen.held, &self.repo_state)
+        else {
             return;
         };
-        let hash = held.hash.clone();
-        if !self.selected_hashes.contains(&hash) || repo.rows.iter().any(|row| row.hash == hash) {
+        if held.asking {
+            return;
+        }
+        let selected = &self.selected_hashes;
+        held.hashes.retain(|hash| {
+            selected.contains(hash) && !repo.rows.iter().any(|row| row.hash == *hash)
+        });
+        if held.hashes.is_empty() {
             self.graph_funnel.chosen.held = None;
             return;
         }
         let refs = refs_stamp(repo);
-        if held.asking || Some(refs) == held.refs {
+        if Some(refs) == held.refs {
             return;
         }
-        let (view, asked) = (GraphView::of(repo), hash.clone());
-        if let Some(held) = &mut self.graph_funnel.chosen.held {
-            held.asking = true;
-        }
+        held.asking = true;
+        let (hashes, let_go) = (held.hashes.clone(), held.let_go);
+        let (view, asked) = (GraphView::of(repo), hashes.clone());
         self.read_then(
             "whether the commit chosen is still there",
-            move |root| view.is_held(root, &asked).ok(),
+            move |root| {
+                let held = asked.iter().map(|hash| view.is_held(root, hash));
+                held.collect::<Result<Vec<bool>, _>>().ok()
+            },
             move |app, still| {
-                if !app.answered_about(&hash) {
+                if !app.answered_about(&hashes) {
                     return;
                 }
-                match still {
-                    Some(true) => app.held_by(refs),
-                    Some(false) => app.let_go_of(&hash),
-                    None => {}
+                let Some(still) = still else { return };
+                for (hash, _) in hashes.iter().zip(&still).filter(|(_, still)| !**still) {
+                    if let Some(held) = &mut app.graph_funnel.chosen.held {
+                        held.hashes.retain(|held| held != hash);
+                    }
+                    if let_go {
+                        app.let_go_of(hash);
+                    }
                 }
+                app.held_by(refs);
             },
         );
     }
 
     /// A commit selected is gone: it is not any more, and nothing takes its place.
-    fn let_go_of(&mut self, hash: &str) {
+    pub(super) fn let_go_of(&mut self, hash: &str) {
         if self.merge_picks_unsaved() || !self.selected_hashes.remove(hash) {
             return;
         }
-        self.take_the_chosen();
         if self.selected_hashes.is_empty() {
+            self.take_the_chosen();
             self.commit_detail = None;
             self.multi_commit_detail = None;
             self.graph_state.last_clicked_hash = None;
@@ -482,96 +549,53 @@ impl CtrlGitApp {
         }
     }
 
-    /// Ends the search a refresh runs, its git too: nobody waits for that answer. The refresh
-    /// answers at once that it was stopped.
-    pub(super) fn stop_the_search_running(&mut self) {
-        if let Some(running) = self.graph_funnel.running.take() {
-            running.stop.store(true, Ordering::Relaxed);
-        }
-    }
-
-    /// For a refresh that reads the history through `filter`: what stops its search, and the
-    /// answer on screen, which it keeps when the history did not move (`full`: otherwise it reads
-    /// the history only when it did).
-    pub(super) fn search_to_run(
-        &mut self,
-        filter: Option<&Filter>,
-        scope: Option<&Scope>,
-        full: bool,
-    ) -> (Arc<AtomicBool>, Option<KnownSearch>) {
-        let stop = Arc::new(AtomicBool::new(false));
-        self.graph_funnel.running = None;
-        if !matches!(filter, Some(Filter::Message { .. })) {
-            return (stop, None);
-        }
-        self.graph_funnel.running = Some(Running {
-            filter: filter.cloned(),
-            scope: scope.cloned(),
-            stop: stop.clone(),
-        });
-        let known = self
-            .repo_state
-            .as_ref()
-            .filter(|repo| full && repo.filter.as_ref() == filter && repo.rows.len() <= KEPT_ROWS)
-            .and_then(KnownSearch::of);
-        (stop, known)
-    }
-
-    /// The graph is asked for while a refresh runs: its search stops when that is for other
-    /// commits (another path, solo, a branch hidden), rather than being waited for.
-    pub(super) fn stop_a_search_for_something_else(&mut self) {
-        let other = self.graph_funnel.running.as_ref().is_some_and(|running| {
-            running.filter != self.history_filter() || running.scope != self.solo_scope()
-        });
-        if other {
-            self.stop_the_search_running();
-        }
-    }
-
-    /// The search of the refresh that has just answered is over.
-    pub(super) fn search_ended(&mut self) {
-        self.graph_funnel.running = None;
-    }
-
-    /// Closing the window: its git would go on looking through the history without it.
-    pub(super) fn stop_the_search_and_wait(&mut self) {
-        if self.graph_funnel.running.is_none() {
-            return;
-        }
-        self.stop_the_search_running();
-        let until = Instant::now() + Duration::from_secs(1);
-        while let Ok((epoch, ..)) = self.refresh_rx.recv_deadline(until) {
-            if epoch == self.refresh_epoch {
-                break;
-            }
-        }
-    }
-
-    /// The rows just read are on screen: the first commit found is selected for a new question,
-    /// and the graph back to its history scrolls to the commit chosen.
+    /// The rows just read are on screen: the graph back to its history goes to the commit chosen,
+    /// and the search goes on.
     pub(super) fn settle_the_found(&mut self) {
         let Some(repo) = self.repo_state.as_ref() else {
             return;
         };
-        if !matches!(repo.filter, Some(Filter::Message { .. })) {
-            match self.graph_funnel.reach.take() {
-                Some(reach) => self.go_back_to(reach),
-                None => self.look_again_at_the_held(),
-            }
+        if self.graph_filter_active() {
+            self.go_on_searching();
             return;
         }
-        let Some(pick) = self.graph_funnel.pick.take() else {
+        if shows_the_found(repo) {
+            return;
+        }
+        crate::worker::free_on_thread(self.graph_funnel.aside.take());
+        match self.graph_funnel.reach.take() {
+            Some(reach) => self.go_back_to(reach),
+            None => self.look_again_at_the_held(),
+        }
+        self.settle_the_jump();
+    }
+
+    /// Commits were found: the first is selected for a new question, unless the user went on to
+    /// something else; the one selected stays when it is found too and that was asked, which only
+    /// the whole answer (`ended`) can deny.
+    pub(super) fn pick_the_found(&mut self, ended: bool) {
+        let (Some(pick), Some(repo)) = (&self.graph_funnel.pick, self.repo_state.as_ref()) else {
             return;
         };
-        if self.in_view() != pick.then {
+        let shown = (self.graph_funnel.search.as_ref()).is_some_and(HistorySearch::is_shown);
+        if !shown {
             return;
         }
         let kept = (repo.rows.iter())
             .find(|row| pick.keep && self.selected_hashes.contains(&row.hash))
             .map(|row| row.hash.clone());
+        let same_view = self.in_view() == pick.then;
+        if kept.is_none() && pick.keep && !ended && same_view {
+            return;
+        }
+        let first = repo.rows.first().map(|row| row.hash.clone());
+        self.graph_funnel.pick = None;
+        if !same_view {
+            return;
+        }
         if let Some(kept) = kept {
             self.graph_state.scroll_to_hash = Some(kept);
-        } else if let Some(first) = repo.rows.first().map(|row| row.hash.clone()) {
+        } else if let Some(first) = first {
             self.select_commit_quietly(first);
         }
     }
@@ -593,7 +617,19 @@ impl CtrlGitApp {
             || repo.stashes.iter().any(|stash| stash.hash == reach.hash)
         {
             self.graph_funnel.chosen.held = None;
-            self.scroll_graph_to(reach.hash);
+            self.jump_to(reach.hash, reach.asked, None);
+            return;
+        }
+        // Counted as the search went by, and only first parents are not counted so.
+        if let Some(before) = reach.place
+            && before <= reached_rows()
+            && !repo.first_parent
+        {
+            self.jump_to(reach.hash, reach.asked, Some(before));
+            return;
+        }
+        if reach.asked {
+            self.jump_to(reach.hash, true, None);
             return;
         }
         let let_go = reach.was_shown || self.is_held_elsewhere(&reach.hash);
@@ -601,20 +637,23 @@ impl CtrlGitApp {
         let of = |repo: &RepoState| (repo.filter.clone(), repo.scope.clone(), repo.first_parent);
         let graph = of(repo);
         self.graph_funnel.chosen.held = Some(Held {
-            hash: hash.clone(),
+            hashes: vec![hash.clone()],
             refs: None,
             asking: true,
+            let_go,
         });
         self.read_then(
             "where the commit chosen is",
             move |root| {
-                let down = view.commit_down(root, &hash, REACHED_ROWS).ok()?;
+                let never = AtomicBool::new(false);
+                let down = view.commit_down(root, &hash, reached_rows(), &never).ok()?;
                 // Not come to, it can be too far down, not shown, or gone.
-                let held = matches!(down, CommitDown::After(_)) || view.is_held(root, &hash).ok()?;
+                let held =
+                    matches!(down, CommitDown::After(_)) || view.is_held(root, &hash).ok()?;
                 Some((down, held, graph))
             },
             move |app, down| {
-                let matters = app.answered_about(&reach.hash);
+                let matters = app.answered_about(std::slice::from_ref(&reach.hash));
                 let Some((down, held, graph)) = down.filter(|_| matters) else {
                     return;
                 };
@@ -635,18 +674,16 @@ impl CtrlGitApp {
                 match down {
                     CommitDown::After(before) => {
                         app.graph_funnel.chosen.held = None;
-                        app.load_up_to(reach.hash, Some(before));
+                        app.jump_to(reach.hash, false, Some(before));
                     }
                     _ if !held && let_go => app.let_go_of(&reach.hash),
                     _ if !held => app.graph_funnel.chosen.held = None,
                     CommitDown::Farther | CommitDown::NotShown => {
-                        if down == CommitDown::Farther {
-                            app.set_status(format!(
-                                "{} is not among the first {REACHED_ROWS} commits of the graph, \
-                                 the most it loads to reach one: it stays selected, with its details",
-                                &reach.hash[..7.min(reach.hash.len())]
-                            ));
-                        }
+                        let why = app.why_not_reached(&reach.hash, &Ok(down));
+                        app.graph_not_reached = Some(NotReached {
+                            hash: reach.hash.clone(),
+                            why,
+                        });
                         app.held_by(refs);
                     }
                 }
@@ -663,7 +700,10 @@ impl CtrlGitApp {
         chosen
             .was_shown
             .take_if(|known| Some(&*known) != hash.as_ref());
-        (chosen.held).take_if(|held| Some(&held.hash) != hash.as_ref());
+        (chosen.held).take_if(|held| match (held.hashes.as_slice(), &hash) {
+            ([held], Some(hash)) => held != hash,
+            _ => true,
+        });
         if !self.graph_filter_active() {
             self.graph_funnel.reach = self.commit_to_go_back_to();
         }
@@ -695,11 +735,7 @@ impl CtrlGitApp {
         let repo = self.repo_state.as_ref()?;
         let loaded = repo.rows.len();
         // *Find* again, over the rows the funnel left: the history is on its way.
-        let left_by_the_funnel = matches!(repo.filter, Some(Filter::Message { .. }));
-        if !self.graph_search_filter
-            && left_by_the_funnel
-            && (self.is_refreshing || self.pending_full_refresh)
-        {
+        if !self.graph_search_filter && shows_the_found(repo) {
             return label("Searching…".to_string(), false);
         }
         if !self.graph_search_filter {
@@ -727,42 +763,45 @@ impl CtrlGitApp {
             });
         }
         // The rows of another question (or of none) are not counted for this one.
-        if self.graph_funnel.typed_at.is_some() || repo.filter != self.history_filter() {
-            let coming = self.graph_funnel.typed_at.is_some()
-                || self.is_refreshing
-                || self.pending_full_refresh;
-            return if coming {
-                label("Searching…".to_string(), false)
-            } else {
-                label("The search failed".to_string(), true)
-            };
+        let search = (self.graph_funnel.search.as_ref())
+            .filter(|search| search.is_for(self.history_filter().as_ref()));
+        let shown = search.is_some_and(HistorySearch::is_shown);
+        if self.graph_funnel.typed_at.is_some() || !shown {
+            let walked = search.map_or(0, HistorySearch::walked);
+            return Some(SearchLabel {
+                text: "Searching…".to_string(),
+                bad: false,
+                hover: (walked > 0).then(|| format!("{walked} commits looked at")),
+                offer_all: false,
+            });
         }
         let end = repo.search.clone().unwrap_or_default();
         let at = self
             .found_position()
             .map_or("?".to_string(), |at| (at + 1).to_string());
-        let more = if repo.has_more { "+" } else { "" };
-        let mut text = if loaded == 0 {
-            "No results".to_string()
-        } else {
-            format!("{at} of {loaded}{more}")
+        let found = end.found;
+        let mut text = match (found, end.running) {
+            (0, true) => "Searching…".to_string(),
+            (0, false) => "No results".to_string(),
+            (_, true) => format!("{at} of {found} so far"),
+            (_, false) => format!("{at} of {found}"),
         };
-        if end.outside == loaded && loaded > 0 {
+        if end.outside == found && found > 0 {
             text.push_str(", not in the graph");
         } else if end.outside > 0 {
             text.push_str(&format!(", {} not in the graph", end.outside));
         }
         if end.error.is_some() {
-            text = if loaded == 0 {
-                "Git failed".to_string()
+            text = if found == 0 {
+                "The search failed".to_string()
             } else {
-                format!("{text}, then git failed")
+                format!("{text}, then it stopped")
             };
         }
         Some(SearchLabel {
             text,
-            bad: loaded == 0 || end.error.is_some(),
-            hover: end.error,
+            bad: (found == 0 && !end.running) || end.error.is_some(),
+            hover: (end.error).or_else(|| Some(format!("{} commits looked at", end.walked))),
             offer_all: false,
         })
     }
@@ -894,7 +933,7 @@ impl CtrlGitApp {
     }
 
     /// Selects the next (or previous) commit the graph search found.
-    fn step_graph_search(&mut self, forward: bool) {
+    pub(super) fn step_graph_search(&mut self, forward: bool) {
         if self.graph_search_filter {
             let Some(repo) = self.repo_state.as_ref() else {
                 return;
@@ -903,7 +942,16 @@ impl CtrlGitApp {
             if count == 0 || !self.graph_filter_active() || repo.filter != self.history_filter() {
                 return;
             }
-            let next = match self.found_position() {
+            let at = self.found_position();
+            // Past the last one listed: once the next page of them is.
+            if forward && at == Some(count - 1) && repo.has_more {
+                if let Some(search) = &mut self.graph_funnel.search {
+                    search.step_on_with_the_page();
+                }
+                self.next_page_of_the_found(MORE_COMMITS_PAGE);
+                return;
+            }
+            let next = match at {
                 Some(at) if forward => (at + 1) % count,
                 Some(at) => (at + count - 1) % count,
                 None => 0,
@@ -974,10 +1022,8 @@ impl CtrlGitApp {
                         return;
                     }
                 } else if entered || (resp.has_focus() && (up || down)) {
-                    let failed = !self.is_refreshing
-                        && self.graph_filter_active()
-                        && (self.repo_state.as_ref())
-                            .is_some_and(|repo| repo.filter != self.history_filter());
+                    let failed = self.graph_filter_active()
+                        && (self.graph_funnel.search.as_ref()).is_none_or(HistorySearch::failed);
                     if self.graph_funnel.typed_at.is_some() || (entered && failed) {
                         self.search_the_history(false);
                     } else {
@@ -1091,7 +1137,6 @@ impl CtrlGitApp {
         self.graph_funnel.find_stays = !self.selected_hashes.is_empty();
         if was_filtered {
             self.leave_the_found();
-            self.stop_the_search_running();
             self.refresh_state_with_status(false);
         }
         self.graph_funnel.asked.clear();
@@ -1106,10 +1151,10 @@ impl CtrlGitApp {
         self.graph_search_open = false;
         self.graph_funnel.asked.clear();
         self.graph_funnel.typed_at = None;
+        self.graph_funnel.search = None;
         self.set_graph_path_filter(Some(path));
         // The path already filtered, which asked for nothing: the search over it goes.
         if was_filtered && self.graph_path_filter == before {
-            self.stop_the_search_running();
             self.refresh_state_with_status(false);
         }
     }
@@ -1119,9 +1164,11 @@ impl CtrlGitApp {
         let clean = path
             .map(|p| p.trim().trim_start_matches('/').to_string())
             .filter(|p| !p.is_empty());
-        if self.graph_path_filter == clean {
+        if self.graph_path_filter == clean && self.graph_place.from.is_none() {
             return;
         }
+        // Asked for the whole graph, not for what comes before one commit.
+        self.leave_the_graph_from_a_commit();
         self.graph_path_filter = clean.clone();
         self.selected_hashes.clear();
         self.commit_detail = None;
@@ -1136,6 +1183,14 @@ impl CtrlGitApp {
 
     /// Closes the graph search; a filtered graph shows every commit again.
     pub(super) fn close_graph_search(&mut self) {
+        if self.put_the_search_away() {
+            self.refresh_state_with_status(false);
+        }
+    }
+
+    /// [`Self::close_graph_search`], but for the read of the history, which the caller asks for:
+    /// whether there is one to ask.
+    pub(super) fn put_the_search_away(&mut self) -> bool {
         let was_filtered = self.graph_filter_active();
         if was_filtered {
             self.leave_the_found();
@@ -1145,16 +1200,13 @@ impl CtrlGitApp {
         self.graph_funnel.asked.clear();
         self.graph_funnel.typed_at = None;
         self.update_graph_search();
-        if was_filtered {
-            self.stop_the_search_running();
-            self.refresh_state_with_status(false);
-        }
+        was_filtered
     }
 
     /// The question of the search box given back with a repository's view.
-    pub(super) fn restore_the_search(&mut self, chosen: ChosenCommit) {
-        self.stop_the_search_running();
+    pub(super) fn restore_the_search(&mut self, mut chosen: ChosenCommit) {
         self.graph_funnel = Funnel {
+            reach: chosen.reach.take(),
             chosen,
             ..Funnel::default()
         };

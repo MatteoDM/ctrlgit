@@ -532,6 +532,28 @@ pub(crate) fn cuts_stamp(root: &Path) -> Option<[Option<(u64, Option<SystemTime>
     }))
 }
 
+/// [`cuts_stamp`] and the objects replaced, in a number: another one, and git gives another history
+/// for the same references.
+pub(crate) fn cuts_of(root: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut stamp = DefaultHasher::new();
+    cuts_stamp(Path::new(root)).hash(&mut stamp);
+    match crate::git::inproc_state::replaced(root) {
+        Ok(replaced) => replaced.hash(&mut stamp),
+        // Where only git reads the references, those kept in files.
+        Err(_) => {
+            let common = resolve_git_dirs(Path::new(root)).map(|dirs| dirs.common_dir);
+            let files = common.and_then(|dir| std::fs::read_dir(dir.join("refs/replace")).ok());
+            let mut names: Vec<_> = (files.into_iter().flatten().flatten())
+                .map(|file| file.file_name())
+                .collect();
+            names.sort();
+            names.hash(&mut stamp);
+        }
+    }
+    stamp.finish()
+}
+
 /// Hashes everything that changes when history or refs change: `HEAD`, every loose ref,
 /// `packed-refs`, the stash reflog, the repository config and the cached remote tag list. Loose refs and the other
 /// files contribute their size and modification time, so no file is read except `HEAD`.

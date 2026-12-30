@@ -69,7 +69,7 @@ fn few_loaded(repo: &Path) -> Driver {
     d
 }
 
-fn search_for(d: &mut Driver, query: &str) {
+pub(super) fn search_for(d: &mut Driver, query: &str) {
     if !d.app.graph_search_open {
         d.key(Key::F, Modifiers::CTRL);
     }
@@ -80,12 +80,18 @@ fn search_for(d: &mut Driver, query: &str) {
     d.settle();
 }
 
+/// Why the graph did not go to the commit selected; empty when nothing is said.
+fn said_above_the_graph(d: &Driver) -> String {
+    let missed = d.app.graph_not_reached.as_ref();
+    missed.map(|missed| missed.why.clone()).unwrap_or_default()
+}
+
 /// The one line git answers with.
-fn git_line(repo: &Path, args: &[&str]) -> String {
+pub(super) fn git_line(repo: &Path, args: &[&str]) -> String {
     git_stdout(repo, args).trim().to_string()
 }
 
-fn subjects(app: &CtrlGitApp) -> Vec<String> {
+pub(super) fn subjects(app: &CtrlGitApp) -> Vec<String> {
     app.repo_state
         .as_ref()
         .map(|repo| repo.rows.iter().map(|row| row.subject.clone()).collect())
@@ -108,18 +114,22 @@ fn turn_the_funnel_on(d: &mut Driver) {
 }
 
 /// Turns the funnel on and waits for the rows to be `query`'s.
-fn filter_by(d: &mut Driver, query: &str) {
+pub(super) fn filter_by(d: &mut Driver, query: &str) {
     search_for(d, query);
     turn_the_funnel_on(d);
     let query = query.to_string();
-    d.run_until("the commits found", move |app| {
-        !app.is_refreshing
-            && !app.pending_full_refresh
-            && app.repo_state.as_ref().is_some_and(|repo| {
-                matches!(&repo.filter, Some(Filter::Message { query: q, .. }) if *q == query)
-            })
-    });
+    d.run_until("the commits found", move |app| found_all(app, &query));
     d.settle();
+}
+
+/// The search for `query` came to the end of the history, as it is now.
+fn found_all(app: &CtrlGitApp, query: &str) -> bool {
+    !app.is_refreshing
+        && !app.pending_full_refresh
+        && (app.graph_funnel.search.as_ref()).is_some_and(|search| search.is_done())
+        && app.repo_state.as_ref().is_some_and(
+            |repo| matches!(&repo.filter, Some(Filter::Message { query: q, .. }) if q == query),
+        )
 }
 
 fn whole_history(app: &CtrlGitApp) -> bool {
@@ -147,14 +157,14 @@ fn refresh_all(d: &mut Driver) {
     all_read(d);
 }
 
-fn all_read(d: &mut Driver) {
+pub(super) fn all_read(d: &mut Driver) {
     d.run_until("every read", |app| {
         !app.is_refreshing && !app.pending_full_refresh && app.reads_pending == 0
     });
     d.settle();
 }
 
-fn selected(app: &CtrlGitApp) -> Option<String> {
+pub(super) fn selected(app: &CtrlGitApp) -> Option<String> {
     (app.selected_hashes.len() == 1)
         .then(|| app.selected_hashes.iter().next().cloned())
         .flatten()
@@ -468,13 +478,35 @@ fn graph_filter_search__the_end_of_the_found_brings_more_of_them() {
             let repo = repo_over(area, &commits);
             let mut d = Driver::open(&repo);
             filter_by(&mut d, "work");
-            assert!(d.has("1 of 2000+"), "{:?}", d.visible_labels());
-            d.app.load_more_commits(500);
-            d.run_until("more of them", |app| {
-                !app.is_refreshing && subjects(app).len() == 2500
-            });
+            // All counted, a page listed.
             d.settle();
-            assert!(d.has("1 of 2500+"), "{:?}", d.visible_labels());
+            assert!(d.has("1 of 2700"), "{:?}", d.visible_labels());
+            assert_eq!(subjects(&d.app).len(), 500);
+            let (epoch, asked, limit) = (
+                d.app.refresh_epoch,
+                last_git_command_id(),
+                d.app.commit_limit,
+            );
+            // Scrolled to the end of the list, the next page comes, read by its hashes.
+            d.app.graph_state.pending_scroll_y = Some(1e6);
+            d.run_until("more of them", |app| subjects(app).len() == 1000);
+            d.settle();
+            assert!(d.has("1 of 2700"), "{:?}", d.visible_labels());
+            let expected: Vec<String> = (1700..2700).rev().map(|n| format!("work {n}")).collect();
+            assert_eq!(subjects(&d.app), expected);
+            // The keys go on past the last one listed.
+            let last = d.app.repo_state.as_ref().expect("read").rows[999]
+                .hash
+                .clone();
+            d.app.select_commit_in_graph(last);
+            d.app.step_graph_search(true);
+            d.run_until("the one after it", |app| {
+                let row = app.repo_state.as_ref().and_then(|repo| repo.rows.get(1000));
+                row.is_some_and(|row| app.selected_hashes.contains(&row.hash))
+            });
+            assert_eq!(d.app.refresh_epoch, epoch, "no refresh");
+            assert_eq!(git_commands_since(&repo, asked), Vec::<String>::new());
+            assert_eq!(d.app.commit_limit, limit, "of the graph, not of the list");
         }
     );
 }
@@ -712,6 +744,8 @@ fn runs(pid: i32) -> bool {
 /// A search held, once its git runs.
 #[cfg(unix)]
 fn a_search_held(area: &Path, d: &mut Driver, query: &str) -> i32 {
+    // Read by git, as where only git can.
+    d.app.config.git_in_process_reads = false;
     git_that_waits_to_search(area, &mut d.app);
     let before = searching(area).len();
     search_for(d, query);
@@ -771,7 +805,7 @@ fn graph_filter_search__esc_during_a_search_brings_the_whole_history_back() {
 }
 
 /// Everything that makes an answer useless stops the git looking for it: another letter, another
-/// tab, a Git action's refresh, the window closing.
+/// tab, the window closing. Not a refresh, however many.
 #[cfg(unix)]
 #[test]
 fn graph_filter_search__a_search_nobody_waits_for_is_stopped() {
@@ -787,24 +821,27 @@ fn graph_filter_search__a_search_nobody_waits_for_is_stopped() {
             let first = a_search_held(area, &mut d, "gir");
             let second = a_search_held(area, &mut d, "giraffe");
             gone(&mut d, first, "a letter typed stops the search before");
+            // A stage, a commit and what they read again leave it alone: it would never end.
             assert!(runs(second));
-            d.app.refresh_after_git_action();
-            gone(&mut d, second, "a Git action's refresh stops it");
-            let at = area.to_path_buf();
-            d.run_until("the search again", move |_| searching(&at).len() == 3);
-            let third = searching(area)[2];
+            for _ in 0..2 {
+                git(&repo, &["commit", "-q", "--allow-empty", "-m", "newer"]);
+                d.app.refresh_after_git_action();
+                d.run_until("the refresh", |app| !app.is_refreshing);
+            }
+            assert!(runs(second));
+            assert_eq!(searching(area).len(), 2);
             d.app.open_repository(other.to_string_lossy().into_owned());
-            gone(&mut d, third, "another tab stops it");
+            gone(&mut d, second, "another tab stops it");
             d.run_until("the other repository", |app| {
                 !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.rows.len() == 2)
             });
             // Back, it searches again.
             d.app.open_repository(repo.to_string_lossy().into_owned());
             let at = area.to_path_buf();
-            d.run_until("the search again", move |_| searching(&at).len() == 4);
-            let fourth = searching(area)[3];
+            d.run_until("the search again", move |_| searching(&at).len() == 3);
+            let third = searching(area)[2];
             eframe::App::on_exit(&mut d.app);
-            assert!(!runs(fourth), "closing the window stops it");
+            assert!(!runs(third), "closing the window stops it");
         }
     );
 }
@@ -825,6 +862,7 @@ fn graph_filter_search__a_search_stopped_on_the_way_back_to_a_tab_is_no_failure(
             d.run_until("the other repository", |app| {
                 !app.is_refreshing && subjects(app).len() == 2
             });
+            d.app.config.git_in_process_reads = false;
             git_that_waits_to_search(area, &mut d.app);
             d.app.open_repository(repo.to_string_lossy().into_owned());
             let at = area.to_path_buf();
@@ -1257,8 +1295,11 @@ fn graph_filter_search__a_commit_gone_from_a_long_history_is_not_too_far_down() 
             filter_by(&mut d, "giraffe");
             let oldest = selected(&d.app).expect("the commit found");
             close_the_search(&mut d);
-            let said = status_text(&d.app);
-            assert!(said.contains("not among the first 50000 commits"), "{said}");
+            let said = said_above_the_graph(&d);
+            assert!(
+                said.contains("more than 50000 commits down the graph"),
+                "{said}"
+            );
             git(&repo, &["commit", "-q", "--allow-empty", "-m", "newer"]);
             refresh_all(&mut d);
             assert_eq!(selected(&d.app).as_ref(), Some(&oldest));
@@ -1270,10 +1311,9 @@ fn graph_filter_search__a_commit_gone_from_a_long_history_is_not_too_far_down() 
             d.run_until("the search without it", |app| {
                 !app.is_refreshing && subjects(app).is_empty()
             });
-            d.app.set_status("");
             close_the_search(&mut d);
             assert_eq!(selected(&d.app), None);
-            assert_eq!(status_text(&d.app), "");
+            assert_eq!(said_above_the_graph(&d), "");
         }
     );
 }
@@ -1393,10 +1433,10 @@ fn graph_filter_search__a_branch_clicked_loads_nothing_more() {
     );
 }
 
-/// The letters of a word typed at once ask git once.
+/// The letters of a word typed at once are one search, and no git.
 #[test]
-fn graph_filter_search__a_word_typed_asks_git_once() {
-    run_isolated!("graph_filter_search__a_word_typed_asks_git_once", |area| {
+fn graph_filter_search__a_word_typed_is_one_search() {
+    run_isolated!("graph_filter_search__a_word_typed_is_one_search", |area| {
         let repo = a_hundred_commits(area);
         let mut d = Driver::open(&repo);
         filter_by(&mut d, "work");
@@ -1404,6 +1444,7 @@ fn graph_filter_search__a_word_typed_asks_git_once() {
         d.app.graph_search_focus = true;
         d.settle();
         let asked = last_git_command_id();
+        let searches = d.app.graph_funnel.searches_started;
         for letter in "giraffe".chars() {
             d.step(vec![Event::Text(letter.to_string())]);
         }
@@ -1415,19 +1456,19 @@ fn graph_filter_search__a_word_typed_asks_git_once() {
             .into_iter()
             .filter(|command| command.contains("log ") && !command.contains("%G?"))
             .collect();
-        assert_eq!(logs.len(), 1, "{logs:?}");
+        assert_eq!(logs, Vec::<String>::new());
+        assert_eq!(d.app.graph_funnel.searches_started, searches + 1);
     });
 }
 
-/// A commit missing from the disk: what git found before it stays, and the failure is said.
+/// A commit missing from the disk: what was found before it stays, and that is said.
 #[test]
-fn graph_filter_search__a_git_that_fails_is_said_not_zero_results() {
+fn graph_filter_search__a_commit_missing_is_said_not_zero_results() {
     run_isolated!(
-        "graph_filter_search__a_git_that_fails_is_said_not_zero_results",
+        "graph_filter_search__a_commit_missing_is_said_not_zero_results",
         |area| {
             let repo = fixture_repo(area);
             let base = git_line(&repo, &["rev-parse", "HEAD~1"]);
-            // git reads a commit's parents before it writes it: "second" is lost with "base".
             git(&repo, &["commit", "-q", "--allow-empty", "-m", "third is"]);
             let mut d = Driver::open(&repo);
             let object = repo.join(".git/objects").join(&base[..2]).join(&base[2..]);
@@ -1439,6 +1480,8 @@ fn graph_filter_search__a_git_that_fails_is_said_not_zero_results() {
                 fs::set_permissions(&object, permissions).expect("make it writable");
             }
             fs::remove_file(&object).expect("lose the first commit");
+            // Read as the repository was opened, it is still in memory.
+            ctrlgit_core::git::inproc::forget_repository(&d.app.repo_root);
             search_for(&mut d, "s");
             d.click_label(FUNNEL);
             d.run_until("the end of the search", |app| {
@@ -1449,8 +1492,9 @@ fn graph_filter_search__a_git_that_fails_is_said_not_zero_results() {
                         .is_some_and(|repo| repo.filter.is_some())
             });
             d.settle();
-            assert!(d.has("1 of 1, then git failed"), "{:?}", d.visible_labels());
-            assert_eq!(subjects(&d.app), ["third is"]);
+            d.settle();
+            assert!(d.has("1 of 2, then it stopped"), "{:?}", d.visible_labels());
+            assert_eq!(subjects(&d.app), ["third is", "second"]);
             assert!(
                 status_text(&d.app).contains("The search stopped before the end"),
                 "{}",
@@ -1489,6 +1533,327 @@ fn graph_filter_search__a_hash_outside_the_graph_is_found_and_said() {
             let head = head_hash(&repo);
             filter_by(&mut d, &head);
             assert!(d.has("1 of 1"), "{:?}", d.visible_labels());
+        }
+    );
+}
+
+/// Commits that come while the funnel is on are looked at alone: the list has them where their date
+/// puts them, the commit chosen stays, one rewritten is followed, and no search starts again.
+#[test]
+fn graph_filter_search__new_commits_are_added_and_the_choice_follows() {
+    run_isolated!(
+        "graph_filter_search__new_commits_are_added_and_the_choice_follows",
+        |area| {
+            let repo = a_hundred_commits(area);
+            let mut d = few_loaded(&repo);
+            filter_by(&mut d, "giraffe");
+            let started = d.app.graph_funnel.searches_started;
+            let newest = selected(&d.app).expect("the first found");
+            let read = |d: &mut Driver| {
+                d.app.refresh_state();
+                all_read(d);
+                d.run_until("the search in step", |app| {
+                    app.graph_funnel
+                        .search
+                        .as_ref()
+                        .is_some_and(|s| s.is_done())
+                });
+                d.settle();
+            };
+            git(
+                &repo,
+                &["commit", "-q", "--allow-empty", "-m", "a giraffe more"],
+            );
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "nothing"]);
+            read(&mut d);
+            assert_eq!(
+                subjects(&d.app),
+                ["a giraffe more", "giraffe again", "giraffe"]
+            );
+            assert_eq!(selected(&d.app), Some(newest.clone()));
+            assert!(d.has("2 of 3"), "{:?}", d.visible_labels());
+            // By the name of a branch, and then not any more.
+            git(&repo, &["branch", "giraffes", "HEAD~7"]);
+            read(&mut d);
+            assert_eq!(subjects(&d.app).len(), 4);
+            git(&repo, &["branch", "-D", "giraffes"]);
+            read(&mut d);
+            assert_eq!(subjects(&d.app).len(), 3);
+            // Rewritten: the new version is chosen in its place.
+            git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+            read(&mut d);
+            let top = d.app.repo_state.as_ref().expect("read").rows[0]
+                .hash
+                .clone();
+            d.app.select_commit(top);
+            git(
+                &repo,
+                &[
+                    "commit",
+                    "-q",
+                    "--amend",
+                    "--allow-empty",
+                    "-m",
+                    "a giraffe less",
+                ],
+            );
+            read(&mut d);
+            assert_eq!(subjects(&d.app)[0], "a giraffe less");
+            assert_eq!(
+                selected(&d.app),
+                Some(git_line(&repo, &["rev-parse", "HEAD"]))
+            );
+            assert_eq!(
+                d.app.graph_funnel.searches_started, started,
+                "no search again"
+            );
+            // *Refresh* looks through all of it again, the list staying meanwhile.
+            d.app.refresh_asked();
+            all_read(&mut d);
+            assert_eq!(d.app.graph_funnel.searches_started, started + 1);
+            d.run_until("the search again", |app| found_all(app, "giraffe"));
+            assert_eq!(subjects(&d.app).len(), 3);
+        }
+    );
+}
+
+/// Scrolled down the list, commits found above do not move the ones under the pointer.
+#[test]
+fn graph_filter_search__commits_that_come_do_not_move_the_list_under_the_pointer() {
+    run_isolated!(
+        "graph_filter_search__commits_that_come_do_not_move_the_list_under_the_pointer",
+        |area| {
+            let repo = a_hundred_commits(area);
+            let mut d = few_loaded(&repo);
+            filter_by(&mut d, "work");
+            d.app.graph_state.pending_scroll_y = Some(1_400.0);
+            d.settle();
+            let on_top = |d: &Driver| {
+                let repo = d.app.repo_state.as_ref().expect("read");
+                d.app.graph_state.top_row(repo).expect("a row")
+            };
+            let before = on_top(&d);
+            for n in 0..3 {
+                let message = format!("work of now {n}");
+                git(&repo, &["commit", "-q", "--allow-empty", "-m", &message]);
+            }
+            d.app.refresh_state();
+            d.run_until("the new ones", |app| subjects(app).len() == 121);
+            d.settle();
+            assert_eq!(on_top(&d), before);
+        }
+    );
+}
+
+/// Two commits found, the older by its date the child of the other, as after a rebase of an old
+/// commit: they are compared from the parent to the child.
+#[test]
+fn graph_filter_search__two_found_are_compared_by_their_history() {
+    run_isolated!(
+        "graph_filter_search__two_found_are_compared_by_their_history",
+        |area| {
+            let repo = a_hundred_commits(area);
+            let commit = |message: &str, date: i64| {
+                fs::write(repo.join("a.txt"), message).expect("edit");
+                git(&repo, &["add", "-A"]);
+                let tree = git_line(&repo, &["write-tree"]);
+                let out = Command::new("git")
+                    .args(["commit-tree", &tree, "-p", "HEAD", "-m", message])
+                    .env("GIT_AUTHOR_DATE", format!("{date} +0000"))
+                    .env("GIT_COMMITTER_DATE", format!("{date} +0000"))
+                    .current_dir(&repo)
+                    .output()
+                    .expect("git commit-tree");
+                let made = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                git(&repo, &["reset", "-q", "--hard", &made]);
+                made
+            };
+            // The child is found first, newer; a tag brings the parent before it.
+            let parent = commit("gnu parent", 1_900_000_000);
+            let child = commit("gnu child", 1_800_000_000);
+            git(&repo, &["tag", "there", &parent]);
+            fs::write(repo.join("new.txt"), "x\n").expect("a change");
+            let mut d = few_loaded(&repo);
+            filter_by(&mut d, "gnu");
+            assert_eq!(subjects(&d.app), ["gnu parent", "gnu child"]);
+            d.app.selected_hashes = HashSet::from([parent.clone(), child.clone()]);
+            d.app.update_commit_selection_details();
+            d.run_until("the files", |app| {
+                (app.multi_commit_detail.as_ref()).is_some_and(|detail| !detail.loading)
+            });
+            let detail = d.app.multi_commit_detail.as_ref().expect("two commits");
+            assert_eq!((&detail.base, &detail.target), (&parent, &child));
+            d.app.compare_commits(child.clone(), parent.clone());
+            all_read(&mut d);
+            assert_eq!(d.app.active_tab, AppTab::Compare);
+            assert_eq!(
+                (&d.app.compare_base, &d.app.compare_target),
+                (&parent, &child)
+            );
+        }
+    );
+}
+
+/// *Refresh* where the history can't be read keeps what was found and says the search stopped; once
+/// it can be, and a commit came, the list is whole and no longer says so.
+#[test]
+fn graph_filter_search__once_the_history_is_read_again_nothing_is_said_of_a_stop() {
+    run_isolated!(
+        "graph_filter_search__once_the_history_is_read_again_nothing_is_said_of_a_stop",
+        |area| {
+            let repo = long_history_repo(area);
+            let mut d = few_loaded(&repo);
+            filter_by(&mut d, "regex:69[0-9]$");
+            assert_eq!(subjects(&d.app).len(), 10);
+            let (packs, away) = (repo.join(".git/objects/pack"), area.join("packs"));
+            ctrlgit_core::git::inproc::forget_repository(&d.app.repo_root);
+            fs::rename(&packs, &away).expect("take the packs away");
+            d.app.graph_funnel.search_again = true;
+            d.app.go_on_searching();
+            let done = |app: &CtrlGitApp| {
+                (app.graph_funnel.search.as_ref()).is_some_and(|search| search.is_done())
+            };
+            d.run_until("the search that fails", done);
+            d.settle();
+            assert!(
+                d.has("1 of 10, then it stopped"),
+                "{:?}",
+                d.visible_labels()
+            );
+            let _ = fs::remove_dir_all(&packs);
+            fs::rename(&away, &packs).expect("bring them back");
+            ctrlgit_core::git::inproc::forget_repository(&d.app.repo_root);
+            git(
+                &repo,
+                &["commit", "-q", "--allow-empty", "-m", "again main 690"],
+            );
+            refresh_all(&mut d);
+            d.run_until("what came", done);
+            d.settle();
+            assert!(d.has("2 of 11"), "{:?}", d.visible_labels());
+        }
+    );
+}
+
+/// Out of the funnel with the branches unread, the graph has the history it had before the search,
+/// not nothing.
+#[test]
+fn graph_filter_search__leaving_it_with_the_branches_unread_shows_the_history_of_before() {
+    run_isolated!(
+        "graph_filter_search__leaving_it_with_the_branches_unread_shows_the_history_of_before",
+        |area| {
+            let repo = a_hundred_commits(area);
+            git(&repo, &["branch", "hidden", "HEAD~3"]);
+            git(&repo, &["pack-refs", "--all"]);
+            let mut d = few_loaded(&repo);
+            // Hidden branches are not known without the branches: the history can't be read.
+            d.app.muted_branches.insert("hidden".into());
+            refresh_all(&mut d);
+            let before = subjects(&d.app);
+            filter_by(&mut d, "giraffe");
+            let packed = fs::read(repo.join(".git/packed-refs")).expect("packed-refs");
+            fs::write(repo.join(".git/packed-refs"), "not a reference\n").expect("damage it");
+            ctrlgit_core::git::inproc::forget_repository(&d.app.repo_root);
+            refresh_all(&mut d);
+            assert_eq!(
+                subjects(&d.app),
+                ["giraffe again", "giraffe"],
+                "the found stay"
+            );
+            close_the_search(&mut d);
+            assert_eq!(subjects(&d.app), before);
+            assert!(
+                d.has_text_starting_with("Can't read"),
+                "{:?}",
+                d.visible_labels()
+            );
+            // The graph draws them, with their lines.
+            assert_eq!(d.app.graph_state.last_rows_len, before.len());
+            assert!(!d.app.graph_state.last_search_results);
+            fs::write(repo.join(".git/packed-refs"), packed).expect("mend it");
+            ctrlgit_core::git::inproc::forget_repository(&d.app.repo_root);
+            refresh_all(&mut d);
+            assert_eq!(subjects(&d.app), before);
+        }
+    );
+}
+
+/// A repository with a merge of `side` into `main`, whose graph follows first parents.
+fn first_parents(area: &Path) -> (PathBuf, Driver, [String; 2]) {
+    let repo = a_hundred_commits(area);
+    git(&repo, &["checkout", "-q", "a.txt"]);
+    git(&repo, &["checkout", "-q", "-b", "side", "HEAD~2"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "okapi one"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "okapi two"]);
+    let hashes = ["side~1", "side"].map(|rev| git_line(&repo, &["rev-parse", rev]));
+    git(&repo, &["checkout", "-q", "main"]);
+    git(
+        &repo,
+        &["merge", "-q", "--no-ff", "-m", "merge side", "side"],
+    );
+    git(&repo, &["branch", "-q", "-D", "side"]);
+    fs::write(repo.join("new.txt"), "x\n").expect("a change");
+    let mut d = Driver::open(&repo);
+    d.app.set_first_parent_history(true);
+    all_read(&mut d);
+    assert!(!subjects(&d.app).contains(&"okapi two".to_string()));
+    (repo, d, hashes)
+}
+
+/// With *First-Parent History*, a commit of a merged branch chosen among those found stays chosen
+/// when the search closes and another tab is shown before the history is back.
+#[test]
+fn graph_filter_search__a_commit_first_parents_pass_by_stays_over_a_tab_left_at_once() {
+    run_isolated!(
+        "graph_filter_search__a_commit_first_parents_pass_by_stays_over_a_tab_left_at_once",
+        |area| {
+            let (repo, mut d, [_, two]) = first_parents(area);
+            let other = fixture_repo(area);
+            filter_by(&mut d, "okapi two");
+            assert_eq!(selected(&d.app).as_ref(), Some(&two));
+            d.app.close_graph_search();
+            assert!(d.app.is_refreshing, "the history is on its way");
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            all_read(&mut d);
+            d.app.open_repository(repo.to_string_lossy().into_owned());
+            all_read(&mut d);
+            refresh_all(&mut d);
+            assert_eq!(selected(&d.app).as_ref(), Some(&two));
+            // Gone meanwhile, it is let go.
+            git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+            refresh_all(&mut d);
+            assert_eq!(selected(&d.app), None);
+        }
+    );
+}
+
+/// The same for two commits chosen, and *Refresh* after; one of them that no branch has any more is
+/// let go alone.
+#[test]
+fn graph_filter_search__two_commits_first_parents_pass_by_stay_over_a_refresh() {
+    run_isolated!(
+        "graph_filter_search__two_commits_first_parents_pass_by_stay_over_a_refresh",
+        |area| {
+            let (repo, mut d, [one, two]) = first_parents(area);
+            filter_by(&mut d, "okapi");
+            d.app.selected_hashes = HashSet::from([one.clone(), two.clone()]);
+            d.app.update_commit_selection_details();
+            close_the_search(&mut d);
+            for _ in 0..2 {
+                refresh_all(&mut d);
+                assert_eq!(d.app.selected_hashes.len(), 2);
+            }
+            let other = fixture_repo(&area.join("other"));
+            for tab in [&other, &repo] {
+                d.app.open_repository(tab.to_string_lossy().into_owned());
+                all_read(&mut d);
+            }
+            assert_eq!(d.app.selected_hashes.len(), 2, "back on the tab");
+            // `main` goes back before the merge; a tag keeps the first of the two.
+            git(&repo, &["tag", "kept", &one]);
+            git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+            refresh_all(&mut d);
+            assert_eq!(selected(&d.app).as_ref(), Some(&one));
         }
     );
 }

@@ -54,13 +54,13 @@ pub(super) fn put_away(search: CodeSearch, ctx: &egui::Context) {
 }
 
 impl CtrlGitApp {
-    /// The commit *Search Code* searches when it is not pointed at: the one selected in the
-    /// graph, else HEAD.
+    /// The commit *Search Code* searches when it is not pointed at: the one selected, loaded in the
+    /// graph or not (from the reflog, a file's history), else HEAD.
     pub(crate) fn code_search_target(&self) -> Option<String> {
         let repo = self.repo_state.as_ref()?;
         if self.selected_hashes.len() == 1
             && let Some(hash) = self.selected_hashes.iter().next()
-            && repo.rows.iter().any(|row| &row.hash == hash)
+            && hash != "WORKTREE"
         {
             return Some(hash.clone());
         }
@@ -158,7 +158,7 @@ impl CtrlGitApp {
             Some(CodeSearchAction::ShowCommit) => {
                 let commit = search.modal.commit.clone();
                 self.close_code_search(ctx);
-                self.select_commit(commit);
+                self.show_in_graph(commit);
                 return;
             }
             None => {}

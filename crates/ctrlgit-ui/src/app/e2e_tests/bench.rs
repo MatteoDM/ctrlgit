@@ -2,6 +2,103 @@
 
 use super::*;
 
+/// The way of a commit of the past, from a question to its place in the graph: typed in the funnel,
+/// the first found, the end of the search, *Show in Graph* of the last one found (the oldest) until
+/// it is drawn, and the way back. Beside it, what the search does to the window: its frames, and a
+/// refresh with the funnel on.
+/// `CTRLGIT_BENCH_REPO=/path [CTRLGIT_BENCH_QUERIES='Linux 3.4|…'] cargo test --release -p ctrlgit-ui --features heap-count --lib bench_search_history -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO"]
+fn bench_search_history() {
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        return;
+    };
+    isolate_bench_config();
+    let queries = std::env::var("CTRLGIT_BENCH_QUERIES").unwrap_or_else(|_| "fix".into());
+    let ctx = egui::Context::default();
+    let app = CtrlGitApp::started(&ctx, Some(repo.into()), bench_config());
+    let mut d = Driver::around(ctx, app);
+    d.viewport = vec2(1600.0, 1000.0);
+    d.tessellate = true;
+    let ready = |app: &CtrlGitApp| !app.is_refreshing && !app.pending_full_refresh;
+    let until = |d: &mut Driver, done: &dyn Fn(&CtrlGitApp) -> bool| {
+        let (started, mut worst) = (std::time::Instant::now(), Duration::ZERO);
+        loop {
+            let frame = std::time::Instant::now();
+            d.step(Vec::new());
+            worst = worst.max(frame.elapsed());
+            if done(&d.app) {
+                return (started.elapsed(), worst);
+            }
+            assert!(started.elapsed() < Duration::from_secs(300), "too long");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    until(&mut d, &|app| {
+        ready(app) && app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty())
+    });
+    for query in queries.split('|') {
+        // Closed on a commit, the search leaves the funnel on for the next.
+        d.app.graph_search_filter = false;
+        d.app.graph_search_open = true;
+        d.app.search_query = query.to_string();
+        let live = live_mb();
+        reset_peak_mb();
+        let started = std::time::Instant::now();
+        d.app.set_graph_search_filter(true);
+        let shown = |app: &CtrlGitApp| {
+            (app.graph_funnel.search.as_ref()).is_some_and(|search| search.is_shown())
+        };
+        let done = |app: &CtrlGitApp| {
+            (app.graph_funnel.search.as_ref()).is_some_and(|search| search.is_done())
+        };
+        let (first, _) = until(&mut d, &shown);
+        // What is staged meanwhile is not waited for.
+        let refresh = std::time::Instant::now();
+        d.app.refresh_state();
+        until(&mut d, &ready);
+        let refresh = refresh.elapsed();
+        let (_, worst) = until(&mut d, &done);
+        let whole = started.elapsed();
+        eprintln!(
+            "{query:?}: {live:.0} MB live before the search, {:.0} at most during it, {:.0} after",
+            peak_mb(),
+            live_mb()
+        );
+        let repo = d.app.repo_state.as_ref().expect("read");
+        let count = repo.search.as_ref().map_or(0, |search| search.found);
+        let Some(oldest) = repo.rows.last().map(|row| row.hash.clone()) else {
+            eprintln!("{query:?}: none found in {whole:.2?}");
+            d.app.set_graph_search_filter(false);
+            until(&mut d, &ready);
+            continue;
+        };
+        d.app.select_commit(oldest.clone());
+        d.settle();
+        let started = std::time::Instant::now();
+        d.app.show_in_graph(oldest.clone());
+        until(&mut d, &|app| {
+            ready(app)
+                && app.graph_jump.is_none()
+                && app.reads_pending == 0
+                && !super::super::found::shows_the_found(app.repo_state.as_ref().expect("read"))
+                && app.graph_state.hash_to_idx.contains_key(&oldest)
+        });
+        let there = started.elapsed();
+        let rows = d.app.repo_state.as_ref().expect("read").rows.len();
+        let from = d.app.graph_place.from.is_some();
+        let started = std::time::Instant::now();
+        d.app.show_whole_graph();
+        until(&mut d, &ready);
+        eprintln!(
+            "{query:?}: {count} found in {whole:.2?}, the first after {first:.0?}; a refresh meanwhile \
+             {refresh:.0?}, worst frame {worst:.1?}; the oldest listed in the graph after {there:.2?} \
+             ({rows} rows, from it down: {from}); back after {:.0?}",
+            started.elapsed()
+        );
+    }
+}
+
 /// Frame times while moving around the graph of a large repository:
 /// `CTRLGIT_BENCH_REPO=/path cargo test --release -p ctrlgit-ui --features heap-count --lib bench_graph -- --ignored --nocapture`.
 #[test]

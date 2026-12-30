@@ -22,6 +22,7 @@ pub use forge::*;
 pub mod fuzzy;
 pub mod git;
 pub mod hex_diff;
+pub mod history_search;
 pub mod hooks;
 pub mod hosting;
 pub mod inline_diff;

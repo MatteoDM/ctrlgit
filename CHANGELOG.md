@@ -13,7 +13,23 @@ and stops if the section is missing.
 
 ## [Unreleased]
 
+### Added
+- **Show Graph From Here**: the graph of one commit and what comes before it, wherever it is in the history, as `git log <commit>`
+  lists it. In the menu of a commit, of a branch and of a reflog entry (a lost commit too), and in the palette. A bar above the
+  graph says so; **Show the Whole Graph** or `Esc` goes back where the graph was.
+- **Show in Graph** in the menu of a commit found by the search of the whole history.
+
 ### Changed
+- **The search of the whole history shows what it finds as it goes, and counts all of it** (*1 of 37 so far*, then *1 of 90338*). It
+  stopped counting at 2 000. 500 are listed, and more as you scroll, without searching again.
+- **It runs beside everything else.** The list of changes waited for it. A stage, a commit or a fetch no longer starts it again:
+  only the new commits are looked at.
+- **The commits found are in the order of the graph**, by the commit's date; they were by the author's.
+- **A commit you choose that the graph does not go to is said**, above the graph, with the reason (its branch is hidden, it is too
+  far down) and **Show in Graph** beside it. *Show in Graph* reaches any commit: near, by loading the graph up to it; far, or
+  not in the graph, with the graph from it down.
+- **A commit missing from the repository** (a damaged disk) no longer empties the graph: the commits after it are shown, and a note
+  names it. The search goes on with the other branches.
 - **What CtrlGit can't read is said, never shown as empty.** When Git can't read the changes, the branches, the history, the
   stashes or another part of the repository (a damaged file, Git LFS taken away, a file another program holds), a note above the
   graph names the part and gives Git's words, and what was on screen stays, marked as last read. It was shown as a fact:
@@ -25,6 +41,17 @@ and stops if the section is missing.
   They wrote the files, then failed to move the branch, and the files stayed as changes.
 
 ### Fixed
+- **Show in Graph from a file's history and from Range-Diff, and the parent clicked in a commit's details, did not move the graph**
+  to a commit not loaded yet; nor did *Finish and Show in Graph* when the graph was scrolled elsewhere.
+- **Choosing a commit could load the whole history for nothing**: with one branch shown alone, with branches hidden, or for a lost
+  commit of the reflog.
+- **The graph could jump to a commit chosen long before**, when a page loaded later brought it.
+- **Holding an arrow in the Reflog started a Git process for each entry.**
+- **Search Code from the palette searched `HEAD`** when the commit selected was not loaded in the graph.
+- **Closing the search with branches that can't be read left the graph empty**: it shows the history it had.
+- **With First-Parent History, commits chosen among those found could lose the selection** when the search closed.
+- **First-Parent History turned on just before going to another tab could be missing** from the graph on the way back.
+- **Two commits found by the search were compared the wrong way round** when the older by date was the later in the history.
 - **The sides picked in the merge tool were lost, unasked, when `git status` failed during a merge**: the conflict was taken for
   solved and the tool closed.
 - **A branch checked out whose file is damaged was shown as a detached `HEAD` with every file staged.**

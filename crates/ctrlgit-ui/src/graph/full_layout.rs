@@ -88,8 +88,12 @@ pub fn search_results(repo: &RepoState) -> bool {
 }
 
 /// Whether the graph has the working-tree row on top: there are changes, under the path
-/// when the history is filtered to one.
+/// when the history is filtered to one. Not over the graph from another commit than `HEAD`: the
+/// changes came after what it shows.
 pub fn has_wip(repo: &RepoState) -> bool {
+    if crate::branch_menu::shown_from(repo).is_some_and(|from| repo.head.as_deref() != Some(from)) {
+        return false;
+    }
     match &repo.filter {
         Some(Filter::Path { path, .. }) => {
             let trimmed = path.trim_matches('/');

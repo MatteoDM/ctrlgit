@@ -3667,7 +3667,7 @@ fn conflict_resolve_with_ai__e2e_another_file_is_asked_for_while_one_is_prepared
 const RESOLVED_BY_HAND: &str = "before\ncurrent AND incoming, by hand\nafter\n";
 
 /// The merge tool open by itself on `path`, nothing running.
-fn merge_tool_on(d: &mut Driver, path: &str) {
+pub(super) fn merge_tool_on(d: &mut Driver, path: &str) {
     d.run_until("the merge tool", |app| {
         jobs_and_their_refresh_done(app)
             && app
@@ -4182,7 +4182,7 @@ fn with_picks_not_saved(area: &Path, tool: &str) -> (PathBuf, Driver, String) {
     (repo, d, output)
 }
 
-fn output(d: &Driver) -> Option<String> {
+pub(super) fn output(d: &Driver) -> Option<String> {
     let editor = d.app.inspector_state.conflict_editor.as_ref()?;
     Some(editor.proposal.clone())
 }
@@ -4403,7 +4403,7 @@ fn operation_abort__e2e_names_the_staged_work_and_moves_it_to_the_bin() {
 
 /// The merge tool on `a.txt` of [`two_file_merge_conflict_repo`], with a tag beside; with `picked`
 /// all of B is taken and not saved.
-fn merge_tool_with_picks(area: &Path, picked: bool) -> (PathBuf, Driver) {
+pub(super) fn merge_tool_with_picks(area: &Path, picked: bool) -> (PathBuf, Driver) {
     let repo = two_file_merge_conflict_repo(area);
     git(&repo, &["tag", "v1"]);
     let mut d = Driver::open_with_config(&repo, fill_window_config());
@@ -4420,7 +4420,7 @@ const PICKS_STAY: &str =
     "Your picks for 'a.txt' are not saved: save them, or close the merge tool to drop them";
 
 /// The merge tool is on screen with what was picked, and the bar says so when `said`.
-fn assert_picks_on_screen(d: &mut Driver, mine: &Option<String>, way: &str, said: bool) {
+pub(super) fn assert_picks_on_screen(d: &mut Driver, mine: &Option<String>, way: &str, said: bool) {
     d.settle();
     d.run_until("the reads", jobs_and_their_refresh_done);
     d.settle();

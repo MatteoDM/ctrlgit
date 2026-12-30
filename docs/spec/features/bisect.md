@@ -135,7 +135,7 @@ Ends the bisect and checks out the branch it started from, at any time or once t
   file refuses it, as `merge.into-current`.
 - **Undo**: none; a new bisect starts again.
 - **After**: **Bisect finished**; the view closes; **Finish and Show in Graph** selects the first bad commit in the
-  graph.
+  graph and goes to it (`graph.load-more`).
 - **Refuses**: palette: *No bisect is running*; an operation begun during the bisect and stopped, as `bisect.mark`:
   aborted after the end of the bisect, a cherry-pick of the graph would take the branch back to the commit under test.
   Handler: **Could not finish the bisect: <error>**; when the checkout failed and the bisect still runs: *the bisect

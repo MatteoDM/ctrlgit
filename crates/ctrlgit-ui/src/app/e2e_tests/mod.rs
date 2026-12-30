@@ -2438,6 +2438,7 @@ mod double_clicks;
 mod external_tools;
 mod file_views;
 mod graph;
+mod graph_jump;
 mod half_done;
 mod hidden_autostash;
 mod hooks;

@@ -640,8 +640,7 @@ impl CtrlGitApp {
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
                 self.leave_file_view();
-                self.select_commit_in_graph(hash.clone());
-                self.graph_state.scroll_to_hash = Some(hash);
+                self.show_in_graph(hash);
             }
             Some(HistoryAction::ReadFrom(rev)) => {
                 let (path, at) = (history.path.clone(), history.at.clone());
@@ -784,7 +783,13 @@ impl CtrlGitApp {
     /// Reads the files changed across a multi-commit selection on a worker thread: it runs
     /// `git diff`, which costs a second per click where starting a process is slow. Falls back
     /// to `oldest` as the base when `base` (the oldest commit's parent) can't be read.
-    pub(super) fn request_multi_files(&mut self, base: String, oldest: String, target: String) {
+    pub(super) fn request_multi_files(
+        &mut self,
+        base: String,
+        oldest: String,
+        target: String,
+        by_history: bool,
+    ) {
         self.multi_files_request_id += 1;
         let id = self.multi_files_request_id;
         let tx = self.multi_files_tx.clone();
@@ -793,10 +798,16 @@ impl CtrlGitApp {
         let spawned = std::thread::Builder::new()
             .name("ctrlgit-multi-files".into())
             .spawn(move || {
-                let files = get_compare_files(&root, &base, &target)
-                    .or_else(|_| get_compare_files(&root, &oldest, &target))
-                    .map_err(|e| e.to_string());
-                let _ = tx.send((id, root, base, target, files));
+                let turned =
+                    by_history && ctrlgit_core::ops::is_in_history_of(&root, &target, &base);
+                let files = if turned {
+                    get_compare_files(&root, &target, &base)
+                } else {
+                    get_compare_files(&root, &base, &target)
+                        .or_else(|_| get_compare_files(&root, &oldest, &target))
+                };
+                let files = files.map_err(|e| e.to_string());
+                let _ = tx.send((id, root, base, target, turned, files));
                 repaint.request_repaint();
             });
         if spawned.is_err()

@@ -374,20 +374,34 @@ hundreds of thousands of commits opens at once.
 - **Function**: `ctrlgit_core::repo::load_more_history(root: &str, cursor: HistoryCursor, count: usize) ->
   HistoryPage` (`crates/ctrlgit-core/src/repo.rs`).
 - **Implemented in**: `CtrlGitApp::load_more_commits` and `apply_more_commits` (`app/refresh.rs`); the
-  `GraphAction::LoadMore` arm (`app/graph_tab.rs`); `select_commit_internal` (`app.rs`) for a commit not loaded yet.
-- **Entry points**: scrolling within 12 rows of the end; the last row *Load more commits...*; selecting a commit not
-  loaded yet (a search, a branch's tip, *Show in Graph* elsewhere).
+  `GraphAction::LoadMore` arm (`app/graph_tab.rs`); `jump_to`, `show_in_graph`, `settle_the_jump` and
+  `render_not_reached_note` (`app/graph_jump.rs`) for a commit not loaded yet.
+- **Entry points**: scrolling within 12 rows of the end; the last row *Load more commits...*; a commit not loaded yet,
+  **chosen** (a branch's tip, a tag, a parent in the details, a blamed line, `Esc` from a search) or **asked for** (*Show
+  in Graph* of a file's history, of *Range-Diff*, of *Search Code* and of a commit found, *View in Commit Graph*,
+  *Finish and Show in Graph*).
 - **Offered when**: the history has more commits than loaded (`has_more`).
 - **Plan**: in-process, the walk continues where it stopped; with git, the same `git log` as `graph.show` with
   `--skip=<rows walked>`. A commit in an encoding git must convert does not stop the walk: git reads those commits of the
-  page alone (`graph.show`, *Encodings*). A commit not loaded: `git rev-list --count --all ^<hash>` on a thread
-  (`read_then`), then, if it is still selected and not loaded, pages up to it plus 150 (`load_up_to`).
+  page alone (`graph.show`, *Encodings*). A commit not loaded: how many come before it in the graph shown (solo, hidden
+  branches, path and first parents included), by `git rev-list [--first-parent] --stdin [-- <path>]` from its own tips,
+  read until it names the commit or 50 000 others (`GraphView::commit_down`, on a thread), then the pages up to it plus
+  150. The place of a commit found is known from the search: no `git rev-list`.
 - **Thread**: *background* (`ctrlgit-bg-history`), the page's lanes laid out there too; an older answer is dropped; it
   cannot be cancelled. The history is read again whole with the larger limit when there is no cursor (the funnel
   search, the end reached, a refresh running) or the history moved meanwhile.
-- **After**: 500 more rows appended (`MORE_COMMITS_PAGE`), the same as a full read with the larger limit.
+- **After**: 500 more rows appended (`MORE_COMMITS_PAGE`), the same as a full read with the larger limit. A commit
+  chosen or asked for is scrolled to. When it is past the first 50 000, or not in the graph, one asked for is shown from
+  it down (`graph.from-commit`); for one chosen the graph stays, and a line above it says why with *Show in Graph* beside
+  it: *1a2b3c4 is more than 50000 commits down the graph, too far to load*; *1a2b3c4 is not in the graph: some branches,
+  tags or stashes are hidden* (or *only 'x' is shown*, *it follows first parents only*, *it is filtered by a path*, *the graph is
+  shown from … down*, *no branch, tag or stash has it*); *Where 1a2b3c4 is in the graph can't be read: <error>*. A stash with
+  no row is reached by the commit it was made on. Another commit chosen, or the wheel, ends a jump: none stays on to
+  move the view later. The arrows in the Reflog start none: the graph goes to the last entry once it is shown. A commit
+  missing from the repository (a damaged disk) ends the history of its branch: the commits after it are shown, and a
+  note names it (*Part of the history can't be read*).
 - **Settings**: `ctrlgit.graph.initialLoadCommits` (1 000; 50 to 50 000).
-- **Uses**: `graph.lanes`, `graph.show`.
+- **Uses**: `graph.lanes`, `graph.show`, `graph.from-commit`.
 - **Tested by**: `crates/ctrlgit-core/tests/history_pages.rs::pages_give_the_rows_of_a_full_read_in_process_and_with_git`,
   `history_pages.rs::a_page_read_in_process_starts_no_git_and_one_read_by_git_skips_what_is_shown`,
   `history_pages.rs::a_page_of_a_history_that_moved_reads_it_again`,
@@ -398,10 +412,18 @@ hundreds of thousands of commits opens at once.
   `history_pages.rs::graph_load_more__a_commit_in_another_encoding_is_read_by_git_alone_and_the_walk_goes_on`,
   `history_pages.rs::graph_load_more__a_failed_in_process_read_past_the_first_page_reads_on_with_git`,
   `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::graph_load_more__e2e_selecting_a_commit_not_loaded_counts_on_a_thread`,
-  `e2e_tests/graph.rs::graph_load_more__rows_read_before_the_first_frame_ask_for_no_page`.
-- **Differs**: *Show in Graph* from a file's history (`render_history_body`, `app/diffs.rs`) and from *Range-Diff*
-  (`app/range_diff.rs`) selects a commit not loaded yet without reading the pages up to it: both go through
-  `select_commit_in_graph` (`app.rs`), which asks for no page, and the graph stays where it was.
+  `e2e_tests/graph.rs::graph_load_more__rows_read_before_the_first_frame_ask_for_no_page`,
+  `e2e_tests/graph_jump.rs::graph_load_more__show_in_graph_reaches_a_commit_not_loaded`,
+  `graph_jump.rs::graph_load_more__a_parent_clicked_in_the_details_moves_the_graph`,
+  `graph_jump.rs::graph_load_more__finish_and_show_in_graph_goes_to_the_commit`,
+  `graph_jump.rs::graph_load_more__a_commit_of_a_hidden_branch_is_said_and_no_jump_stays_on`,
+  `graph_jump.rs::graph_load_more__in_solo_only_the_pages_up_to_the_commit_are_read`,
+  `graph_jump.rs::graph_load_more__a_reflog_entry_brings_the_graph_to_its_commit`,
+  `graph_jump.rs::graph_load_more__the_arrows_in_the_reflog_count_nothing`,
+  `graph_jump.rs::graph_load_more__a_place_that_cannot_be_counted_is_said`,
+  `graph_jump.rs::graph_load_more__scrolling_by_hand_ends_a_jump`,
+  `crates/ctrlgit-core/tests/commit_search.rs::graph_show__a_commit_missing_leaves_the_commits_above_it_and_is_named`,
+  `tests/commit_search.rs::graph_show__a_missing_commit_back_shows_what_comes_before_it`.
 
 Acceptance:
 
@@ -412,6 +434,10 @@ Acceptance:
 - [ ] A page read in-process starts no git; one read by git passes `--skip` with the rows already shown.
 - [ ] Selecting `main~701` with 50 loaded appends pages up to it; the rows equal a full read with the new limit; no
       `rev-list` runs on the window's thread.
+- [ ] *Show in Graph* on a file's commit 700 down, with 50 loaded, brings it into view; so does the one of *Range-Diff*,
+      and a parent clicked in the details.
+- [ ] The tip of a hidden branch, clicked, loads nothing and says why; *Show in Graph* beside it shows it.
+- [ ] Twenty arrows in the Reflog run no `git rev-list`; back on the graph, one.
 - [ ] A Latin-1 commit past the first page is read in process, with no full read; one in ISO-8859-2 by one `git log
       --no-walk --stdin`, and the next pages are in process again.
 - [ ] An in-process read that fails for another reason (a grafts file) reads the history again, then pages with
@@ -486,10 +512,12 @@ The funnel of the search box looks for the commits that match in the whole histo
 them, as dots in one column.
 
 - **Kind**: Read
-- **Function**: `ctrlgit_core::commit_search::search_history(root, query, searched, limit, stop) -> AppResult<Found>`
-  (`crates/ctrlgit-core/src/commit_search.rs`), reached through `refresh_repo_state_until` with `Filter::Message`.
-- **Implemented in**: `Funnel`, `set_graph_search_filter`, `search_the_history`, `settle_the_found` and
-  `history_filter` (`app/graph_search.rs`); `start_refresh` (`app/refresh.rs`).
+- **Function**: `ctrlgit_core::history_search::search(root, query, view: &GraphView, list, stop, news) ->
+  AppResult<SearchAnswer>`; `catch_up`, when the history moved; `found_rows`, a page of the list
+  (`crates/ctrlgit-core/src/history_search.rs`).
+- **Implemented in**: `HistorySearch`, `start_the_search`, `take_the_found`, `go_on_searching` and `show_the_found`
+  (`app/found.rs`); `Funnel`, `set_graph_search_filter`, `search_the_history` and `settle_the_found`
+  (`app/graph_search.rs`).
 - **Entry points**: the funnel in the graph's search box (*Show only matching commits (searches the whole history)*);
   *Search the whole history* beside a *Find* with no match; the palette; each change of the query then searches again,
   once the typing pauses for 200 ms or with `Enter`.
@@ -497,36 +525,52 @@ them, as dots in one column.
 - **Offered when**: the search box is open.
 - **The question**: as `graph.find`, looked for also in the rest of the message and in the names the graph shows on a
   commit: branches, tags and stashes, not the hidden ones.
-- **Plan**: one `git log -z --encoding=UTF-8 --format=… --branches --remotes --tags --ignore-missing HEAD` from the
-  graph's own starting points (those of solo, or of the refs not hidden; the stashes and a long list of refs on
-  standard input), `-- <path>` with a path filter: every commit, looked at as git writes it. In solo, `git log
-  --no-walk` too for the stashes made on what it found there. Before it, for a question that is only a hash of 7
-  characters or more: `git rev-parse --disambiguate=<hash>` and `git log --no-walk` on what it gives.
-- **Thread**: *background* (the refresh thread). git and the search stop, with what git started, at another question, at
-  `Esc`, at another path, solo or hidden branch, at a switch of tab, before the refresh of a Git action, and as the window closes. At most
-  `max(initial commits, 2 000)` commits found, then git is stopped; near the end of the list 500 more, searched again.
-  Held in memory: the commits found, not the history. A refresh whose refs, `HEAD`, stashes, configuration and
-  `.mailmap` did not move keeps the answer without git, up to 5 000 rows found.
-- **After**: the counter reads *Searching…* until the rows are the question's, then *1 of 37* (*1 of 2000+* when there
-  are more). The first row is selected for a new question, unless the user went on to something else meanwhile; a
-  refresh leaves the selection and an open diff alone, also when the commit selected is not among those found. The rows
-  are by the author's date, the newest first; one whose row does not show the match says where it is: the line of the
-  message, the branch or tag, *.mailmap: Name <email>*. `Enter`/`↓` and `Shift+Enter`/`↑` step as in `graph.find`.
-  Closing the search, or turning the funnel off, keeps the commit selected and scrolls the graph to it, loading the
-  pages up to it (`graph.load-more`; `git rev-list` from the graph's tips says how far it is) when it is among
-  the first 50 000; farther, the status says so. It stays selected, over the next refreshes too, also when the graph
-  does not show it (a hidden branch, solo, first parents). One found and then rewritten or reset away, so that no
-  branch, tag, stash nor `HEAD` has it (`git rev-list <hash> --not <all of them>`), leaves nothing selected. A
-  commit found by its hash outside the graph is listed as *Not in the commits the graph shows*, and counted (*1 of 1,
-  not in the graph*). First-parent is not applied: the whole history of the branches shown is searched.
-- **Refuses**: nothing found: *No results*, and the graph *No commits to show*. git failing: what it found before stays,
-  *3 of 12, then git failed* (*Git failed* with none), and the status *The search stopped before the end: <error>*.
-  A question that cannot be asked: as `graph.find`; the graph stays on the question before.
-- **Uses**: `graph.lanes` (dots in one column), `graph.find`, `graph.load-more`.
+- **Plan**: in process, no git: a walk in `git log`'s order from the graph's own starting points (those of solo, of the refs not
+  hidden, or of the commit it is shown from), each commit compared as `commit_search` says. git reads the history instead,
+  for the same comparison, in a shallow clone, with grafts or replaced objects, with SHA-256 or a *reftable*, with in-process reads off
+  and with a path filter: one `git log -z --encoding=UTF-8 --format=… --ignore-missing --stdin [-- <path>]`, the
+  starting points on its standard input. The texts in an encoding only git converts are asked of `git log --no-walk
+  --stdin`, a block at a time; past eight blocks git goes on with the whole history from there (`--skip`). Before it,
+  for a question that is only a hash of 7 characters or more: `git rev-parse --disambiguate=<hash>` and `git log
+  --no-walk` on what it gives. The commit-graph is not used (decision D36).
+- **Thread**: *background*, its own (`ctrlgit-search`, one that walks and two that compare): no refresh waits for it.
+  It stops, with its git, at another question, at `Esc`, at another path, solo or hidden branch, at a switch of tab and
+  as the window closes. Held in memory: 32 bytes for each commit found, and the rows listed.
+- **When the history moves** (a commit, a fetch, a reset): a search under way ends first; then only the commits that came
+  are looked at, with those a branch, a tag or a stash came to or left, and the ones gone are taken out: the list is the one
+  of a search from the start, but for commits of the same second, which may stay as they were. Another scope,
+  path or `.mailmap`, a history cut elsewhere, a commit dated before its parent where what moved changes the order of
+  others, and *Refresh* (`F5`) look through all of it again, the list staying until the new one is whole.
+- **After**: the counter reads *Searching…*, then *1 of 37 so far* while the search goes on, and *1 of 37* at its end:
+  every commit found is counted. 500 are listed; near the end of the list the next 500 are read by their hash. The rows are in the graph's
+  order, by the commit's date, so that those found later go after the others. The first row is selected for a new
+  question, unless the user went on to something else meanwhile; a refresh leaves the selection and an open diff alone,
+  also when the commit selected is not among those found; one rewritten is followed to its new version. Commits that
+  come above leave the list, scrolled down, where it is. A row that does not show the match says where it is: the line of
+  the message, the branch or tag, *.mailmap: Name <email>*. `Enter`/`↓` and `Shift+Enter`/`↑` step as in `graph.find`,
+  past the last one listed too. Two found and selected are compared from the one in the other's history, whatever their
+  dates. Closing the search, or turning the funnel off, keeps the commits selected and goes to the one selected
+  (`graph.load-more`); *Show in Graph* in a row's menu does it wherever the commit is (`graph.from-commit`). They stay
+  selected, over the next refreshes and another tab too, also when the graph does not show them (a hidden branch, solo,
+  first parents). One found and then rewritten or reset away, so that no branch, tag, stash nor `HEAD` has it (`git
+  rev-list <hash> --not <all of them>`), leaves nothing selected. A commit found by its hash outside the graph is listed
+  as *Not in the commits the graph shows*, and counted (*1 of 1, not in the graph*). First-parent is not applied: the
+  whole history of the branches shown is searched.
+- **Refuses**: nothing found: *No results*, and the graph *No commits to show*. A commit missing from the repository, or
+  git failing: what is found stays, the other branches are looked through, *3 of 12, then it stopped* (*The search
+  failed* with none), and the status *The search stopped before the end: <error>*. A question that cannot be asked: as
+  `graph.find`; the graph stays on the question before.
+- **Uses**: `graph.lanes` (dots in one column), `graph.find`, `graph.load-more`, `graph.from-commit`.
 - **Tested by**: `crates/ctrlgit-core/tests/commit_search.rs::graph_filter_search__several_words_are_found_in_any_order`,
   `tests/commit_search.rs::graph_filter_search__one_word_finds_what_git_finds`,
-  `tests/commit_search.rs::graph_filter_search__a_search_is_one_git_log`,
-  `tests/commit_search.rs::graph_filter_search__a_refresh_searches_again_only_when_something_moved`,
+  `tests/commit_search.rs::graph_filter_search__a_search_starts_no_git_and_one_where_git_reads_the_history`,
+  `tests/commit_search.rs::graph_filter_search__in_process_and_git_find_the_same_commits`,
+  `tests/commit_search.rs::graph_filter_search__catching_up_finds_what_a_whole_search_finds`,
+  `tests/commit_search.rs::graph_filter_search__a_clock_behind_loses_no_commit_found`,
+  `tests/commit_search.rs::graph_filter_search__a_name_put_on_a_commit_found_keeps_it`,
+  `tests/commit_search.rs::graph_filter_search__a_query_that_matches_everything_counts_all_and_lists_a_page`,
+  `tests/commit_search.rs::graph_filter_search__a_commit_missing_is_said_not_zero_results`,
+  `tests/commit_search.rs::graph_filter_search__a_history_in_an_encoding_git_converts_is_searched_by_git_from_there`,
   `crates/ctrlgit-ui/src/app/e2e_tests/commit_search.rs::graph_filter_search__a_refresh_keeps_the_commit_selected_and_closing_stays_on_it`,
   `e2e_tests/commit_search.rs::graph_filter_search__a_stage_and_a_commit_of_the_terminal_leave_the_diff_open`,
   `e2e_tests/commit_search.rs::graph_filter_search__a_commit_not_among_the_found_stays_selected`,
@@ -540,7 +584,15 @@ them, as dots in one column.
   `e2e_tests/commit_search.rs::graph_filter_search__a_search_nobody_waits_for_is_stopped`,
   `e2e_tests/commit_search.rs::graph_filter_search__the_counter_says_searching_until_the_rows_are_the_querys`,
   `e2e_tests/commit_search.rs::graph_filter_search__esc_during_a_search_brings_the_whole_history_back`,
-  `e2e_tests/commit_search.rs::graph_filter_search__a_git_that_fails_is_said_not_zero_results`,
+  `e2e_tests/commit_search.rs::graph_filter_search__a_commit_missing_is_said_not_zero_results`,
+  `e2e_tests/commit_search.rs::graph_filter_search__the_end_of_the_found_brings_more_of_them`,
+  `e2e_tests/commit_search.rs::graph_filter_search__new_commits_are_added_and_the_choice_follows`,
+  `e2e_tests/commit_search.rs::graph_filter_search__commits_that_come_do_not_move_the_list_under_the_pointer`,
+  `e2e_tests/commit_search.rs::graph_filter_search__two_found_are_compared_by_their_history`,
+  `e2e_tests/commit_search.rs::graph_filter_search__once_the_history_is_read_again_nothing_is_said_of_a_stop`,
+  `e2e_tests/commit_search.rs::graph_filter_search__leaving_it_with_the_branches_unread_shows_the_history_of_before`,
+  `e2e_tests/commit_search.rs::graph_filter_search__a_commit_first_parents_pass_by_stays_over_a_tab_left_at_once`,
+  `e2e_tests/commit_search.rs::graph_filter_search__two_commits_first_parents_pass_by_stay_over_a_refresh`,
   `crates/ctrlgit-core/tests/test_repo.rs::searching_commits_matches_the_text_not_a_pattern`,
   `crates/ctrlgit-ui/src/graph/lanes.rs::the_commits_a_search_found_are_dots_in_one_lane_without_lines`,
   `crates/ctrlgit-core/tests/history_pages.rs::a_message_search_has_no_cursor_and_the_end_of_the_history_none_either`,
@@ -554,7 +606,11 @@ Acceptance:
 - [ ] With the funnel on, every row is in lane 0 with no line, and `base` (not matching) is gone.
 - [ ] With a found commit selected, a refresh keeps it; `Esc` brings every commit back, that one selected and in view.
 - [ ] With the diff of a change open, a stage and a commit of the terminal's leave the diff and the funnel open.
-- [ ] A search runs one `git log`, however fast the word was typed; `Esc` during it ends that git.
+- [ ] A word typed is one search, however fast, and runs no git; where git reads the history, `Esc` during it ends that git.
+- [ ] A word that 2 700 commits have shows *1 of 2700* and lists 500; at the end of the list, the next 500.
+- [ ] With the funnel on, a commit from a terminal that matches is listed first, and no search starts again.
+- [ ] With one branch shown alone and a commit in its middle among those found, a tag put on it leaves it there.
+- [ ] A stage with a search under way shows at once, and the search goes on.
 - [ ] A thousand refs in scope go on git's standard input, not the command line.
 - [ ] Rows read between the press on the funnel and its release leave the click to the funnel.
 
@@ -592,6 +648,52 @@ Acceptance:
 - [ ] *View: Clear Path Filter from Graph* without a filter says *The graph is not filtered by a path*.
 - [ ] A repository tab left filtered is read filtered when shown again.
 
+### `graph.from-commit` — Show the graph from a commit
+
+Shows one commit and what comes before it, wherever it is in the history, so that a commit of years ago is seen with
+its branches and merges without loading the commits after it.
+
+- **Kind**: View
+- **Function**: `Scope::From` in `ctrlgit_core::repo::refresh_repo_state` (`crates/ctrlgit-core/src/repo.rs`).
+- **Implemented in**: `CtrlGitApp::show_graph_from`, `show_whole_graph`, `show_in_graph` and
+  `render_from_commit_banner` (`app/graph_jump.rs`).
+- **Entry points**: *Show Graph From Here* in the menu of a commit, of a branch and of a reflog entry, a lost commit too;
+  *Show in Graph* and the like, for a commit the pages can't reach (`graph.load-more`); the palette.
+- **Commands**: `PaletteCommand::ShowGraphFromCommit` (*View: Show Graph From the Selected Commit*, the one
+  checked out when none is) and `PaletteCommand::ShowWholeGraph` (*View: Show the Whole Graph*).
+- **Offered when**: always on a commit; the palette needs one in the repository.
+- **Plan**: in process, or `git log … --stdin` with the commit on standard input: what `git log <commit>` lists, in pages.
+  `--first-parent` with `graph.first-parent`.
+- **Thread**: *background* (the refresh thread), paged as `graph.load-more`.
+- **After**: the commit is the first row, selected; a bar says *Graph from a commit:* *<hash> (<subject>) and what comes
+  before it: not what came after, nor the other branches* (*reading <hash> and what comes before it…* until it is there), with
+  **Show the Whole Graph**. The WIP row shows only from
+  `HEAD`. Solo, the hidden refs and the path filter wait, their banners away; choosing solo or a path leaves this view. The funnel
+  searches what is shown. **Show the Whole Graph**, `Esc` (after a diff, a search and a selection of several) and the
+  palette bring back the graph as it was, on the row it was on; the commit selected stays so, also where that graph lacks
+  it. Kept per repository tab for the session, not saved.
+- **Refuses**: the palette: *The repository has no commit yet*; *The graph is not shown from a commit*. The commit is in
+  the repository no more: *<hash> is no longer in the repository; showing the whole graph*.
+- **Uses**: `graph.load-more`, `graph.first-parent`, `graph.solo`, `graph.hide-ref`, `graph.path-filter`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph_jump.rs::graph_from_commit__shows_what_comes_before_it_and_goes_back_where_it_was`,
+  `graph_jump.rs::graph_from_commit__solo_and_the_path_filter_come_back_after`,
+  `graph_jump.rs::graph_from_commit__a_commit_found_far_down_is_shown_with_what_comes_before_it`,
+  `graph_jump.rs::graph_from_commit__show_in_graph_goes_back_to_the_whole_graph_for_a_commit_after_it`,
+  `graph_jump.rs::graph_from_commit__the_commit_chosen_stays_on_the_way_back`,
+  `graph_jump.rs::graph_from_commit__from_a_commit_found_it_goes_back_where_the_graph_was`,
+  `graph_jump.rs::graph_from_commit__its_commits_are_not_the_whole_graph_when_that_is_unread`,
+  `graph_jump.rs::graph_from_commit__a_commit_pruned_brings_the_whole_graph_back`,
+  `graph_jump.rs::graph_from_commit__each_view_of_the_graph_comes_back_with_its_tab`.
+
+Acceptance:
+
+- [ ] *Show Graph From Here* on `main~400` lists what `git log main~400` lists, `main~400` first and selected.
+- [ ] **Show the Whole Graph** brings back the rows loaded before, on the row that was on top.
+- [ ] In solo, going there and back leaves solo on; with a path filter, its banner is away meanwhile and `Esc` comes back to it.
+- [ ] From a lost commit of the reflog, **Show the Whole Graph** leaves that commit selected.
+- [ ] *Show in Graph* on a commit found 1 200 000 commits down shows the graph from it, without the rows above it.
+- [ ] Another repository's tab and back: the graph is still from that commit.
+
 ### `graph.first-parent` — First-parent history
 
 Shows only each branch's own line and its merges, as `git log --first-parent`, so that a main branch fed by pull
@@ -607,8 +709,8 @@ requests reads as one merge per pull request.
 - **Commands**: `PaletteCommand::ToggleFirstParent` (*View: Toggle First-Parent History (git log --first-parent)*, with
   its On / Off state).
 - **Offered when**: a repository is open; the palette also needs a commit.
-- **Plan**: in-process walk following first parents, or `git log … --first-parent …`; applies to the path filter, not
-  to the funnel search.
+- **Plan**: in-process walk following first parents, or `git log … --first-parent …`; applies to the path filter and
+  to the graph from a commit, not to the funnel search.
 - **Thread**: *background* (the refresh thread); the setting is saved at once.
 - **Danger**: None, it changes only what the graph shows.
 - **Undo**: turn it off again; `undo.undo` does not count it.
@@ -620,6 +722,7 @@ requests reads as one merge per pull request.
   settings reset).
 - **Uses**: `graph.lanes`, `settings.save`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_the_graph_shows_the_first_parent_history_from_the_view_menu_and_the_palette`,
+  `e2e_tests/graph_jump.rs::graph_first_parent__a_tab_left_before_it_is_read_comes_back_with_it`,
   `crates/ctrlgit-core/tests/history_pages.rs::a_first_parent_history_gives_git_log_first_parent_and_its_pages_the_full_reads`,
   `crates/ctrlgit-ui/src/graph/lanes.rs::a_first_parent_history_draws_its_merges_without_a_lane_for_what_they_merged`.
 
@@ -785,7 +888,8 @@ The menu of a commit's row: the actions of the other areas on that commit, or on
   here...* (`rebase.interactive`), *Drop Commit...* (red, `rebase.drop-commits`), fixup, squash and autosquash
   (`rebase.` area); *Compare with HEAD*, *Compare with Working Tree* (`compare.two-commits`); *Git Bisect* ▸
   (`bisect.start`); *Export Commit* ▸ (`patch.export`, `patch.export-archive`), *Search Code at This Commit…*
-  (`history.search-code`); *Copy Commit Hash (SHA)*, *Copy Commit Message* (the whole message), *Copy Subject*; *Open
+  (`history.search-code`), *Show in Graph* on a commit a search found (`graph.load-more`), *Show Graph From Here*
+  (`graph.from-commit`); *Copy Commit Hash (SHA)*, *Copy Commit Message* (the whole message), *Copy Subject*; *Open
   Commit on <service>*, *Copy Commit Link* (`forge.open-commit`, the same name as the commit's card and the palette);
   then, last: **Branches on This Commit** ▸ with *Rename Branch '<b>'…* and *Delete Branch '<b>'…* for each local
   branch (no delete for the one checked out; `branch.rename`, `branch.delete`), *Delete All N Local Branches…* with two

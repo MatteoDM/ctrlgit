@@ -1523,6 +1523,10 @@ pub enum GraphAction {
     CopyCommitLink(String),
     /// Search the files of this commit (`git grep`).
     SearchCode(String),
+    /// From the commits a search found: this one among the others of the graph.
+    ShowInGraph(String),
+    /// The graph of this commit and what comes before it.
+    ShowGraphFrom(String),
     /// Edit the message of a commit of the checked-out branch.
     RewordCommit(String),
     /// Edit the messages of several commits of the current branch in the rebase editor.
@@ -1651,6 +1655,8 @@ pub struct GraphCanvasState {
     pub stashes_by_hash: HashMap<String, Vec<Stash>>,
     pub worktrees_by_hash: HashMap<String, Vec<Worktree>>,
     pub scroll_to_hash: Option<String>,
+    /// The wheel or the trackpad moved the view, since the app last looked.
+    pub scrolled_by_hand: bool,
     pub current_scroll_y: f32,
     /// The scroll position to put the graph at on the next frame (back on a repository).
     pub pending_scroll_y: Option<f32>,
@@ -1663,6 +1669,9 @@ pub struct GraphCanvasState {
     /// repository had when it was left and one page more. A commit gone meanwhile (its branch
     /// deleted, rebased, reset) would otherwise have every page of the history read for it.
     pub pending_top_rows: usize,
+    /// `pending_top` is of the whole graph: the rows from a commit down, drawn until that is read, do
+    /// not tell where it is.
+    pub pending_top_of_the_whole: bool,
     /// The repository whose graph was drawn last and whether it had the row of the changes:
     /// kept over the refreshes that drop the cache, to keep the commits in place when that row
     /// comes or goes.
@@ -1825,10 +1834,12 @@ impl Default for GraphCanvasState {
             stashes_by_hash: HashMap::new(),
             worktrees_by_hash: HashMap::new(),
             scroll_to_hash: None,
+            scrolled_by_hand: false,
             current_scroll_y: 0.0,
             pending_scroll_y: None,
             pending_top: None,
             pending_top_rows: 0,
+            pending_top_of_the_whole: false,
             wip_drawn: (String::new(), false),
             target_scroll_y: None,
             scroll_anim_start_y: 0.0,
@@ -2848,6 +2859,23 @@ pub fn render_graph_canvas(
         // Column headers over nothing explain nothing: a repository without commits yet, or
         // a filter that leaves none to list.
         ui.add_space((ui.available_height() * 0.3).max(16.0));
+        // A search that has found nothing yet, back on its tab.
+        if let Some(search) = repo.search.as_ref().filter(|search| search.running) {
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    egui::RichText::new("Searching the whole history…")
+                        .font(font_heading())
+                        .color(text_primary()),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    egui::RichText::new(format!("{} commits looked at", search.walked))
+                        .font(font_small())
+                        .color(text_muted()),
+                );
+            });
+            return requested_action;
+        }
         // Or a history that can't be read, which is not an empty one.
         let unread = repo.unread(RepoPart::History);
         let title = match unread {
@@ -2888,6 +2916,9 @@ pub fn render_graph_canvas(
         state.target_scroll_y = None;
         state.scroll_anim_start_time = None;
         state.reveal_lane_of_row = None;
+        // Nor does the view jump away later, when a page brings the commit it was to go to.
+        state.scroll_to_hash = None;
+        state.scrolled_by_hand = true;
     }
 
     // 2. Start new animated jump when scroll_to_hash is set
@@ -2939,7 +2970,9 @@ pub fn render_graph_canvas(
     if user_scrolled || state.target_scroll_y.is_some() {
         state.pending_top = None;
     }
-    if let Some((hash, within)) = &state.pending_top {
+    let of_another_graph =
+        state.pending_top_of_the_whole && crate::branch_menu::shown_from(repo).is_some();
+    if let Some((hash, within)) = (state.pending_top.as_ref()).filter(|_| !of_another_graph) {
         if let Some(&index) = state.hash_to_idx.get(hash) {
             state.pending_scroll_y = Some((index + extra_wip_rows) as f32 * ROW_HEIGHT + within);
             state.pending_top = None;
@@ -2952,7 +2985,7 @@ pub fn render_graph_canvas(
                 repo.rows.len(),
                 state.pending_top_rows
             ));
-        } else {
+        } else if repo.search.as_ref().is_none_or(|search| !search.running) {
             state.pending_top = None;
         }
     }
@@ -3914,6 +3947,20 @@ pub fn render_graph_canvas(
                         .clicked()
                     {
                         requested_action = Some(GraphAction::SearchCode(row.hash.clone()));
+                        crate::popup::close(ui);
+                    }
+                    if crate::graph::full_layout::search_results(repo)
+                        && ui.button(crate::app::SHOW_IN_GRAPH_ITEM).clicked()
+                    {
+                        requested_action = Some(GraphAction::ShowInGraph(row.hash.clone()));
+                        crate::popup::close(ui);
+                    }
+                    if ui
+                        .button(crate::app::SHOW_GRAPH_FROM_HERE_ITEM)
+                        .on_hover_text(crate::app::FROM_HERE_HOVER)
+                        .clicked()
+                    {
+                        requested_action = Some(GraphAction::ShowGraphFrom(row.hash.clone()));
                         crate::popup::close(ui);
                     }
                     ui.separator();

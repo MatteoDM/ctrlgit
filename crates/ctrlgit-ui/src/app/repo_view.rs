@@ -21,6 +21,10 @@ pub(super) struct RepoView {
     graph_search_filter: bool,
     graph_path_filter: Option<String>,
     solo_ref: Option<String>,
+    /// The commit the graph was shown from (`app/graph_jump.rs`).
+    place: super::graph_jump::GraphPlace,
+    /// How many of the commits a search found were listed.
+    found_listed: usize,
     graph_scroll_y: f32,
     /// How far the lanes were scrolled sideways (`GraphCanvasState::graph_scroll_x`).
     graph_scroll_x: f32,
@@ -90,6 +94,8 @@ impl Default for RepoView {
             graph_search_filter: false,
             graph_path_filter: None,
             solo_ref: None,
+            place: Default::default(),
+            found_listed: 0,
             graph_scroll_y: 0.0,
             graph_scroll_x: 0.0,
             graph_top: None,
@@ -214,9 +220,10 @@ impl CtrlGitApp {
             HashSet::new()
         };
         let changes = repo.changes > 0 || repo.operation.is_some();
-        let held = (self.selected_hashes.iter())
-            .find(|hash| self.is_held_elsewhere(hash))
-            .cloned();
+        let held: HashSet<String> = (self.selected_hashes.iter())
+            .filter(|hash| self.is_held_elsewhere(hash))
+            .cloned()
+            .collect();
         self.selected_hashes.retain(|hash| match hash.as_str() {
             "WORKTREE" => changes,
             // Not among the commits a filter shows is not gone.
@@ -225,7 +232,7 @@ impl CtrlGitApp {
                     || rows.contains(hash)
                     || repo.has_more
                     || repo.filter.is_some()
-                    || held.as_deref() == Some(hash)
+                    || held.contains(hash)
             }
         });
         if self.selected_hashes.len() != before || self.selected_hashes.len() > 1 {
@@ -238,6 +245,10 @@ impl CtrlGitApp {
 
     fn take_repo_view(&mut self) -> RepoView {
         let chosen = self.take_the_chosen();
+        let found_listed = match self.graph_filter_active() {
+            true => self.listed_of_the_found(),
+            false => 0,
+        };
         let inspector = &mut self.inspector_state;
         // The place in the history of its messages does not follow to the next one.
         inspector.history_pos = None;
@@ -250,6 +261,8 @@ impl CtrlGitApp {
             graph_search_filter: self.graph_search_filter,
             graph_path_filter: self.graph_path_filter.take(),
             solo_ref: self.solo_ref.take(),
+            place: std::mem::take(&mut self.graph_place),
+            found_listed,
             graph_scroll_y: self.graph_state.current_scroll_y,
             graph_scroll_x: self.graph_state.graph_scroll_x,
             graph_top: None,
@@ -332,11 +345,15 @@ impl CtrlGitApp {
         self.graph_search_ahead = None;
         self.graph_state.search_matches = None;
         self.graph_path_filter = view.graph_path_filter;
+        self.forget_the_jump();
+        self.graph_place = view.place;
         self.restore_the_search(view.chosen);
+        self.graph_funnel.listed_before = view.found_listed;
         self.solo_ref = view.solo_ref;
         self.graph_state.current_scroll_y = view.graph_scroll_y;
         self.graph_state.pending_scroll_y = Some(view.graph_scroll_y);
         self.graph_state.pending_top = view.graph_top;
+        self.graph_state.pending_top_of_the_whole = false;
         // Clamped to the lanes of this repository's rows once they are drawn.
         self.graph_state.graph_scroll_x = view.graph_scroll_x;
         self.graph_state.lanes_in_view = 0;

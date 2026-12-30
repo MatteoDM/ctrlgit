@@ -23,6 +23,31 @@ pub fn git() -> Command {
     command
 }
 
+/// The rows a search of the whole history finds for `query`, in the graph `scope` leaves.
+pub fn found(
+    root: &str,
+    query: &str,
+    scope: Option<&ctrlgit_core::types::Scope>,
+) -> (
+    Vec<ctrlgit_core::types::Row>,
+    ctrlgit_core::history_search::SearchAnswer,
+) {
+    let config = ctrlgit_core::CtrlGitConfig::default();
+    let state = ctrlgit_core::repo::assemble_repo_state(root, 10, None, scope, &config)
+        .expect("read the repository");
+    let mut rows = Vec::new();
+    let answer = ctrlgit_core::history_search::search(
+        root,
+        &ctrlgit_core::CommitSearchQuery::parse(query),
+        &ctrlgit_core::repo::GraphView::of(&state),
+        usize::MAX,
+        &std::sync::atomic::AtomicBool::new(false),
+        &mut |found| rows.extend(found.rows),
+    )
+    .expect("search");
+    (rows, answer)
+}
+
 /// Makes `command` (a `git`) read neither the system nor the user's global configuration.
 pub fn isolated(command: &mut Command) -> &mut Command {
     command

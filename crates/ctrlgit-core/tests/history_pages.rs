@@ -243,6 +243,7 @@ fn assert_pages_match_full_reads_with(
                 rows,
                 has_more,
                 cursor,
+                ..
             } => {
                 state.rows.extend(rows);
                 state.has_more = has_more;
@@ -372,13 +373,6 @@ fn a_first_parent_history_gives_git_log_first_parent_and_its_pages_the_full_read
                 &stash
             ])
         );
-        // A message search lists what it finds in the whole history.
-        let search = Filter::Message {
-            query: "feature/a 2".to_string(),
-            path: None,
-        };
-        let found = full_read_with(&repo, 1000, Some(&search), Some(&Scope::Current), &config);
-        assert!(!found.first_parent);
         // With git each full read compared is a refresh of a dozen processes: one size there.
         let pages: &[(usize, &[usize])] = if in_process {
             &[(3, &[2, 5]), (7, &[4])]
@@ -530,6 +524,7 @@ fn a_child_further_from_its_parent_than_the_lookahead_reads_the_history_again() 
                     rows,
                     has_more,
                     cursor,
+                    ..
                 } => {
                     state.rows.extend(rows);
                     state.has_more = has_more;
@@ -616,8 +611,9 @@ fn a_message_search_has_no_cursor_and_the_end_of_the_history_none_either() {
         query: "main".to_string(),
         path: None,
     };
+    // What it finds is looked for apart (`history_search`): a refresh reads no commit for it.
     let state = full_read(&repo, 2, Some(&search), None);
-    assert!(state.history.is_none());
+    assert!(state.history.is_none() && state.rows.is_empty() && !state.has_more);
     let all = full_read(&repo, 1000, None, None);
     assert!(!all.has_more);
     assert!(all.history.is_none());
@@ -666,12 +662,8 @@ fn a_muted_scope_walks_the_branches_there_are_now_not_the_ones_it_was_chosen_on(
             !hashes.contains(&only_on_b.as_str()),
             "the muted branch is not"
         );
-        let search = Filter::Message {
-            query: "main".to_string(),
-            path: None,
-        };
-        let found = full_read(&repo, 200, Some(&search), Some(&muted));
-        assert!(!found.rows.is_empty(), "in process {in_process}");
+        let (found, _) = common::found(repo.root(), "main", Some(&muted));
+        assert!(!found.is_empty(), "in process {in_process}");
         let state = full_read(&repo, 200, None, Some(&solo));
         assert!(state.rows.len() > 20, "in process {in_process}");
     }
@@ -1026,6 +1018,7 @@ fn load_in_pages_and_compare(
                 rows: page,
                 has_more,
                 cursor,
+                ..
             } => {
                 state.rows.extend(page);
                 state.has_more = has_more;
@@ -1384,12 +1377,8 @@ fn a_thousand_refs_in_a_search_or_a_muted_scope_go_on_gits_standard_input() {
     for in_process in [true, false] {
         inproc::set_enabled(in_process);
         clear_git_command_log();
-        let search = Filter::Message {
-            query: "release-candidate".to_string(),
-            path: None,
-        };
-        let found = full_read(&repo, 3000, Some(&search), None);
-        assert_eq!(found.rows.len(), 1000, "in process {in_process}");
+        let (found, _) = common::found(repo.root(), "release-candidate", None);
+        assert_eq!(found.len(), 1000, "in process {in_process}");
         assert!(
             longest_command_line(&repo) < 24_000,
             "in process {in_process}: {}",
@@ -1411,12 +1400,8 @@ fn a_thousand_refs_in_a_search_or_a_muted_scope_go_on_gits_standard_input() {
         clear_git_command_log();
         let graph = full_read(&repo, 3000, None, Some(&muted));
         assert_eq!(graph.rows.len(), 1000, "in process {in_process}");
-        let search = Filter::Message {
-            query: "commit 00099".to_string(),
-            path: None,
-        };
-        let found = full_read(&repo, 3000, Some(&search), Some(&muted));
-        assert_eq!(found.rows.len(), 1, "in process {in_process}");
+        let (found, _) = common::found(repo.root(), "commit 00099", Some(&muted));
+        assert_eq!(found.len(), 1, "in process {in_process}");
         assert!(
             longest_command_line(&repo) < 24_000,
             "in process {in_process}: {}",
@@ -1472,6 +1457,7 @@ fn page_through(repo: &TestRepo) -> Vec<String> {
                 rows,
                 has_more,
                 cursor,
+                ..
             } => {
                 state.rows.extend(rows);
                 state.has_more = has_more;
@@ -1683,17 +1669,9 @@ fn graph_show__rows_are_utf8_whatever_i18n_log_output_encoding_says() {
             "in process: {in_process}"
         );
         assert_eq!(row.description, "Corps écrit", "in process: {in_process}");
-        let found = full_read(
-            &repo,
-            10,
-            Some(&Filter::Message {
-                query: "déjà".into(),
-                path: None,
-            }),
-            None,
-        );
-        assert_eq!(found.rows.len(), 1, "in process: {in_process}");
-        assert_eq!(found.rows[0].subject, subject, "in process: {in_process}");
+        let (found, _) = common::found(repo.root(), "déjà", None);
+        assert_eq!(found.len(), 1, "in process: {in_process}");
+        assert_eq!(found[0].subject, subject, "in process: {in_process}");
     }
     inproc::set_enabled(true);
     let root = repo.root();

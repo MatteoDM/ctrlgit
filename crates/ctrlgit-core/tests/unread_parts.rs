@@ -222,12 +222,17 @@ fn repo_refresh__a_part_git_cannot_read_is_named_not_empty() {
             damage(&repo);
             let state = repo.state();
             for part in *parts {
-                let unread = state
-                    .unread(*part)
+                // The history in process: the commits down to the one lost are read.
+                let unread = (state.unread.iter())
+                    .find(|unread| unread.part == *part)
                     .unwrap_or_else(|| panic!("{case}: {part:?} not among {:?}", state.unread));
                 assert!(!unread.why.is_empty(), "{case}: no reason");
             }
-            let first = &state.unread(parts[0]).unwrap().why;
+            if *name == "history" {
+                assert_eq!(state.rows.is_empty(), !in_process, "{case}");
+            }
+            let first = state.unread.iter().find(|unread| unread.part == parts[0]);
+            let first = &first.unwrap().why;
             assert!(first.contains(why), "{case}: {first}");
             assert!(!first.starts_with("Git error"), "{case}: {first}");
             for part in unread_parts(&state) {
@@ -640,19 +645,9 @@ fn graph_solo__a_damaged_branch_does_not_show_the_history_of_another() {
     assert_eq!(state.rows.len(), 1);
     assert_eq!(state.rows[0].hash, first);
     // Nor what a search finds there.
-    let found = assemble_repo_state(
-        repo.root(),
-        100,
-        Some(&ctrlgit_core::types::Filter::Message {
-            query: "second".into(),
-            path: None,
-        }),
-        Some(&scope),
-        &CtrlGitConfig::default(),
-    )
-    .expect("the search");
-    assert!(found.rows.is_empty(), "{:?}", found.rows);
-    assert!(found.search.expect("its end").error.is_some());
+    let (found, answer) = common::found(repo.root(), "second", Some(&scope));
+    assert!(found.is_empty(), "{found:?}");
+    assert!(answer.error.is_some());
     // The branch is sound and its remote branch is not: its history is read.
     let repo = Repo::full("solo_upstream");
     repo.git(&["update-ref", "refs/remotes/origin/other", "other"]);

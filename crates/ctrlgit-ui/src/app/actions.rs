@@ -737,6 +737,7 @@ impl CtrlGitApp {
                 }
             }
             BranchAction::ExitSolo => self.set_solo(None),
+            BranchAction::ShowGraphFrom(hash) => self.show_graph_from(hash),
             BranchAction::ToggleMute(branch) => {
                 if self.muted_branches.contains(&branch) {
                     self.muted_branches.remove(&branch);
@@ -1332,6 +1333,7 @@ impl CtrlGitApp {
                 .messages(&self.repo_root)
                 .is_empty(),
             first_parent: self.first_parent_history(),
+            from_a_commit: self.graph_place.from.is_some(),
             line_history: self.line_history_target().err(),
             blame_unavailable: self.blame_on_screen().err(),
             blame_shown: self.blame_shown(),
@@ -2412,6 +2414,8 @@ impl CtrlGitApp {
             PaletteCommand::ToggleFirstParent => {
                 self.set_first_parent_history(!self.first_parent_history());
             }
+            PaletteCommand::ShowGraphFromCommit => self.show_graph_from_the_selected(),
+            PaletteCommand::ShowWholeGraph => self.show_whole_graph(),
             PaletteCommand::ShowLineHistory => self.show_selected_lines_history(),
             PaletteCommand::CheckForUpdates => self.check_for_updates(),
             PaletteCommand::PerformanceReport => self.start_perf_report(),

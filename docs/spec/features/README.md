@@ -1,6 +1,6 @@
 # The catalog of features
 
-Every feature, one card each, 337 in all. The template and the rules of the cards are in the
+Every feature, one card each, 338 in all. The template and the rules of the cards are in the
 feature contract. This index is written by `catalog.py --index`: change a status here in the commit that
 earns it, and run the script again after adding or renaming a card; the statuses are kept. A card with a
 **Differs** line is *Differs*; when the line goes, it becomes *Documented*. The milestone is the roadmap's.
@@ -19,7 +19,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [conflict.md](conflict.md) | Conflicts | 12 |
 | [diff.md](diff.md) | Diff | 26 |
 | [forge.md](forge.md) | A repository's hosting service | 5 |
-| [graph.md](graph.md) | Commit graph | 16 |
+| [graph.md](graph.md) | Commit graph | 17 |
 | [history.md](history.md) | A file through time | 7 |
 | [hooks.md](hooks.md) | Git hooks | 5 |
 | [large-repo.md](large-repo.md) | Very large repositories | 12 |
@@ -247,10 +247,11 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`graph.columns`](graph.md#graphcolumns--columns-and-splitters) | Columns and splitters | View | — | Documented |
 | [`graph.lane-scroll`](graph.md#graphlane-scroll--scroll-the-lanes-sideways) | Scroll the lanes sideways | View | — | Documented |
 | [`graph.avatars`](graph.md#graphavatars--author-avatars-in-the-graph) | Author avatars in the graph | View | — | Documented |
-| [`graph.load-more`](graph.md#graphload-more--load-more-history) | Load more history | Read | M7 | Differs |
+| [`graph.load-more`](graph.md#graphload-more--load-more-history) | Load more history | Read | M7 | Documented |
 | [`graph.find`](graph.md#graphfind--find-commits-in-the-graph) | Find commits in the graph | View | — | Documented |
 | [`graph.filter-search`](graph.md#graphfilter-search--show-only-the-matching-commits) | Show only the matching commits | Read | — | Documented |
 | [`graph.path-filter`](graph.md#graphpath-filter--filter-the-graph-by-a-path) | Filter the graph by a path | View | — | Documented |
+| [`graph.from-commit`](graph.md#graphfrom-commit--show-the-graph-from-a-commit) | Show the graph from a commit | View | — | Documented |
 | [`graph.first-parent`](graph.md#graphfirst-parent--first-parent-history) | First-parent history | Operation | — | Documented |
 | [`graph.solo`](graph.md#graphsolo--solo-a-branch) | Solo a branch | View | M4 | Differs |
 | [`graph.hide-ref`](graph.md#graphhide-ref--hide-a-branch-tag-or-stash) | Hide a branch, tag or stash | Operation | — | Documented |
@@ -267,7 +268,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`history.blame-age`](history.md#historyblame-age--blame-age-colours) | Blame age colours | Derivation | — | Documented |
 | [`history.file-as-committed`](history.md#historyfile-as-committed--the-file-as-a-commit-has-it) | The file as a commit has it | View | M4 | Differs |
 | [`history.files-tab`](history.md#historyfiles-tab--the-files-tab) | The Files tab | View | M6 | Documented |
-| [`history.search-code`](history.md#historysearch-code--search-code-at-a-commit) | Search code at a commit | View | M7 | Differs |
+| [`history.search-code`](history.md#historysearch-code--search-code-at-a-commit) | Search code at a commit | View | M7 | Documented |
 
 ## Git hooks
 

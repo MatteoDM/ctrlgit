@@ -21,7 +21,7 @@
 use super::inproc::{InprocResult, err};
 use gix::ObjectId;
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap};
 
 /// git's `SLOP`: how many commits the walk still takes once only uninteresting ones are queued.
 const SLOP: u32 = 5;
@@ -72,12 +72,91 @@ pub(crate) fn rev_list(
         .chain(hidden.iter().map(|id| (*id, UNINTERESTING)))
         .collect();
     let cache = repo.commit_graph_if_enabled().ok().flatten();
-    match Walk::new(repo, cache.as_ref()).run(&start, cap)? {
+    match Walk::new(repo, cache.as_ref()).run(&start, cap, &|| false)? {
         None => Ok(Walked::MoreThan(cap.unwrap_or_default())),
         Some(taken) => Ok(Walked::Commits(
             taken.into_iter().map(|(id, _)| id).collect(),
         )),
     }
+}
+
+/// Where the dates of a history go backwards: a commit dated before a parent (a clock behind, or a
+/// parent of a clock ahead) leaves the seconds between the two here, joined with those of the
+/// others they touch.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Skews(BTreeMap<i64, i64>);
+
+impl Skews {
+    /// Of a history whose dates are not known.
+    pub fn everywhere() -> Self {
+        Self(BTreeMap::from([(i64::MIN, i64::MAX)]))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// A commit of the date `child` has a parent of the date `parent`.
+    pub fn note(&mut self, child: i64, parent: i64) {
+        if parent <= child {
+            return;
+        }
+        let (mut low, mut high) = (child, parent);
+        while let Some((&from, &to)) = self.0.range(..=high).next_back()
+            && to >= low
+        {
+            self.0.remove(&from);
+            (low, high) = (low.min(from), high.max(to));
+        }
+        self.0.insert(low, high);
+    }
+
+    /// The oldest date there can be on the way to a commit of `date` from one dated after it.
+    pub fn on_the_way_to(&self, date: i64) -> i64 {
+        match self.0.range(..date).next_back() {
+            Some((&from, &to)) if to >= date => from,
+            _ => date,
+        }
+    }
+}
+
+/// What [`rev_list_skewed`] found, in the order of the walk.
+#[derive(Debug, Default)]
+pub(crate) struct Between {
+    pub commits: Vec<ObjectId>,
+    /// The commits both sides have are walked in the same order from either, and each found is
+    /// dated after its parents.
+    pub in_order: bool,
+}
+
+/// [`rev_list`] that a clock behind can't fool. git stops looking for what `hidden` reach once the
+/// commits left are older than those taken: where six or more commits of the history are dated
+/// before their parents, it gives commits as not hidden that are. `skews` says where that is in the
+/// history of `hidden`: the walk goes on past them, there only.
+pub(crate) fn rev_list_skewed(
+    repo: &gix::Repository,
+    tips: &[ObjectId],
+    hidden: &[ObjectId],
+    skews: &Skews,
+    stopped: &dyn Fn() -> bool,
+) -> InprocResult<Between> {
+    let start: Vec<(ObjectId, u8)> = tips
+        .iter()
+        .map(|id| (*id, 0))
+        .chain(hidden.iter().map(|id| (*id, UNINTERESTING)))
+        .collect();
+    let mut walk = Walk::new(repo, None);
+    walk.skews = Some(skews);
+    let taken = walk.run(&start, None, stopped)?.unwrap_or_default();
+    let before_a_parent = |id: &ObjectId| {
+        let own = walk.date(id);
+        (walk.parents(id).iter()).any(|parent| walk.date(parent) > own)
+    };
+    Ok(Between {
+        in_order: !taken.iter().any(|(id, _)| before_a_parent(id))
+            && !walk.hidden_come_later(tips, hidden),
+        commits: taken.into_iter().map(|(id, _)| id).collect(),
+    })
 }
 
 /// How many commits `ours` has that `theirs` hasn't, and the other way round, as git counts
@@ -103,7 +182,7 @@ pub(crate) fn ahead_behind(
         .chain([(ours, LEFT), (theirs, 0)])
         .collect();
     let taken = Walk::new(repo, cache.as_ref())
-        .run(&start, None)?
+        .run(&start, None, &|| false)?
         .ok_or("a walk without a cap stopped")?;
     let left = taken.iter().filter(|(_, flags)| flags & LEFT != 0).count();
     Ok((left, taken.len() - left))
@@ -118,6 +197,10 @@ struct Walk<'repo, 'cache> {
     inserted: u64,
     /// How many queued commits are not uninteresting (git's `everybody_uninteresting`).
     interesting_queued: usize,
+    /// Where the walk looks for hidden commits further than git's ([`rev_list_skewed`]).
+    skews: Option<&'cache Skews>,
+    /// With `skews`, the commits taken as interesting, those found to be hidden afterwards too.
+    taken_first: Vec<ObjectId>,
 }
 
 impl<'repo, 'cache> Walk<'repo, 'cache> {
@@ -129,6 +212,8 @@ impl<'repo, 'cache> Walk<'repo, 'cache> {
             queue: BinaryHeap::new(),
             inserted: 0,
             interesting_queued: 0,
+            skews: None,
+            taken_first: Vec::new(),
         }
     }
 
@@ -137,6 +222,7 @@ impl<'repo, 'cache> Walk<'repo, 'cache> {
         &mut self,
         given: &[(ObjectId, u8)],
         cap: Option<usize>,
+        stopped: &dyn Fn() -> bool,
     ) -> InprocResult<Option<Vec<(ObjectId, u8)>>> {
         // `setup_revisions`: the flags of every revision given, a hidden one uninteresting even
         // when also given as a tip.
@@ -167,6 +253,9 @@ impl<'repo, 'cache> Walk<'repo, 'cache> {
         let mut date = i64::MAX;
         let mut taken = Vec::new();
         while let Some((commit_date, _, id)) = self.queue.pop() {
+            if stopped() {
+                return Err("stopped".into());
+            }
             let node = self.node(id);
             node.flags &= !QUEUED;
             if node.flags & UNINTERESTING == 0 {
@@ -181,8 +270,14 @@ impl<'repo, 'cache> Walk<'repo, 'cache> {
                 }
                 break;
             }
-            date = commit_date;
+            date = match self.skews {
+                Some(skews) => date.min(skews.on_the_way_to(commit_date)),
+                None => commit_date,
+            };
             taken.push(id);
+            if self.skews.is_some() {
+                self.taken_first.push(id);
+            }
             if let Some(cap) = cap
                 && taken.len() > cap
             {
@@ -199,6 +294,56 @@ impl<'repo, 'cache> Walk<'repo, 'cache> {
                 })
                 .collect(),
         ))
+    }
+
+    /// Whether a commit both sides have is come to from `hidden` alone later than its date says: every
+    /// way to it goes by one dated before it. From `tips` too, it was in its place.
+    fn hidden_come_later(&self, tips: &[ObjectId], hidden: &[ObjectId]) -> bool {
+        let is_hidden = |id: &ObjectId| {
+            (self.nodes.get(id)).is_some_and(|node| node.flags & UNINTERESTING != 0)
+        };
+        let mut both: Vec<(i64, ObjectId)> = (self.taken_first.iter())
+            .flat_map(|id| self.parents(id))
+            .chain(tips.iter().copied())
+            .filter(is_hidden)
+            .filter_map(|id| Some((self.date(&id)?, id)))
+            .collect();
+        both.sort_unstable();
+        both.dedup();
+        // When the walk of `hidden` comes to each: the oldest date on the best way there.
+        let mut come = gix::hashtable::HashMap::<ObjectId, i64>::default();
+        let start = hidden.iter().filter_map(|id| Some((self.date(id)?, *id)));
+        let mut queue: BinaryHeap<(i64, ObjectId)> = start.collect();
+        while let Some((when, id)) = queue.pop() {
+            while let Some((date, last)) = both.last()
+                && come.get(last).is_some_and(|come| come >= date)
+            {
+                both.pop();
+            }
+            // The newest of those left has no better way now.
+            let Some((date, _)) = both.last() else {
+                return false;
+            };
+            if when < *date {
+                return true;
+            }
+            if come.contains_key(&id) {
+                continue;
+            }
+            come.insert(id, when);
+            for parent in self.parents(&id) {
+                if let Some(date) = self.date(&parent) {
+                    queue.push((when.min(date), parent));
+                }
+            }
+        }
+        (both.iter()).any(|(date, id)| come.get(id).is_none_or(|come| come < date))
+    }
+
+    /// The date of `id`, when it was read.
+    fn date(&self, id: &ObjectId) -> Option<i64> {
+        let node = self.nodes.get(id)?;
+        node.parsed.as_ref().map(|(date, _)| *date)
     }
 
     fn node(&mut self, id: ObjectId) -> &mut Node {

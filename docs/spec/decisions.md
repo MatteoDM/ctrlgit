@@ -597,6 +597,29 @@ Cost: what is shown may be old, and says so. What acts on a commit by its id goe
 
 *The plan by roots, phase 11, which Matteo put in the 0.37 on 29/12/2026.*
 
+## D36 — The search of the whole history is a job of its own, reads the commits themselves, and never the commit-graph
+
+The funnel's search runs apart from the refresh, on its own threads: it gives what it finds as it goes, counts all of it and
+keeps 32 bytes for each. When the history moves, only what changed is looked at (`history_search::catch_up`). It walks and reads
+the commits in process, and git reads them where the walk would not be git's, for the same comparison.
+
+Why: inside the refresh, the list of changes waited for the search (17 s on the Linux kernel) and every commit or fetch started it
+again. The commit-graph would halve the time (0.81 to 0.39 s on 300 000 commits, 12 to 5 s on the kernel, in a prototype), but the
+first commit found comes later (10 to 95 ms), a search stopped answers later (9 to 692 ms on the kernel), and a file with one
+wrong parent hides commits with no error, which git itself does not notice.
+
+`git rev-list <new> --not <old>` is not enough to know what changed: where six or more commits are dated before their parents (a
+clock behind) it names commits as gone that are not. The search notes where the dates go backwards (`git::inproc_walk::Skews`), the
+walk goes past those places, and where they change the order of other commits the whole history is searched again.
+
+Rejected: git reading the history everywhere (a process, nothing before it ends in order, and other names for the same authors);
+counting only as many as are listed (*2000+* said nothing).
+
+Cost: on the kernel the whole answer takes as long as git's. Two engines are kept equal by
+`graph_filter_search__in_process_and_git_find_the_same_commits`.
+
+*Step 2 of the long history (0.37), 30/12/2026; the prototype's numbers are in `docs/reviews/ANALISI_F1_F6.md`, 3.3.*
+
 ## Open questions
 
 - **Q1** — Why is every HTTP request a `curl` process rather than a Rust HTTP client in the process? Each request pays

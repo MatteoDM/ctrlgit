@@ -248,6 +248,8 @@ pub struct PaletteContext {
     pub has_message_history: bool,
     /// The graph follows only first parents (`ctrlgit.graph.firstParent`).
     pub first_parent: bool,
+    /// The graph is shown from a commit down (`app/graph_jump.rs`).
+    pub from_a_commit: bool,
     /// Whether this repository uses Git LFS is still being read, on a thread.
     pub lfs_unread: bool,
     /// `git-lfs` was found (once, at the first ask: `ops::is_lfs_installed`).
@@ -474,6 +476,8 @@ pub enum PaletteCommand {
     StartMaintenance,
     OpenLargeRepoSettings,
     ToggleFirstParent,
+    ShowGraphFromCommit,
+    ShowWholeGraph,
     SearchCode,
     ShowLineHistory,
     RangeDiffPrevious,
@@ -684,6 +688,8 @@ impl PaletteCommand {
         PaletteCommand::ClearPathFilter,
         PaletteCommand::UnmuteAllBranches,
         PaletteCommand::ToggleFirstParent,
+        PaletteCommand::ShowGraphFromCommit,
+        PaletteCommand::ShowWholeGraph,
         PaletteCommand::SearchCode,
         PaletteCommand::ShowLineHistory,
         PaletteCommand::RangeDiffPrevious,
@@ -1065,6 +1071,8 @@ impl PaletteCommand {
             PaletteCommand::OpenLargeRepoSettings => {
                 "Preferences: Large Repositories (Speed-Ups, Sparse Checkout)"
             }
+            PaletteCommand::ShowGraphFromCommit => "View: Show Graph From the Selected Commit",
+            PaletteCommand::ShowWholeGraph => "View: Show the Whole Graph",
             PaletteCommand::ToggleFirstParent => {
                 "View: Toggle First-Parent History (git log --first-parent)"
             }
@@ -1507,7 +1515,8 @@ impl PaletteCommand {
             StartMaintenance if c.maintenance_on => {
                 Some("Background maintenance already runs on this repository")
             }
-            ToggleFirstParent if !c.has_commits => Some(NO_COMMITS),
+            ToggleFirstParent | ShowGraphFromCommit if !c.has_commits => Some(NO_COMMITS),
+            ShowWholeGraph if !c.from_a_commit => Some("The graph is not shown from a commit"),
             SearchCode if !c.has_commits => Some(NO_COMMITS),
             ShowLineHistory if c.line_history.is_some() => c.line_history,
             ToggleBlame if c.blame_unavailable.is_some() => c.blame_unavailable,
@@ -1659,6 +1668,7 @@ impl PaletteCommand {
             WriteCommitGraph | StartMaintenance => Codicon::Refresh,
             OpenLargeRepoSettings => Codicon::Settings,
             ToggleFirstParent => Codicon::GitMerge,
+            ShowGraphFromCommit | ShowWholeGraph => Codicon::GitCommit,
             SearchCode => Codicon::Search,
             ShowLineHistory => Codicon::History,
             RangeDiffPrevious | RangeDiffUpstream => Codicon::GitCompare,
@@ -2677,6 +2687,7 @@ mod tests {
             conflict_preview_unavailable: None,
             has_message_history: true,
             first_parent: false,
+            from_a_commit: true,
             line_history: None,
             blame_unavailable: None,
             blame_shown: false,

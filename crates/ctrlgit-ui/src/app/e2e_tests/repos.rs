@@ -1084,6 +1084,7 @@ fn e2e_a_repository_left_filtered_is_read_filtered_on_the_way_back() {
             d.app.search_query = subject.clone();
             d.app.graph_search_open = true;
             d.app.graph_search_filter = true;
+            d.app.take_the_search_typed();
             d.app.refresh_state();
             d.run_until("the filtered history", |app| {
                 !app.is_refreshing

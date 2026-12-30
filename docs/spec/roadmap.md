@@ -143,7 +143,7 @@ their counts and a benchmark that fails over their time; RS4 and RS5 are removed
 
 ### Beyond the cards
 
-- `graph.load-more`, the fourteenth card, was done here too; it differs again, on another point, and is in
+- `graph.load-more`, the fourteenth card, was done here too; it differed again, on another point, closed in
   [M7](#m7--the-graph-reaches-every-commit).
 - **Quality**: QA15–QA19 of [quality.md](quality.md) get a test that fails above their budget.
 - **Risks**: RS4, RS5, RS14 (the budgets).
@@ -278,7 +278,8 @@ kept each file's line endings as the guide says. The three patch cards were done
 
 **Goal**: a commit chosen anywhere is reached in the graph, and an action on it is on that commit, loaded or not.
 **Depends on**: step 2 of *La storia lunga* in [`docs/ROADMAP.md`](../ROADMAP.md) (the graph from one commit down).
-**Status**: planned, for 0.37 with that step. Found by the analysis of the long history (2026-12-23, defects D1 and D12).
+**Status**: done (step 2 of the long history, 0.37, 2026-12-30), with the card `graph.from-commit` new beside the two. Found by the
+analysis of the long history (2026-12-23, defects D1 and D12).
 
 ### Features
 
@@ -287,8 +288,8 @@ kept each file's line endings as the guide says. The three patch cards were done
 
 ### Exit criteria
 
-- [ ] *Show in Graph* from a file's history and from *Range-Diff* brings the graph to a commit not loaded, each tested.
-- [ ] *Search Code* from the palette searches the commit selected when it is not loaded, tested.
+- [x] *Show in Graph* from a file's history and from *Range-Diff* brings the graph to a commit not loaded, each tested.
+- [x] *Search Code* from the palette searches the commit selected when it is not loaded, tested.
 
 ## Not planned
 

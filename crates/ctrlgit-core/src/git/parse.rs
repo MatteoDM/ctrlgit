@@ -242,6 +242,8 @@ pub struct ParsedRefs {
     pub branches: Vec<Branch>,
     pub remote_branches: Vec<NamedRef>,
     pub tags: Vec<NamedRef>,
+    /// The commits of the remote references no list shows ([`RepoState::unlisted_tips`]).
+    pub unlisted: Vec<String>,
 }
 
 /// Parses `git for-each-ref --format=REF_FORMAT` output.
@@ -249,6 +251,7 @@ pub fn parse_refs(output: &str) -> ParsedRefs {
     let mut branches = Vec::new();
     let mut remote_branches = Vec::new();
     let mut tags = Vec::new();
+    let mut unlisted = Vec::new();
 
     for line in output.lines() {
         if line.trim().is_empty() {
@@ -303,6 +306,8 @@ pub fn parse_refs(output: &str) -> ParsedRefs {
                     name: remote_name.to_string(),
                     hash,
                 });
+            } else {
+                unlisted.push(hash);
             }
         } else if let Some(tag_name) = refname.strip_prefix("refs/tags/") {
             let tag_hash = if !peeled.is_empty() {
@@ -321,6 +326,7 @@ pub fn parse_refs(output: &str) -> ParsedRefs {
         branches,
         remote_branches,
         tags,
+        unlisted,
     }
 }
 

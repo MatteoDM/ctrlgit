@@ -95,19 +95,24 @@ impl CtrlGitApp {
             return;
         }
         let (action, close) = range.window.render(ctx);
-        match action {
-            Some(RangeDiffAction::Compare) => self.compare_range_diff(),
-            Some(RangeDiffAction::ShowCommit(hash)) => {
-                self.range_diff = None;
-                self.select_commit_in_graph(hash.clone());
-                self.graph_state.scroll_to_hash = Some(hash);
-                self.active_tab = AppTab::Graph;
-                return;
-            }
-            None => {}
+        if let Some(action) = action {
+            self.range_diff_action(action);
         }
         if close {
             self.range_diff = None;
+        }
+    }
+
+    pub(super) fn range_diff_action(&mut self, action: RangeDiffAction) {
+        match action {
+            RangeDiffAction::Compare => self.compare_range_diff(),
+            // The window stays while the merge tool has picks not saved, which is said.
+            RangeDiffAction::ShowCommit(hash) => {
+                if !self.merge_picks_stay() {
+                    self.range_diff = None;
+                    self.show_in_graph(hash);
+                }
+            }
         }
     }
 

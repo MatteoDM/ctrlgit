@@ -1022,15 +1022,28 @@ impl CtrlGitApp {
             None
         };
         // The commit at the top of the graph left, before its rows go to the cache.
+        // On the way to the graph from a commit, or back, the rows drawn are of the one before.
+        let on_the_way = (self.repo_state.as_ref()).is_some_and(|repo| {
+            crate::branch_menu::shown_from(repo) != self.graph_place.from.as_deref()
+        });
         let top = match perf_top {
             Some(top) => top,
-            None => self
-                .repo_state
-                .as_ref()
-                .and_then(|repo| self.graph_state.top_row(repo)),
+            // The one shown is not left.
+            None if path == self.repo_root => None,
+            None if on_the_way => {
+                self.graph_state.current_scroll_y = 0.0;
+                self.graph_state.pending_top.take()
+            }
+            // Left before the graph was back where it was, that is still the place.
+            None => self.graph_state.pending_top.take().or_else(|| {
+                let repo = self.repo_state.as_ref()?;
+                self.graph_state.top_row(repo)
+            }),
         };
-        // What its rows say of the commit selected is noted before they go, too.
+        // What its rows say of the commit selected is noted before they go, too, and how many of those
+        // found are listed.
         self.note_the_commit_shown();
+        self.graph_funnel.listed_before = self.listed_of_the_found();
         // Keep the repository being left, unfiltered and at the default depth, for a quick return.
         let initial_limit = self.config.initial_load_commits as usize;
         let previous_state = self.repo_state.take();
@@ -1039,7 +1052,10 @@ impl CtrlGitApp {
             // Nor rows still filtered, when the search was closed just before.
             let unfiltered = self.history_filter().is_none()
                 && state.filter.is_none()
-                && self.solo_ref.is_none();
+                && self.solo_ref.is_none()
+                && crate::branch_menu::solo_scope_refs(&state).is_none()
+                && self.graph_place.from.is_none()
+                && !on_the_way;
             if unfiltered && self.commit_limit == initial_limit && self.repo_root != path {
                 self.repo_cache
                     .retain(|cached| cached.root != self.repo_root);
@@ -1187,7 +1203,6 @@ impl CtrlGitApp {
         self.restore_selection(selection);
 
         // Invalidate previous in-flight refreshes
-        self.stop_the_search_running();
         self.refresh_epoch += 1;
         let epoch = self.refresh_epoch;
         if blank {
@@ -1217,10 +1232,13 @@ impl CtrlGitApp {
         self.watcher_tx = tx;
         self.watcher_rx = rx;
 
-        // A state read hiding other references than this repository hides now is read again.
+        // A state read hiding other references than this repository hides now is read again, and one
+        // left as *First-Parent History* was turned on or off, before that was read.
         let scope = self.solo_scope();
-        let cached =
-            cached.filter(|cached| same_hidden_refs(cached.state.scope.as_ref(), scope.as_ref()));
+        let first_parent = self.config.graph_first_parent.contains(&path);
+        let cached = cached
+            .filter(|cached| same_hidden_refs(cached.state.scope.as_ref(), scope.as_ref()))
+            .filter(|cached| cached.state.first_parent == first_parent);
         if let Some(cached) = cached {
             // Show the last known state at once, then revalidate it: the cursor's fingerprints
             // rebuild history if refs moved while the repository was not shown, and re-read the
@@ -1244,7 +1262,6 @@ impl CtrlGitApp {
             let config = self.config.clone();
             let refresh_tx = self.refresh_tx.clone();
             let filter = self.history_filter();
-            let (stop, _) = self.search_to_run(filter.as_ref(), scope.as_ref(), false);
 
             std::thread::Builder::new()
                 .name("ctrlgit-bg-refresh".into())
@@ -1255,8 +1272,6 @@ impl CtrlGitApp {
                         scope,
                         config,
                         cursor: None,
-                        known: None,
-                        stop,
                         shown: None,
                         search: None,
                     };

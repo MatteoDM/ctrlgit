@@ -47,6 +47,8 @@ pub enum BranchAction {
     ResetLocalToRemote(String),
     /// Leave solo mode and show every branch again.
     ExitSolo,
+    /// Show the graph from the commit the branch is at down (`app/graph_jump.rs`).
+    ShowGraphFrom(String),
     /// Toggle muting/hiding this branch from graph visualization.
     ToggleMute(String),
     RenamePrompt(String),
@@ -1124,6 +1126,18 @@ pub fn remote_branch_menu(
             BranchAction::SoloRemote(name.to_string()),
         );
     }
+    if let Some(tip) = repo
+        .remote_branches
+        .iter()
+        .find(|branch| branch.name == name)
+    {
+        item(
+            ui,
+            crate::app::SHOW_GRAPH_FROM_HERE_ITEM.into(),
+            "",
+            BranchAction::ShowGraphFrom(tip.hash.clone()),
+        );
+    }
     item(
         ui,
         crate::labels::hide_in_graph("Branch", name, muted).into(),
@@ -2053,6 +2067,14 @@ pub fn solo_refs(repo: &RepoState, solo_ref: &str) -> Vec<String> {
     refs
 }
 
+/// The commit the graph is shown from, with what comes before it alone ([`Scope::From`]).
+pub fn shown_from(repo: &RepoState) -> Option<&str> {
+    match repo.scope.as_ref() {
+        Some(Scope::From { commit }) => Some(commit),
+        _ => None,
+    }
+}
+
 /// The refs the loaded graph is in solo mode on, the soloed one first; `None` outside solo mode.
 pub fn solo_scope_refs(repo: &RepoState) -> Option<&[String]> {
     match &repo.scope {
@@ -2356,6 +2378,13 @@ pub fn local_branch_menu(
             ui,
             crate::labels::solo_in_graph(name).into(),
             BranchAction::Solo(name.clone()),
+        );
+    }
+    if let Some(tip) = repo.branches.iter().find(|branch| branch.name == *name) {
+        item(
+            ui,
+            crate::app::SHOW_GRAPH_FROM_HERE_ITEM.into(),
+            BranchAction::ShowGraphFrom(tip.hash.clone()),
         );
     }
     item(

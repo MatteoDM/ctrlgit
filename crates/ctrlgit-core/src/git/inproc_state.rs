@@ -8,6 +8,7 @@
 
 use super::commit_text::{CommitText, texts_from_git};
 use super::inproc::{InprocResult, err, lossy, open, require_enabled};
+use super::inproc_walk::{Between, Skews};
 use crate::types::Commit;
 use gix::bstr::{BStr, ByteSlice};
 use std::borrow::Cow;
@@ -52,6 +53,11 @@ pub struct LogWalk {
     checked: bool,
     /// Only each commit's first parent is walked (`--first-parent`).
     first_parent: bool,
+    /// The parents that are not in the repository, as after a disk error: the walk goes on
+    /// without them, and says so ([`Self::missing_said`]).
+    missing: Vec<gix::ObjectId>,
+    /// Where the dates of the commits given go backwards.
+    pub(crate) skews: Skews,
 }
 
 impl LogWalk {
@@ -107,9 +113,91 @@ impl LogWalk {
             ..Self::default()
         };
         for id in starts {
-            walk.push(&repo, id)?;
+            walk.push(&repo, id, None)?;
         }
         Ok(walk)
+    }
+
+    /// The walk of `git log --ignore-missing <commits>`, `commits` in full.
+    pub(crate) fn of_commits(root: &str, commits: &[String]) -> InprocResult<Self> {
+        let repo = open(root)?;
+        walk_supported(&repo)?;
+        let mut walk = Self {
+            checked: true,
+            ..Self::default()
+        };
+        for commit in commits {
+            let id = gix::ObjectId::from_hex(commit.as_bytes()).map_err(err)?;
+            walk.push_or_note(&repo, id, None)?;
+        }
+        Ok(walk)
+    }
+
+    /// The next `count` commits of the walk as they are stored, put in `commits`: fewer at its
+    /// end, before an error, and once `stopped` says so. `repo` is one opening for the whole walk.
+    pub(crate) fn next_raw(
+        &mut self,
+        repo: &gix::Repository,
+        count: usize,
+        commits: &mut Vec<(gix::ObjectId, Vec<u8>)>,
+        stopped: &dyn Fn() -> bool,
+    ) -> InprocResult<()> {
+        while commits.len() < count && !stopped() {
+            let Some((date, _, id)) = self.queue.pop() else {
+                break;
+            };
+            self.queued.remove(&id);
+            let commit = repo.find_commit(id).map_err(err)?;
+            let parents: Vec<gix::ObjectId> = commit.parent_ids().map(gix::Id::detach).collect();
+            let data = commit.detach().data;
+            commits.push((id, data));
+            for parent in parents {
+                self.push_or_note(repo, parent, Some(date))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The commits of the history that are not there, for the user; `None` when all are.
+    pub(crate) fn missing_said(&self) -> Option<String> {
+        let first = self.missing.first()?;
+        Some(match self.missing.len() - 1 {
+            0 => format!(
+                "the commit {first} is missing from the repository: what comes before it can't be read"
+            ),
+            others => format!(
+                "the commit {first} and {others} more are missing from the repository: what comes \
+                 before them can't be read"
+            ),
+        })
+    }
+
+    pub(crate) fn first_missing(&self) -> Option<String> {
+        self.missing.first().map(ToString::to_string)
+    }
+
+    /// [`Self::push`] of a parent: one that is not in the repository is noted, and passed over.
+    fn push_or_note(
+        &mut self,
+        repo: &gix::Repository,
+        id: gix::ObjectId,
+        child: Option<i64>,
+    ) -> InprocResult<()> {
+        let Err(error) = self.push(repo, id, child) else {
+            return Ok(());
+        };
+        // In a partial clone git would download it.
+        let partial = repo
+            .config_snapshot()
+            .string("extensions.partialClone")
+            .is_some();
+        if partial || !matches!(repo.try_find_header(id), Ok(None)) {
+            return Err(error);
+        }
+        if !self.missing.contains(&id) {
+            self.missing.push(id);
+        }
+        Ok(())
     }
 
     /// The next `count` commits of the walk, fewer at its end. After an error the walk is
@@ -124,7 +212,7 @@ impl LogWalk {
         // by their place in `commits`: asked for after the walk, all in one process.
         let mut left_to_git = Vec::new();
         while commits.len() < count {
-            let Some((_, _, id)) = self.queue.pop() else {
+            let Some((date, _, id)) = self.queue.pop() else {
                 break;
             };
             self.queued.remove(&id);
@@ -155,7 +243,7 @@ impl LogWalk {
             commits.push(row);
             let walked = if self.first_parent { 1 } else { parents.len() };
             for parent in parents.into_iter().take(walked) {
-                self.push(&repo, parent)?;
+                self.push_or_note(&repo, parent, Some(date))?;
             }
         }
         if !left_to_git.is_empty() {
@@ -182,12 +270,26 @@ impl LogWalk {
             .is_ok_and(|id| self.seen.contains(&id) && !self.queued.contains(&id))
     }
 
-    fn push(&mut self, repo: &gix::Repository, id: gix::ObjectId) -> InprocResult<()> {
+    /// Puts `id` in the queue, once; `child`, the date of the commit it is a parent of.
+    fn push(
+        &mut self,
+        repo: &gix::Repository,
+        id: gix::ObjectId,
+        child: Option<i64>,
+    ) -> InprocResult<()> {
         let Some(commit) = peel_to_commit(repo, id)? else {
             return Ok(()); // a tag of a tree or blob: not part of the history
         };
-        if self.seen.insert(commit.id) {
-            let date = commit.committer().map_err(err)?.seconds();
+        let new = self.seen.insert(commit.id);
+        // One still in the queue is no newer than the child just taken from it.
+        if !new && self.queued.contains(&commit.id) {
+            return Ok(());
+        }
+        let date = commit.committer().map_err(err)?.seconds();
+        if let Some(child) = child {
+            self.skews.note(child, date);
+        }
+        if new {
             self.queue.push((date, Reverse(self.arrival), commit.id));
             self.queued.insert(commit.id);
             self.arrival += 1;
@@ -249,7 +351,7 @@ pub fn range_commits(
 
 /// `%b` as `git log --format` prints it: [`body`] without the blank lines between the subject's
 /// paragraph and the next (git's `skip_blank_lines`).
-fn body_without_leading_blank_lines(message: &BStr) -> &BStr {
+pub(crate) fn body_without_leading_blank_lines(message: &BStr) -> &BStr {
     let rest = body(message);
     let blank = |line: &[u8]| line.iter().all(|b| b" \t\n\r".contains(b));
     let skip: usize = rest
@@ -490,6 +592,52 @@ pub fn at_paths(
     Ok(found)
 }
 
+/// The commits `ids` (in full) as they are stored, in their order.
+pub(crate) fn raw_commits(
+    root: &str,
+    ids: &[String],
+) -> InprocResult<Vec<(gix::ObjectId, Vec<u8>)>> {
+    let repo = open(root)?;
+    nothing_replaced(&repo)?;
+    ids.iter()
+        .map(|id| {
+            let id = gix::ObjectId::from_hex(id.as_bytes()).map_err(err)?;
+            Ok((id, repo.find_commit(id).map_err(err)?.detach().data))
+        })
+        .collect()
+}
+
+/// The commits `tips` reach and none of `hidden` does, objects that are no commit passed over:
+/// [`super::inproc_walk::rev_list_skewed`]. Given up with an error once `stop` is set.
+pub(crate) fn commits_not_in(
+    root: &str,
+    tips: &[String],
+    hidden: &[String],
+    skews: &Skews,
+    stop: &std::sync::atomic::AtomicBool,
+) -> InprocResult<Between> {
+    let repo = open(root)?;
+    walk_supported(&repo)?;
+    let commits = |ids: &[String]| -> InprocResult<Vec<gix::ObjectId>> {
+        let mut commits = Vec::with_capacity(ids.len());
+        for id in ids {
+            let id = gix::ObjectId::from_hex(id.as_bytes()).map_err(err)?;
+            match repo.try_find_header(id).map_err(err)? {
+                Some(header) if header.kind() == gix::objs::Kind::Commit => commits.push(id),
+                Some(header) if header.kind() == gix::objs::Kind::Tag => {
+                    return Err("a tag that was not peeled".into());
+                }
+                Some(_) => {}
+                None => return Err(format!("commit {id} is missing")),
+            }
+        }
+        Ok(commits)
+    };
+    let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);
+    let (tips, hidden) = (commits(tips)?, commits(hidden)?);
+    super::inproc_walk::rev_list_skewed(&repo, &tips, &hidden, skews, &stopped)
+}
+
 /// The commits `tip` reaches and none of `hidden` does, oldest first, each with its parents: `git
 /// rev-list --reverse --parents <tip> --not <hidden>`. An error where git's walk has other parents
 /// than the commits record.
@@ -552,6 +700,19 @@ fn nothing_replaced(repo: &gix::Repository) -> InprocResult<()> {
         return Err("replace refs change parents".into());
     }
     Ok(())
+}
+
+/// The objects git reads in place of others, `(object, what is read for it)`.
+pub(crate) fn replaced(root: &str) -> InprocResult<Vec<(String, String)>> {
+    let repo = open(root)?;
+    let refs = repo.references().map_err(err)?;
+    let mut found = Vec::new();
+    for reference in refs.prefixed(b"refs/replace/".as_bstr()).map_err(err)? {
+        let reference = reference.map_err(err)?;
+        let name = reference.name().as_bstr().to_string();
+        found.push((name, reference.target().id().to_string()));
+    }
+    Ok(found)
 }
 
 /// The commit `id` points to, through tags; `None` for a tag of something else.

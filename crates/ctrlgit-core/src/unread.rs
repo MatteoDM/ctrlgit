@@ -203,6 +203,14 @@ impl UnreadPart {
             kept: false,
         }
     }
+
+    /// The history, read but for what comes before `commit`, which is missing.
+    pub(crate) fn cut_short(why: String, commit: String) -> Self {
+        Self {
+            only: vec![commit],
+            ..Self::whole(RepoPart::History, why)
+        }
+    }
 }
 
 impl RepoState {
@@ -253,6 +261,9 @@ impl RepoState {
                 (before.unread.iter())
                     .any(|old| old.part == part && old.only.is_empty() && !old.kept)
             };
+            if entry.part == RepoPart::History && !entry.only.is_empty() {
+                continue;
+            }
             if !entry.only.is_empty() {
                 entry.kept = self.keep_the_branches(&entry.only, before);
                 continue;
@@ -285,6 +296,8 @@ impl RepoState {
                     self.remote_only_tags = take(&mut before.remote_only_tags);
                     self.tags_on_remotes = take(&mut before.tags_on_remotes);
                     self.remote_tag_lists_read = take(&mut before.remote_tag_lists_read);
+                    self.unlisted_tips = take(&mut before.unlisted_tips);
+                    self.cuts = before.cuts;
                     self.rewritten_here = before.rewritten_here.take();
                     // Kept in references too.
                     if self.bisect.is_none() {
@@ -294,10 +307,13 @@ impl RepoState {
                 }
                 RepoPart::History => {
                     // With something else hidden meanwhile the rows last read are better than none;
-                    // not under a solo, which would call its own the commits of other branches.
-                    // Nor when one is left, whose commits are not the whole history.
-                    let solo = |scope: &Option<Scope>| matches!(scope, Some(Scope::Refs { .. }));
-                    let alone = solo(&self.scope) || solo(&before.scope);
+                    // not under a solo, nor from a commit down, which would call its own the
+                    // commits of other branches. Nor when one is left, whose commits are not the
+                    // whole history.
+                    let part = |scope: &Option<Scope>| {
+                        matches!(scope, Some(Scope::Refs { .. } | Scope::From { .. }))
+                    };
+                    let alone = part(&self.scope) || part(&before.scope);
                     let same = self.filter == before.filter
                         && (!alone || self.scope == before.scope)
                         && self.first_parent == before.first_parent;

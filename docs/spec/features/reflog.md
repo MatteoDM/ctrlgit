@@ -82,15 +82,17 @@ Leaves the Reflog for the graph with the entry's commit selected and scrolled to
 
 - **Kind**: View
 - **Function**: none in the core.
-- **Implemented in**: the `ReflogAction::ViewInGraph` arm (`crates/ctrlgit-ui/src/app/reflog_view.rs`).
-- **Entry points**: *View in Commit Graph* in an entry's menu; double-click; `Enter` on the selected entry.
-- **Offered when**: a reflog entry; not a lost commit.
-- **After**: the **Graph** tab, the commit selected and scrolled to; a commit not loaded yet is loaded up to it
-  (`graph.load-more`).
+- **Implemented in**: the `ReflogAction::ViewInGraph` and `ShowGraphFrom` arms
+  (`crates/ctrlgit-ui/src/app/reflog_view.rs`); `show_in_graph` (`app/graph_jump.rs`).
+- **Entry points**: *View in Commit Graph* in an entry's menu; double-click; `Enter` on the selected entry. *Show Graph
+  From Here* in the menu, of a lost commit too.
+- **Offered when**: a reflog entry; of a lost commit only *Show Graph From Here*.
+- **After**: the **Graph** tab, the commit selected and scrolled to; a commit not loaded yet is loaded up to it, and one
+  too far down or that no branch has is shown with what comes before it (`graph.load-more`, `graph.from-commit`).
 - **Refuses**: a double-click on a lost commit: *A lost commit is not in the graph: right-click it and Create Branch at
   this Entry… to bring it back*.
-- **Uses**: `graph.select-commit`, `graph.load-more`.
-- **Tested by**: *none*
+- **Uses**: `graph.select-commit`, `graph.load-more`, `graph.from-commit`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph_jump.rs::graph_load_more__a_reflog_entry_brings_the_graph_to_its_commit`
 
 Acceptance:
 

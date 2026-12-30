@@ -51,7 +51,7 @@ impl CtrlGitApp {
     /// Ends the bisect (git checks out the branch it started from); `show` selects the first bad
     /// commit in the graph.
     pub(super) fn finish_bisect(&mut self, show: Option<String>) {
-        if self.bisect_step_is_off() {
+        if self.bisect_step_is_off() || (show.is_some() && self.merge_picks_stay()) {
             return;
         }
         self.bisect_open = false;
@@ -61,7 +61,7 @@ impl CtrlGitApp {
                 .map_err(|e| failed("Could not finish the bisect", e))
         });
         if let Some(hash) = show {
-            self.select_commit_in_graph(hash);
+            self.show_in_graph(hash);
         }
     }
 

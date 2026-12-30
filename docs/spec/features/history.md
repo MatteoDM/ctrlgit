@@ -341,7 +341,8 @@ Searches the text of every file as one commit has it (`git grep`) and shows the 
 - **Implemented in**: `code_search_target`, `open_code_search`, `render_code_search`, `start_code_search`,
   `read_code_search_file`, `close_code_search` (`crates/ctrlgit-ui/src/app/code_search.rs`).
 - **Entry points**: *Search Code at This Commit…* in a commit's right-click menu (stash rows too); the palette (the
-  commit selected in the graph, else `HEAD`). In the window: *Search code*, `Enter` or **Search**, *Match Case* (`Aa`),
+  commit selected, loaded in the graph or not, else `HEAD`). In the window: *Search code*, `Enter` or **Search**, *Match
+  Case* (`Aa`),
   *Match Whole Word* (`ab`), *Use Regular Expression* (`.*`), **Stop**, `↑`/`↓` through the lines, the commit's name
   (shows it in the graph), `Esc` closes.
 - **Commands**: `PaletteCommand::SearchCode` (*Git: Search Code at a Commit… (git grep)*).
@@ -362,10 +363,8 @@ Searches the text of every file as one commit has it (`git grep`) and shows the 
   `grep_at_revision.rs::a_search_stops_at_its_limit_and_says_so`,
   `crates/ctrlgit-ui/src/modals/code_search.rs::tests::the_window_draws_only_the_lines_in_view_however_many_were_found`,
   `modals/code_search.rs::tests::the_file_of_a_hit_opens_with_the_match_selected`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_search_code_finds_the_lines_of_a_commit_from_the_palette_and_the_commit_menu`.
-- **Differs**: from the palette, with a commit selected that is not among the loaded rows (from the reflog, a file's
-  history), `code_search_target` (`app/code_search.rs`) searches `HEAD` instead; only the window's title names the
-  commit searched.
+  `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_search_code_finds_the_lines_of_a_commit_from_the_palette_and_the_commit_menu`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/graph_jump.rs::history_search_code__the_palette_searches_the_commit_selected_when_it_is_not_loaded`.
 
 Acceptance:
 

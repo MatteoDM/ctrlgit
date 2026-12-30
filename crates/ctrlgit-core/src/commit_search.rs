@@ -1,7 +1,7 @@
 //! Looking for commits: what the question typed in the graph's search box means, in one place
 //! for the two searches that ask it. *Find* (`graph.find`) asks it of the rows loaded, the funnel
-//! (`graph.filter-search`, [`search_history`]) of every commit the graph can show, as git lists
-//! them. The funnel finds more only because it looks in more: in the body of a message and in
+//! (`graph.filter-search`, [`crate::history_search`]) of every commit the graph can show, read in
+//! process or by git. The funnel finds more only because it looks in more: in the body of a message and in
 //! the names of the branches, tags and stashes too.
 //!
 //! git does no part of the matching (`--grep`, `--author`, `--since`): it reads a phrase where
@@ -9,14 +9,11 @@
 //! `PERCHÉ` in a session that is not UTF-8), takes the dates of the commit for those of the
 //! author, and joins an author and a word but never one of the two.
 
-use crate::error::{AppError, AppResult};
-use crate::git::exec::{GIT_CANCELLED, git_exec, git_exec_stream_until};
 use crate::git::mailmap::Mailmap;
-use crate::git::parse::{FIELD_SEP, bounded_line, description_preview};
-use crate::types::{Commit, Row, Stash};
+use crate::git::parse::bounded_line;
+use crate::types::Row;
 use regex::{Regex, RegexBuilder};
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashMap;
 
 /// A question of the graph's search box, read once: every condition holds for a commit found.
 #[derive(Debug, Clone, Default)]
@@ -73,10 +70,6 @@ pub struct SearchedCommit<'a> {
 
 /// The fewest characters of a hash that are looked for as one: as git's own shortest.
 const HASH_CHARS: usize = 4;
-
-/// The fewest characters of a hash looked for outside the commits the graph shows: fewer, and
-/// a word such as `dead` or `2026` brings back commits nobody asked for.
-const LOST_HASH_CHARS: usize = 7;
 
 /// The description of a commit found by its hash that is not among those the graph shows.
 pub const OUTSIDE_THE_GRAPH: &str = "Not in the commits the graph shows";
@@ -173,7 +166,7 @@ impl CommitSearchQuery {
     }
 
     /// The hash asked for, when that is the whole question.
-    fn only_a_hash(&self) -> Option<&str> {
+    pub(crate) fn only_a_hash(&self) -> Option<&str> {
         match self.words.as_slice() {
             [word]
                 if self.authors.is_empty()
@@ -191,7 +184,7 @@ impl CommitSearchQuery {
         !self.finds_nothing() && self.holds(commit, &self.of_the_author(commit))
     }
 
-    fn finds_nothing(&self) -> bool {
+    pub(crate) fn finds_nothing(&self) -> bool {
         self.problem.is_some() || self.is_empty()
     }
 
@@ -260,7 +253,7 @@ impl CommitSearchQuery {
 
     /// Where a commit found has what its row in the graph does not show: the other name of its
     /// author, a branch or a tag, the line of the message. `None` when the row shows it all.
-    fn found_in(&self, commit: &SearchedCommit) -> Option<String> {
+    pub(crate) fn found_in(&self, commit: &SearchedCommit) -> Option<String> {
         let mut places: Vec<String> = Vec::new();
         let mut add = |place: String| {
             if !places.contains(&place) {
@@ -480,249 +473,6 @@ fn no_date(filter: &str, value: &str) -> QueryProblem {
     QueryProblem {
         text: format!("{filter} {DATE_WANTED}"),
         unfinished,
-    }
-}
-
-/// `git log` of the commits searched: what [`parse_log`](crate::git::parse::parse_log) reads,
-/// with the names of `.mailmap`, the message last (it can hold the separator).
-const SEARCH_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%aN%x1f%aE%x1f%at%x1f%s%x1f%b";
-
-/// The commits a search of the whole history goes through: those of the graph.
-pub(crate) struct Searched<'a> {
-    /// `git log`'s revisions that are options or fit its command line.
-    pub args: Vec<String>,
-    /// The others, on its standard input.
-    pub stdin_tips: Vec<String>,
-    /// Only the commits that changed it.
-    pub path: Option<String>,
-    /// The names on each commit: branches, tags, stashes (also by what they say).
-    pub names: HashMap<String, Vec<String>>,
-    /// Git's own commits inside the stashes: never found.
-    pub internal: &'a HashSet<String>,
-    /// Shown only if the commit they were made on is (solo).
-    pub stashes_if_based: &'a [Stash],
-}
-
-/// What a search of the whole history found.
-#[derive(Debug, Default)]
-pub(crate) struct Found {
-    /// By the author's date, the newest first.
-    pub commits: Vec<Commit>,
-    /// It stopped at the limit: there are more.
-    pub more: bool,
-    /// How many, of a hash asked for, are not among the commits searched.
-    pub outside: usize,
-    /// git failed before the end, after what is in `commits`.
-    pub error: Option<String>,
-}
-
-/// The commits of `searched` that `query` finds, at most `limit` of them: the newest by the date
-/// git lists them. git writes every commit and they are looked at as they come, so what is held
-/// is what is found, not the history. `stop` ends it at once, git too, with the error
-/// [`crate::git::exec::is_cancelled`] knows.
-pub(crate) fn search_history(
-    root: &str,
-    query: &CommitSearchQuery,
-    searched: &Searched,
-    limit: usize,
-    stop: &AtomicBool,
-) -> AppResult<Found> {
-    let mut search = Search {
-        root,
-        query,
-        searched,
-        limit,
-        stop,
-        bases: HashSet::new(),
-        by_hash: Vec::new(),
-        found: Found::default(),
-    };
-    if query.is_empty() || query.problem().is_some() {
-        return Ok(search.found);
-    }
-    // A commit asked for by its hash is found also where the graph does not show it: reset away,
-    // of a hidden branch or of another program's refs. Which ones there are is read first, so
-    // that the walk tells whether it goes through them.
-    let asked = query
-        .only_a_hash()
-        .filter(|hash| hash.len() >= LOST_HASH_CHARS);
-    let by_hash = asked.map_or(Ok(()), |hash| {
-        let out = git_exec(root, &["rev-parse", &format!("--disambiguate={hash}")])?;
-        let hashes: Vec<String> = out.lines().map(|line| line.trim().to_string()).collect();
-        if hashes.is_empty() {
-            return Ok(());
-        }
-        // The files and folders of that name are passed over, a tag gives its commit.
-        search.walk(&["--no-walk".to_string()], &hashes, Walk::ByHash)
-    });
-    // The graph is searched also when that failed, a tag whose commit is missing: others name it.
-    let mut in_the_graph = || {
-        search.walk(&searched.args, &searched.stdin_tips, Walk::Graph)?;
-        let based: Vec<String> = searched
-            .stashes_if_based
-            .iter()
-            .filter(|stash| {
-                (stash.parent_hash.as_ref()).is_some_and(|base| search.bases.contains(base))
-            })
-            .map(|stash| stash.hash.clone())
-            .collect();
-        if based.is_empty() || search.found.more {
-            return Ok(());
-        }
-        search.walk(&["--no-walk".to_string()], &based, Walk::Graph)
-    };
-    let walked = in_the_graph().and(by_hash);
-    if walked.is_ok() && !search.found.more {
-        for (mut commit, seen) in std::mem::take(&mut search.by_hash) {
-            if (search.found.commits.iter()).any(|found| found.hash == commit.hash) {
-                continue;
-            }
-            if !seen {
-                commit.description = OUTSIDE_THE_GRAPH.to_string();
-                search.found.outside += 1;
-            }
-            search.found.commits.push(commit);
-        }
-    }
-    if stop.load(Ordering::Relaxed) {
-        return Err(AppError::GitError(GIT_CANCELLED.to_string()));
-    }
-    let mut found = search.found;
-    found.error = walked.err().map(|error| match error {
-        AppError::GitError(said) => said,
-        other => other.to_string(),
-    });
-    found
-        .commits
-        .sort_by_key(|commit| std::cmp::Reverse(commit.date));
-    Ok(found)
-}
-
-/// What a walk goes through.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Walk {
-    /// Commits the graph shows: those the question matches are found.
-    Graph,
-    /// Those git has for the hash asked for, a tag's commit too.
-    ByHash,
-}
-
-struct Search<'a> {
-    root: &'a str,
-    query: &'a CommitSearchQuery,
-    searched: &'a Searched<'a>,
-    limit: usize,
-    stop: &'a AtomicBool,
-    /// The commits walked that a stash was made on.
-    bases: HashSet<String>,
-    /// The commits with the hash asked for, and whether the graph shows them.
-    by_hash: Vec<(Commit, bool)>,
-    found: Found,
-}
-
-impl Search<'_> {
-    /// Looks at the commits `git log <args>` lists from `tips`.
-    fn walk(&mut self, args: &[String], tips: &[String], walk: Walk) -> AppResult<()> {
-        let mut log = vec![
-            "log".to_string(),
-            "-z".to_string(),
-            "--encoding=UTF-8".to_string(),
-            format!("--format={SEARCH_FORMAT}"),
-        ];
-        log.extend(args.iter().cloned());
-        if !tips.is_empty() {
-            log.push("--stdin".to_string());
-        }
-        if let Some(path) = self.searched.path.as_ref().filter(|_| walk == Walk::Graph) {
-            log.extend(["--".to_string(), path.clone()]);
-        }
-        let input = crate::interactive_rebase::stdin_lines(tips.iter().map(String::as_str));
-        let enough = AtomicBool::new(false);
-        let stop = self.stop;
-        // The end of the last piece git wrote, whose commit is not whole yet.
-        let mut rest: Vec<u8> = Vec::new();
-        let ended = git_exec_stream_until(
-            self.root,
-            &log,
-            &[],
-            (!tips.is_empty()).then_some(input.as_bytes()),
-            &|| enough.load(Ordering::Relaxed) || stop.load(Ordering::Relaxed),
-            &mut |written| {
-                let mut written = written;
-                while let Some(end) = written.iter().position(|b| *b == 0) {
-                    if rest.is_empty() {
-                        self.look_at(&written[..end], walk);
-                    } else {
-                        rest.extend_from_slice(&written[..end]);
-                        self.look_at(&rest, walk);
-                        rest.clear();
-                    }
-                    written = &written[end + 1..];
-                    if self.found.more {
-                        enough.store(true, Ordering::Relaxed);
-                        return;
-                    }
-                }
-                rest.extend_from_slice(written);
-            },
-        );
-        if ended.is_ok() && !self.found.more && !rest.is_empty() && !stop.load(Ordering::Relaxed) {
-            self.look_at(&rest, walk);
-        }
-        ended
-    }
-
-    fn look_at(&mut self, record: &[u8], walk: Walk) {
-        let record = String::from_utf8_lossy(record);
-        let mut fields = record.trim_start_matches('\n').splitn(9, FIELD_SEP);
-        let mut field = || fields.next().unwrap_or_default();
-        let (hash, parents) = (field(), field());
-        let (author, email, name, address) = (field(), field(), field(), field());
-        let (date, subject, body) = (field(), field(), field());
-        if hash.is_empty() || self.searched.internal.contains(hash) {
-            return;
-        }
-        if walk == Walk::Graph {
-            let based_here = |stash: &Stash| stash.parent_hash.as_deref() == Some(hash);
-            if self.searched.stashes_if_based.iter().any(based_here) {
-                self.bases.insert(hash.to_string());
-            }
-            for (asked, seen) in &mut self.by_hash {
-                *seen |= asked.hash == hash;
-            }
-        }
-        let commit = SearchedCommit {
-            hash,
-            subject,
-            author,
-            email,
-            date: date.parse().unwrap_or(0),
-            mapped: ((name, address) != (author, email)).then_some((name, address)),
-            body,
-            refs: self.searched.names.get(hash).map_or(&[], Vec::as_slice),
-        };
-        if walk == Walk::Graph && !self.query.matches(&commit) {
-            return;
-        }
-        let made = Commit {
-            hash: hash.to_string(),
-            parents: parents.split_whitespace().map(str::to_string).collect(),
-            author: author.to_string(),
-            email: email.to_string(),
-            date: commit.date,
-            subject: subject.to_string(),
-            description: self
-                .query
-                .found_in(&commit)
-                .unwrap_or_else(|| description_preview(body)),
-        };
-        if walk == Walk::ByHash {
-            self.by_hash.push((made, false));
-        } else if self.found.commits.len() == self.limit {
-            self.found.more = true;
-        } else {
-            self.found.commits.push(made);
-        }
     }
 }
 

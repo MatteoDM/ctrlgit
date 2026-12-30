@@ -48,6 +48,7 @@ fn bench_history_pages_give_the_rows_of_a_full_read() {
                 rows,
                 has_more,
                 cursor,
+                ..
             } => {
                 if rows.len() > 500 {
                     longer += 1;

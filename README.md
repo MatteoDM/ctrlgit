@@ -111,6 +111,7 @@ CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-l
   - **Range-Diff**: a branch against its previous version or its remote after a rebase or a force push, commit by commit (`git range-diff`), from the branch's menu or the palette.
   - **History of Lines**: the commits that changed the lines selected in a diff, a committed file or the blame (`git log -L`), each with the diff of just those lines.
   - **Search Code at a Commit**: `git grep` in the files as a commit has them, from the commit's menu or the palette, the file of the line picked shown beside the results.
+  - **Show Graph From Here**: a commit and what comes before it, wherever it is in the history or in the reflog, without loading the commits after it; *Show in Graph* on a commit found goes there.
   - **First-Parent History**: *View → First-Parent History* shows only each branch's own line and its merges (`git log --first-parent`), kept for each repository.
   - **Action bar**: Undo, Redo, Fetch (its arrow picks Fetch All or a Pull variant as the default), Push, Branch, Stash, Pop, Open in Terminal, Editor (when the editor's command is found), Folder and Search, at the top of the Graph view; the bar wraps at any width.
   - **Configured Pull**: The primary Pull action honors the configured rebase and autostash preferences; the arrow beside the button makes a merge, fast-forward-only or rebase pull (or Fetch All) the button's action, and the command palette runs any of them.

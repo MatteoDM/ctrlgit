@@ -611,10 +611,9 @@ Tra parentesi, i client che ce l'hanno.
   - la domanda *Trust This Repository?* può dire solo «settings (could not be read)», senza il perché: è una lettura a parte, prima
     che il repository si apra. Così anche con `.git/HEAD` vuoto: si ferma a quella domanda, senza la nota sopra il grafo. **Fatto quando**
     dice quale file e il motivo del sistema o di git. **S**;
-  - un commit che manca nella storia (un disco rovinato) ferma `git log`: il grafo resta com'era, ma aprendo il repository da zero è
-    vuoto, con il motivo. **Fatto quando** si vedono i commit fino al buco. **S–M**, con il passo 2 della storia lunga;
-  - con i rami che non si leggono, chi esce dalla ricerca a imbuto trova il grafo vuoto, con il motivo, finché non si leggono di nuovo.
-    **Fatto quando** torna la storia di prima. **S**, con il passo 2 della storia lunga;
+  - ✅ un commit che manca nella storia (un disco rovinato): si vedono i commit fino al buco e gli altri rami, e una nota lo nomina
+    (30/12/2026, con il passo 2 della storia lunga). Dove legge git si perde anche il commit appena sopra il buco;
+  - ✅ con i rami che non si leggono, chi esce dalla ricerca a imbuto ritrova la storia di prima (30/12/2026, idem);
   - un sottomodulo il cui stato non si legge non ha segni nella barra laterale, come uno pulito. **Fatto quando** la sua riga lo dice.
     **S**;
   - con uno *sparse index*, quando CtrlGit ha scelto `git status` perché più veloce, un indice tagliato a metà può mostrare cancellazioni
@@ -664,50 +663,28 @@ Tra parentesi, i client che ce l'hanno.
      nelle schede `graph.find` e `graph.filter-search` e in un posto solo del nucleo (`commit_search.rs`), che il passo 2 riusa.
      Dei punti del passo 2 sono già fatti: la ricerca che si ferma a una lettera nuova, alla chiusura e al cambio di scheda; uno
      stage che non la fa ripartire a storia ferma; l'elenco non più filtrato tornando su una scheda lasciata mentre si chiudeva
-     (punti 2 e 4 di *Che cosa insegna alla 0.36*, per l'imbuto). Restano, e sono del passo 2:
-     - quando la storia si muove (un commit, una fetch) la ricerca riparte da capo, e l'elenco delle modifiche la aspetta: fino a
-       17 s sul kernel con `author:` o `regex:`, che prima ne guardavano solo una parte e finivano in 2. **Fatto quando** si cerca
-       solo fra i commit nuovi, o la ricerca sta fuori dall'aggiornamento;
-     - in fondo ai trovati, altri 500 si cercano da capo in tutta la storia. **Fatto quando** è una pagina (D22);
-     - con un `git log` fermato da un oggetto mancante si perde anche il commit sopra il buco (git legge i genitori prima di
-       scriverlo). **Fatto quando** la ricerca in process lo mostra, o la guida lo dice.
-     - con *First-Parent History* acceso, un commit di un ramo unito, scelto fra i trovati, può perdere la scelta anche se git
-       lo tiene ancora: chiudendo la ricerca e cambiando scheda prima che la storia sia tornata, o chiudendola con due commit
-       scelti e poi premendo F5. Nel primo caso, se il commit è stato tolto nel frattempo e restano righe da caricare, può
-       invece restare scelto finché `HEAD` non si muove. Trovato leggendo il codice, non riprodotto. Causa: l'elenco dei
-       trovati non segna le righe che il grafo non mostra (solo quelle trovate per hash), e il commit da raggiungere non segue
-       la scheda. **Fatto quando** lo segna o lo segue, con un test per ognuna delle due strade.
-  2. **La ricerca in tutta la storia e il grafo a partire da un commit** (M; dopo il passo 1, di cui usa la regola).
-     L'imbuto legge in process camminando la storia, dà i trovati a mano a mano, conta tutto e si ferma a una lettera nuova,
-     alla chiusura o al cambio di scheda; git resta per *shallow*, grafts, replace, SHA-256, *reftable* e letture in process
-     spente, con lo **stesso** confronto. Da un trovato, da un ramo, dal reflog o da un hash si apre il grafo **da quel
-     commit in giù**, con un avviso e il modo di tornare alla vista intera: mostra ciò che viene prima, non ciò che è venuto
-     dopo. Prototipo: 0,8 s a 300 000 commit e 12 s sul kernel (5 con il commit-graph); il grafo da un commit 1,3 s sul
-     kernel, ovunque sia. **Se la ricerca usa il commit-graph**, valgono le regole della sezione 6 dell'analisi: i controlli di
-     `walk_supported` prima, `core.commitGraph=false` rispettato, un file solo per lettura, aperto, copiato e chiuso, rovinato
-     come assente, i commit che non contiene letti dagli oggetti.
-     Difetti: i salti che non arrivano o caricano troppo (D1–D7, D19, D28, D29, D30) e il tetto dell'imbuto (D22). Tocca lo
-     stesso codice della nota B1 della 9b (*Show Commit* e *Finish* buttano le scelte non salvate): da guardare insieme; la
-     nota resta aperta finché non ha la sua correzione.
-     **Rischi**: due motori che danno risposte diverse; il corpo tagliato a 200 byte nelle righe, dove una parola in fondo non
-     si trova; una ricerca che non si ferma; un commit-graph rovinato che nasconde commit senza errore; 12 punti su 17 in
-     silenzio. **Fatto quando**, con un test per ogni punto tranne le due misure:
-     - una prova a coppie dà gli stessi trovati in process e con git, su storie generate, con più parole, codifiche
-       diverse, *solo*, rami nascosti, *First-Parent* e stash (oggi provato con una parola sola, fuori dall'app);
-     - se la ricerca usa il commit-graph, con il controllo d'integrità del file (circa 0,1 s sul kernel, stimato): un file
-       troncato e uno con un genitore cambiato danno gli stessi trovati di git senza il file;
-     - una parola che trova più di 2 000 commit li conta tutti e ne elenca una pagina, con altre pagine scorrendo (D22);
-     - *Show in Graph* dalla storia di un file e da *Range-Diff*, il genitore nei dettagli, *Finish and Show in Graph*, una
-       voce del reflog, uno stash senza riga e un commit di un ramo nascosto o perso portano tutti il grafo a quel commit,
-       o dicono perché no; un salto non riuscito non resta acceso (D1–D4, D6, D19, D30);
-     - un salto non carica pagine che non portano al commit: con *solo*, rami nascosti o *First-Parent* il conto è della vista
-       mostrata (D5), un commit perso non carica niente (D7), un conteggio mancato è detto o ripiega sul grafo da quel
-       commit (D28);
-     - tenere premuta la freccia nel reflog non avvia un `git rev-list` per voce (D29);
-     - *misura*: una ricerca fermata risponde entro 50 ms senza commit-graph; con il commit-graph, sul kernel, entro 200 ms
-       (obiettivo: nel prototipo 692);
-     - *misura*: un commit della v3.4 del kernel si apre dal risultato in meno di 2 s sul nodo Linux, senza caricare le righe
-       sopra.
+     (punti 2 e 4 di *Che cosa insegna alla 0.36*, per l'imbuto). I quattro resti che erano qui sono chiusi nel passo 2.
+  2. ✅ **La ricerca in tutta la storia e il grafo a partire da un commit**: fatta il 30/12/2026
+     ([studio](reviews/STUDIO_STORIA_PASSO2_0.37.md), con *com'è andata* e le misure). L'imbuto cerca su thread suoi, fuori
+     dall'aggiornamento: dà i trovati a mano a mano, li conta tutti, ne elenca 500 per volta, e quando la storia si muove guarda solo
+     ciò che è cambiato. git resta per i casi speciali, con lo stesso confronto. Il commit-graph non si usa (decisione D36). *Show Graph
+     From Here* e *Show in Graph* portano a qualunque commit; un salto che non arriva dice perché. Chiusi D1–D7, D12, D19, D22, D28, D29 e
+     D30, i quattro resti del passo 1, due della fase 11 e la milestone [M7](spec/roadmap.md#m7--the-graph-reaches-every-commit).
+     Restano, trovati lavorando:
+     - con un **filtro per percorso** l'imbuto si rifà intero quando la storia si muove (git semplifica i merge guardando tutta la storia):
+       gira fuori dall'aggiornamento, quindi non si aspetta niente. **Fatto quando** si guardano solo i commit nuovi, con la prova a coppie, o
+       è scritto qui che non serve. **S**;
+     - con un **orologio sbagliato** nella storia, una mossa che cambia l'ordine di altri commit (un ramo tolto sotto quei commit) fa
+       rifare la ricerca intera; dove legge git basta un commit così in tutta la storia. Il risultato è giusto, costa il tempo di una
+       ricerca. **Fatto quando** una misura dice che pesa, o resta così. **S**;
+     - testi che nessuno scrive a mano: un nome d'autore con il carattere `\x1f` o una riga d'autore senza data si leggono in modo
+       diverso in process e con git, e un `git replace` fatto con il repository aperto in *reftable* si vede al primo *Refresh*.
+       **Fatto quando** i due motori dicono lo stesso, o la guida lo dice. **S**;
+     - su Linux il processo tiene per sé parte della memoria usata cercando (circa 100–170 MB in più a 300 000 commit), anche se l'app l'ha
+       liberata. **Fatto quando** dopo la ricerca torna al sistema, o una misura su Windows dice che lì non succede e resta così. **S**;
+     - `↑` dal primo trovato va all'ultimo **elencato**, non all'ultimo trovato. **Fatto quando** ci va, o lo dice. **S**;
+     - un salto vicino (fino a 50 000 righe) carica le righe sopra, e da lì ogni azione costa di più (0,4 s a 50 000, misura
+       dell'analisi). **Fatto quando**, dopo il passo 4, la soglia è rivista con la misura nuova. **S**.
   3. **La prova sul grafo mostrato** (S–M; condizione obbligatoria, decisa da Matteo il 23/12/2026: i passi 4, 5 e 6 non si
      uniscono se trova anche un solo grafo sbagliato, su Linux o su Windows, e ognuno mostra che la prova si accorge del suo
      guasto tipico). Azioni a caso su storie generate, e il grafo mostrato confrontato con uno riletto da git e ridisegnato da
@@ -914,8 +891,8 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   delle patch già prima, D26): `Esc` in modifica da Compare, `Ctrl+S` nel merge tool, la storia delle righe nella
   vista del file di un commit, la lista *Files* riletta quando cambia l'indice; per i fine riga cambia il testo di
   Settings (l'editor tiene quelli del file). RS11 tolto.
-- [ ] **M7 — Il grafo arriva a ogni commit** ([M7](spec/roadmap.md#m7--the-graph-reaches-every-commit)): 2 schede,
-  `graph.load-more` (D1) e `history.search-code` (D12). Con il passo 2 della storia lunga, proposto per la 0.37. **S.**
+- [x] **M7 — Il grafo arriva a ogni commit** ([M7](spec/roadmap.md#m7--the-graph-reaches-every-commit)): 2 schede,
+  `graph.load-more` (D1) e `history.search-code` (D12). Fatta il 30/12/2026 con il passo 2 della storia lunga.
 - [ ] **Il confronto di tutte le 330 schede con il codice** (dalla fase 6 della 0.32, decisione di Matteo
   del 13/12/2026: dopo, quando lo decide). La fase 6 ha controllato le 86 schede *Differs*, le regole
   *Target* e i rischi, non le altre 244 schede riga per riga (funzione, punti d'ingresso, comandi git,
@@ -953,8 +930,9 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
     vera su Windows (`reviews/REVISIONE_MIRATA_0.34_schermate/9b-*`). La CI si vede dopo il push.
   - **Note minori delle due contro-revisioni della 9b** (21/12/2026), lasciate qui:
     - I8: il modello di una 0.32 quando il fornitore cambia prima del primo salvataggio; da provare, confidenza bassa.
-    - B1: *Show Commit* del range-diff e *Finish* del bisect con il commit mostrato buttano le scelte non salvate senza
-      dirlo; con il merge tool aperto e nessuna scelta, un refresh con il filtro del grafo lo chiude (c'era già).
+    - ✅ B1: *Show Commit* del range-diff e *Finish* del bisect con il commit mostrato: le scelte non salvate restavano già dal
+      24/12/2026 (`4ee6867f`), ma la finestra di *Range-Diff* si chiudeva; ora resta, e un test copre le due strade, il salto al
+      grafo e l'imbuto acceso sotto il merge tool (30/12/2026).
     - B1: il Markdown aperto dalla scheda Files, rifiutato per le scelte non salvate, segna comunque l'anteprima come
       scelta e lascia una voce di *indietro* (`markdown_view.rs`, `open_file_at`); nessun dato perso.
     - I4: Space non mette in stage con un editor sullo schermo anche quando l'editor non ha modifiche, e non lo dice.
@@ -1770,8 +1748,7 @@ Repository enormi (dal piano Bitbucket, PR e repository enormi):
   [M7](spec/roadmap.md#m7--the-graph-reaches-every-commit).
   1. ✅ **D27, impostazioni, guida e scheda dicevano che il grafo usa il commit-graph**, che in process non apre mai: i tre
      testi parlano di `git log` e della storia di un file (27/12/2026).
-  2. **D12, *Search Code* su un commit scelto ma non caricato cerca in HEAD**: vive nella riga **Differs** di
-     `history.search-code` (M7).
+  2. ✅ **D12, *Search Code* su un commit scelto ma non caricato cerca in HEAD**: corretto con M7 (30/12/2026).
   3. **D8, D9, D15, la selezione con commit fuori dalle righe caricate**: con tre scelti e due caricati i dettagli mostrano
      il confronto fra i due; *Cherry-pick*, *Revert* e *Copy* saltano i non caricati, che il titolo conta; frecce e
      *Shift*+clic ripartono dalla prima riga o prendono solo il cliccato. **Fatto quando** il confronto (D8) e

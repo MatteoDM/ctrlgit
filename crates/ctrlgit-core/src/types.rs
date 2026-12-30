@@ -108,7 +108,7 @@ pub struct Branch {
     pub upstream: Option<Upstream>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NamedRef {
     pub name: String,
     pub hash: String,
@@ -616,15 +616,20 @@ pub enum Filter {
     Regex { query: String },
 }
 
-/// How a search of the whole history ended, besides the commits it found.
+/// Where a search of the whole history is, besides the commits it lists: kept by the window, which
+/// runs it ([`crate::history_search`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchEnd {
-    /// git failed before the end, and said this: there may be more.
+    /// Part of the history could not be read, and this is why: there may be more.
     pub error: Option<String>,
     /// How many of the commits found are not among those the graph shows: a hash was asked for.
     pub outside: usize,
-    /// What the answer depends on (`repo::KnownSearch`); `None` when it is not to be kept.
-    pub key: Option<u64>,
+    /// All those found, of which the rows are the first.
+    pub found: usize,
+    /// The commits looked at.
+    pub walked: usize,
+    /// It goes on: there may be more.
+    pub running: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -636,6 +641,9 @@ pub enum Scope {
     Local,
     #[serde(rename = "refs")]
     Refs { refs: Vec<String> },
+    /// One commit (a full id) and what comes before it, whatever branch has it, if any.
+    #[serde(rename = "from")]
+    From { commit: String },
     #[serde(rename = "muted")]
     Muted {
         /// The branches walked; the refresh fills it from the refs it reads, every branch
@@ -865,12 +873,20 @@ pub struct RepoState {
     pub bisect: Option<Bisect>,
     pub identity: Identity,
     pub filter: Option<Filter>,
-    /// How the search that gave `rows` ended ([`Filter::Message`]).
+    /// The search that finds `rows` ([`Filter::Message`]).
     #[serde(skip)]
     pub search: Option<SearchEnd>,
     /// The other names of the authors, for a search among `rows`.
     #[serde(skip)]
     pub mailmap: crate::git::mailmap::Mailmap,
+    /// The commits of the references git walks with the remote branches and no list shows (a
+    /// remote's `HEAD`).
+    #[serde(skip)]
+    pub unlisted_tips: Vec<String>,
+    /// What makes git see another history than the commits record (a shallow clone, grafts,
+    /// replaced objects), in a number.
+    #[serde(skip)]
+    pub cuts: u64,
     pub scope: Option<Scope>,
     /// `rows` follow only each commit's first parent (`git log --first-parent`,
     /// `ctrlgit.graph.firstParent`); a merge's other parents are not walked.

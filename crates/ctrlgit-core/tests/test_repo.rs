@@ -111,50 +111,23 @@ fn test_assemble_repo_state_reports_active_branch() {
 #[test]
 fn test_search_filter_branch_and_message() {
     let root = fixture_repo("search_filter");
-    let config = AppConfig::default();
     let root_str = root.to_str().unwrap();
 
     // Search for the message text "main"
-    let filter = ctrlgit_core::types::Filter::Message {
-        query: "main".to_string(),
-        path: None,
-    };
-    let state = assemble_repo_state(root_str, 10, Some(&filter), None, &config)
-        .expect("should assemble state with message search");
-    assert!(
-        !state.rows.is_empty(),
-        "Should find commits matching 'main'"
-    );
+    let (rows, _) = common::found(root_str, "main", None);
+    assert!(!rows.is_empty(), "Should find commits matching 'main'");
 
     // Search by commit SHA prefix of first commit
-    let first_sha = &state.rows[0].hash;
-    let sha_prefix = &first_sha[..6];
-    let filter_sha = ctrlgit_core::types::Filter::Message {
-        query: sha_prefix.to_string(),
-        path: None,
-    };
-    let state_sha = assemble_repo_state(root_str, 10, Some(&filter_sha), None, &config)
-        .expect("should assemble state with SHA search");
+    let sha_prefix = &rows[0].hash[..6];
+    let (by_sha, _) = common::found(root_str, sha_prefix, None);
     assert!(
-        state_sha
-            .rows
-            .iter()
-            .any(|r| r.hash.starts_with(sha_prefix)),
+        by_sha.iter().any(|r| r.hash.starts_with(sha_prefix)),
         "Should find commit matching SHA prefix"
     );
 
     // Search by author
-    let author = &state.rows[0].author;
-    let filter_author = ctrlgit_core::types::Filter::Message {
-        query: author.to_string(),
-        path: None,
-    };
-    let state_author = assemble_repo_state(root_str, 10, Some(&filter_author), None, &config)
-        .expect("should assemble state with author search");
-    assert!(
-        !state_author.rows.is_empty(),
-        "Should find commits matching author"
-    );
+    let (by_author, _) = common::found(root_str, &rows[0].author, None);
+    assert!(!by_author.is_empty(), "Should find commits matching author");
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -333,16 +306,10 @@ fn searching_commits_matches_the_text_not_a_pattern() {
         std::fs::write(root.join("file.txt"), format!("{subject}\n")).expect("write file");
         run_git(&root, &["commit", "-qam", subject]);
     }
-    let config = AppConfig::default();
     let root_str = root.to_str().unwrap();
     let subjects = |query: &str| -> Vec<String> {
-        let filter = ctrlgit_core::types::Filter::Message {
-            query: query.to_string(),
-            path: None,
-        };
-        let state =
-            assemble_repo_state(root_str, 10, Some(&filter), None, &config).expect("search");
-        state.rows.into_iter().map(|row| row.subject).collect()
+        let (rows, _) = common::found(root_str, query, None);
+        rows.into_iter().map(|row| row.subject).collect()
     };
     assert_eq!(subjects("[WIP]"), ["[WIP] draft"]);
     assert_eq!(subjects("[fix"), ["[fix later"]);

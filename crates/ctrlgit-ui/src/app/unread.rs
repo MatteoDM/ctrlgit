@@ -52,6 +52,7 @@ pub(super) fn of_branch_action(action: &BranchAction) -> &'static [RepoPart] {
         | Solo(_)
         | SoloRemote(_)
         | ExitSolo
+        | ShowGraphFrom(_)
         | ToggleMute(_)
         | CopyName(_)
         | ExportArchive(_)
@@ -329,6 +330,9 @@ const MOST_LINES: usize = 6;
 /// The title of the note for the parts that share `unread`'s reason.
 fn title_of(parts: &[RepoPart], unread: &UnreadPart) -> String {
     match unread.only.as_slice() {
+        _ if unread.part == RepoPart::History && !unread.only.is_empty() => {
+            "Part of the history can't be read".to_string()
+        }
         [] => format!("Can't read {}", named(parts)),
         [one] => format!("Can't read '{}'", short_name(one)),
         [first, more @ ..] => {
@@ -445,6 +449,9 @@ impl CtrlGitApp {
                     };
                     ui.add(small(why));
                     let shown = match (unread.kept, unread.only.is_empty()) {
+                        (_, false) if unread.part == RepoPart::History => {
+                            "The commits that come after it are shown."
+                        }
                         (true, _) => "Shown as last read, until it can be read again.",
                         (false, true) => "What is shown of it may be missing or empty.",
                         (false, false) => "The others are shown.",

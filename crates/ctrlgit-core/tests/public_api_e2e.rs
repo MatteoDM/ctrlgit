@@ -13,7 +13,7 @@ use ctrlgit_core::git::parse::{
     parse_worktrees,
 };
 use ctrlgit_core::repo::{assemble_repo_state, get_commit_detail, get_commits};
-use ctrlgit_core::types::{FileChange, Filter, Scope};
+use ctrlgit_core::types::{FileChange, Scope};
 use ctrlgit_core::watcher::start_watcher;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -283,18 +283,8 @@ fn repository_discovery_and_state_queries_use_real_git_data() {
         state.head.as_deref(),
         Some(git(&parent, &["rev-parse", "HEAD"]).as_str())
     );
-    let filtered = assemble_repo_state(
-        root(&parent),
-        5,
-        Some(&Filter::Message {
-            query: "first commit".into(),
-            path: None,
-        }),
-        Some(&Scope::Current),
-        &config,
-    )
-    .expect("assemble filtered repository");
-    assert!(filtered.rows.iter().any(|row| row.hash == head));
+    let (filtered, _) = common::found(root(&parent), "first commit", Some(&Scope::Current));
+    assert!(filtered.iter().any(|row| row.hash == head));
 }
 
 #[test]
@@ -338,19 +328,9 @@ fn default_history_ignores_private_refs_but_keeps_user_history() {
         "private refs must not add checkpoint commits to paginated history"
     );
 
-    let searched = assemble_repo_state(
-        root(&repo),
-        20,
-        Some(&Filter::Message {
-            query: "Agent host session checkpoint".into(),
-            path: None,
-        }),
-        None,
-        &AppConfig::default(),
-    )
-    .expect("search default repository history");
+    let (searched, _) = common::found(root(&repo), "Agent host session checkpoint", None);
     assert!(
-        !searched.rows.iter().any(|row| row.hash == private_commit),
+        !searched.iter().any(|row| row.hash == private_commit),
         "default searches must not include commits reachable only from private refs"
     );
 }

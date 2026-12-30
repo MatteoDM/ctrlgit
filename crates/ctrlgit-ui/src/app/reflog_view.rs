@@ -116,6 +116,8 @@ pub enum ReflogAction {
     /// An entry: its selector and its commit.
     SelectCommit(String, String),
     ViewInGraph(String),
+    /// The graph from the entry's commit down.
+    ShowGraphFrom(String),
     Checkout(String),
     CreateBranch {
         hash: String,
@@ -933,6 +935,14 @@ impl CtrlGitApp {
                                 requested_action = Some(ReflogAction::ViewInGraph(full_h.clone()));
                                 crate::popup::close(ui);
                             }
+                            if ui
+                                .button(super::graph_jump::SHOW_GRAPH_FROM_HERE)
+                                .on_hover_text(super::graph_jump::FROM_HERE_HOVER)
+                                .clicked()
+                            {
+                                requested_action = Some(ReflogAction::ShowGraphFrom(full_h.clone()));
+                                crate::popup::close(ui);
+                            }
                             if crate::buttons::add_or_why(ui, no_checkout.as_deref(), egui::Button::new(crate::labels::CHECK_OUT_COMMIT))
                                 .on_hover_text(format!("Check out {short_h}, with no branch"))
                                 .clicked()
@@ -1027,13 +1037,17 @@ impl CtrlGitApp {
                 ReflogAction::SelectCommit(selector, hash) => {
                     self.reflog_state.selected = Some(selector);
                     self.reflog_state.selected_hash = Some(hash.clone());
-                    self.select_commit(hash);
+                    // The graph goes there once it is on screen: the arrows pass by hundreds.
+                    self.select_commit_in_graph(hash.clone());
+                    self.go_to_once_shown(hash);
                 }
                 ReflogAction::ViewInGraph(hash) => {
                     self.reflog_state.selected_hash = Some(hash.clone());
-                    self.select_commit(hash.clone());
-                    self.active_tab = AppTab::Graph;
-                    self.graph_state.scroll_to_hash = Some(hash);
+                    self.show_in_graph(hash);
+                }
+                ReflogAction::ShowGraphFrom(hash) => {
+                    self.reflog_state.selected_hash = Some(hash.clone());
+                    self.show_graph_from(hash);
                 }
                 ReflogAction::Checkout(hash) => {
                     self.checkout_branch(&hash);

@@ -304,6 +304,10 @@ impl CtrlGitApp {
             graph_rows_epoch: _,
             graph_search_focus: _,
             graph_funnel: _,
+            // Kept with the view of the repository left (`repo_view.rs`).
+            graph_place: _,
+            graph_jump: _,
+            graph_not_reached: _,
             muted_branches: _,
             muted_tags: _,
             muted_stashes: _,

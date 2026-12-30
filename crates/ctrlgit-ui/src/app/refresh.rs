@@ -122,27 +122,6 @@ impl CtrlGitApp {
             return;
         };
         let had_changes = shown.changes > 0 || self.follow_from.had_changes;
-        // Of the selection that read left, not of one made since.
-        let earlier = match &self.follow_from.place {
-            Some((left, place)) if *left == self.selected_hashes => *place,
-            _ => {
-                self.follow_from.place = None;
-                Place::default()
-            }
-        };
-        let old_state = self
-            .follow_from
-            .rows
-            .as_ref()
-            .filter(|before| {
-                before.filter == new_state.filter
-                    && self.selected_hashes.iter().all(|hash| {
-                        hash == "WORKTREE"
-                            || before.rows.iter().any(|row| row.hash == *hash)
-                            || before.stashes.iter().any(|stash| stash.hash == *hash)
-                    })
-            })
-            .unwrap_or(shown);
         let worktree_only =
             self.selected_hashes.len() == 1 && self.selected_hashes.contains("WORKTREE");
         if worktree_only {
@@ -169,11 +148,50 @@ impl CtrlGitApp {
         {
             return;
         }
-        // Another filter shows other commits, and says nothing of those it does not.
-        if shown.filter != new_state.filter {
+        // Another filter shows other commits, and says nothing of those it does not; nor does a
+        // read with the funnel on, whose commits follow the history apart (`app/found.rs`).
+        // Nor does the graph from a commit down, of the rest of the history.
+        if shown.filter != new_state.filter
+            || super::found::shows_the_found(new_state)
+            || crate::branch_menu::shown_from(shown) != crate::branch_menu::shown_from(new_state)
+        {
             self.follow_from.place = None;
             return;
         }
+        self.follow_commits_gone(new_state, None);
+    }
+
+    /// [`Self::follow_vanished_selection`] of the commits selected: `known_gone`, those the
+    /// history has no more when that was read, else what the rows of before and now tell.
+    pub(super) fn follow_commits_gone(
+        &mut self,
+        new_state: &RepoState,
+        known_gone: Option<&HashSet<String>>,
+    ) {
+        let Some(shown) = self.repo_state.as_ref() else {
+            return;
+        };
+        // Of the selection that read left, not of one made since.
+        let earlier = match &self.follow_from.place {
+            Some((left, place)) if *left == self.selected_hashes => *place,
+            _ => {
+                self.follow_from.place = None;
+                Place::default()
+            }
+        };
+        let old_state = self
+            .follow_from
+            .rows
+            .as_ref()
+            .filter(|before| {
+                before.filter == new_state.filter
+                    && self.selected_hashes.iter().all(|hash| {
+                        hash == "WORKTREE"
+                            || before.rows.iter().any(|row| row.hash == *hash)
+                            || before.stashes.iter().any(|stash| stash.hash == *hash)
+                    })
+            })
+            .unwrap_or(shown);
         let searching = matches!(new_state.filter, Some(Filter::Message { .. }));
         let listed = |hash: &str| {
             hash == "WORKTREE"
@@ -186,6 +204,9 @@ impl CtrlGitApp {
         let was_stash = |hash: &str| old_state.stashes.iter().any(|stash| stash.hash == hash);
         let index = self.graph_state.rows_index(old_state);
         let gone_from_history = |hash: &str| {
+            if let Some(known) = known_gone {
+                return known.contains(hash);
+            }
             !new_state.has_more
                 || match may_be_past_the_rows(old_state, new_state, index, hash) {
                     Some(past) => !past,
@@ -373,6 +394,7 @@ impl CtrlGitApp {
     /// *Refresh*, asked by the user: what can't be read is said again, though the note was dismissed.
     pub(crate) fn refresh_asked(&mut self) {
         self.unread_note_dismissed = None;
+        self.graph_funnel.search_again = self.graph_filter_active();
         self.refresh_state();
     }
 
@@ -402,9 +424,6 @@ impl CtrlGitApp {
         if self.is_refreshing {
             // Don't drop an explicit refresh: its filter or commit limit may have changed.
             self.pending_full_refresh |= full;
-            if full {
-                self.stop_a_search_for_something_else();
-            }
             return;
         }
         if full {
@@ -430,11 +449,7 @@ impl CtrlGitApp {
         }
 
         let scope = self.solo_scope();
-        if full {
-            self.take_the_search_typed_for_a_refresh();
-        }
         let filter = self.history_filter();
-        let (stop, known) = self.search_to_run(filter.as_ref(), scope.as_ref(), full);
         // The commit whose details are shown: whether it is on HEAD's branch is found again
         // for the rows this refresh reads, on its thread.
         let shown = self
@@ -453,8 +468,6 @@ impl CtrlGitApp {
                     scope,
                     config,
                     cursor,
-                    known,
-                    stop,
                     shown,
                     search,
                 };
@@ -466,7 +479,7 @@ impl CtrlGitApp {
 
     /// Loads `count` more commits into the graph: the history continues where its rows end,
     /// on a background thread, and the page is appended to them. Rows that can only be read
-    /// again whole (a message search, a history that moved) are, with the larger limit. The
+    /// again whole (a history that moved) are, with the larger limit. The
     /// thread also lays the page's lanes out, from where the graph's stand after the last row
     /// ([`lay_out_page`]).
     pub(super) fn load_more_commits(&mut self, count: usize) {
@@ -475,6 +488,10 @@ impl CtrlGitApp {
             return;
         };
         if !repo.has_more || count == 0 {
+            return;
+        }
+        if super::found::shows_the_found(repo) {
+            self.next_page_of_the_found(count);
             return;
         }
         let cursor = if self.is_refreshing || busy {
@@ -500,10 +517,6 @@ impl CtrlGitApp {
             ),
         );
         let Some(cursor) = cursor else {
-            // A search lists more than the limit at first (2 000): more is more than those.
-            if matches!(repo.filter, Some(Filter::Message { .. })) {
-                self.commit_limit = self.commit_limit.max(repo.rows.len());
-            }
             self.commit_limit += count;
             self.refresh_state();
             return;
@@ -561,6 +574,7 @@ impl CtrlGitApp {
                     rows,
                     has_more,
                     cursor,
+                    cut_short,
                 } => {
                     let searched = repo.rows.len();
                     repo.rows.extend(rows);
@@ -575,6 +589,10 @@ impl CtrlGitApp {
                     self.graph_state.page_ahead = layout;
                     repo.has_more = has_more;
                     repo.history = cursor;
+                    if let Some(unread) = cut_short {
+                        repo.unread.retain(|known| known.part != RepoPart::History);
+                        repo.unread.push(unread);
+                    }
                     // At the end of the history the limit stays past the last row, so a commit
                     // made later does not push the oldest one out. A page holds more than the
                     // rows asked for when a child and its parent would otherwise be in two
@@ -610,6 +628,7 @@ impl CtrlGitApp {
                     }
                 }
             }
+            self.settle_the_jump();
             ctx.request_repaint();
         }
     }
@@ -617,6 +636,9 @@ impl CtrlGitApp {
     /// What the graph walks for the solo setting: the soloed branch and its counterpart, as
     /// known from the loaded refs.
     pub(super) fn solo_scope(&self) -> Option<Scope> {
+        if let Some(commit) = self.graph_place.from.clone() {
+            return Some(Scope::From { commit });
+        }
         if let Some(solo) = self.solo_ref.as_deref() {
             let refs = match &self.repo_state {
                 Some(repo) => crate::branch_menu::solo_refs(repo, solo),
@@ -654,6 +676,8 @@ impl CtrlGitApp {
         if full_ref.is_some() && self.refused_unread(needs) {
             return;
         }
+        // Asked for what a branch has, not for what comes before one commit.
+        self.leave_the_graph_from_a_commit();
         self.solo_ref = full_ref;
         self.refresh_state();
     }
@@ -859,7 +883,6 @@ impl CtrlGitApp {
     /// git finished, and would undo what is shown now (a merge tool just opened on a conflict
     /// that refresh does not list closes, for the next refresh to open it again).
     pub(super) fn drop_refresh_in_flight(&mut self) {
-        self.stop_the_search_running();
         self.refresh_epoch = self.refresh_epoch.wrapping_add(1);
         self.is_refreshing = false;
     }
@@ -872,8 +895,6 @@ pub(super) struct AskedOfTheRefresh {
     pub scope: Option<Scope>,
     pub config: CtrlGitConfig,
     pub cursor: Option<RefreshCursor>,
-    pub known: Option<ctrlgit_core::repo::KnownSearch>,
-    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The commit whose details are shown, and what *Find* looks for ([`read_ahead`]).
     pub shown: Option<String>,
     pub search: Option<String>,
@@ -884,17 +905,14 @@ impl AskedOfTheRefresh {
         // A panic still answers (as a failed refresh): otherwise `is_refreshing` would stay set
         // and the app would never refresh again.
         let mut refused = None;
-        let mut stopped = false;
         let res = repo_work::run_caught(|| {
-            refresh_repo_state_until(
+            refresh_repo_state(
                 root,
                 self.limit,
                 self.filter.as_ref(),
                 self.scope.as_ref(),
                 &self.config,
                 self.cursor.as_ref(),
-                self.known,
-                &self.stop,
             )
         })
         .ok()
@@ -905,14 +923,12 @@ impl AskedOfTheRefresh {
                 None
             }
             Err(error) => {
-                stopped = ctrlgit_core::git::exec::is_cancelled(&error.to_string());
                 refused = Some(format!("Failed to refresh repository: {error}"));
                 None
             }
         });
         let mut ahead = read_ahead(&res, self.shown.as_deref(), self.search.as_deref());
         ahead.refused = refused;
-        ahead.stopped = stopped;
         (res, ahead)
     }
 }
@@ -940,9 +956,6 @@ pub(super) fn lay_out_page(
 pub struct RefreshAhead {
     /// Why the repository could not be read, when CtrlGit itself refused to (its `.git` is gone).
     pub refused: Option<String>,
-    /// Its search was stopped, for a question nobody waits for any more: nothing was read, and
-    /// nothing failed.
-    pub stopped: bool,
     /// The graph's rows laid out: the canvas takes this layout instead of laying out every row
     /// on the UI thread, and draws the old rows with theirs until it comes. `None`, and the
     /// canvas lays out itself, when the history was not read again or laying it out failed.
@@ -1033,7 +1046,6 @@ pub(super) fn read_ahead(
     });
     RefreshAhead {
         refused: None,
-        stopped: false,
         layout,
         on_head,
         search,

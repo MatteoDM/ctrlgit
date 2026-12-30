@@ -6,11 +6,15 @@ use super::*;
 impl CtrlGitApp {
     /// The Graph tab, below the bars: the inspector first, so the central view gets what is left.
     pub(super) fn render_graph_tab(&mut self, ui: &mut egui::Ui) {
+        self.go_where_chosen_meanwhile();
+
         // Right Inspector Panel
         self.render_inspector_panel(ui);
 
         // Central View: Rebase Editor, Center-Stage Diff Viewer OR Graph Canvas
         self.render_graph_center(ui);
+
+        self.leave_the_view_scrolled();
 
         // Whether the commit shown is on HEAD's branch, when the rows did not tell: asked again
         // over a page appended this frame, of the graph that has just extended its map of the
@@ -451,8 +455,7 @@ impl CtrlGitApp {
                                     self.open_reword_prompt(hash);
                                 }
                                 InspectorAction::SelectCommit(hash) => {
-                                    self.graph_state.scroll_to_hash = Some(hash.clone());
-                                    self.select_commit_in_graph(hash);
+                                    self.select_commit(hash);
                                 }
                                 InspectorAction::ApplyStashFile(file) => self.apply_stash_file(file),
                                 InspectorAction::RestoreFileVersion { file, before } => {
@@ -559,6 +562,8 @@ impl CtrlGitApp {
             self.render_bisect_banner(ui);
             self.render_path_filter_banner(ui);
             self.render_first_parent_banner(ui);
+            self.render_from_commit_banner(ui);
+            self.render_not_reached_note(ui);
             ui.add_space(6.0);
             if self.bisect_open && self.repo_state.as_ref().is_some_and(|r| r.bisect.is_some()) {
                 let busy = self.repo_busy(&self.repo_root);
@@ -1517,11 +1522,7 @@ impl CtrlGitApp {
                                 sign: false,
                             });
                         }
-                        GraphAction::CompareCommits { from, to } => {
-                            self.compare_base = from.clone();
-                            self.compare_target = to.clone();
-                            self.active_tab = AppTab::Compare;
-                        }
+                        GraphAction::CompareCommits { from, to } => self.compare_commits(from, to),
                         GraphAction::StashChanges => {
                             self.quick_stash();
                         }
@@ -1761,6 +1762,8 @@ impl CtrlGitApp {
                         }
                         GraphAction::CopyCommitLink(hash) => self.copy_commit_link(ui.ctx(), &hash),
                         GraphAction::SearchCode(hash) => self.open_code_search(hash),
+                        GraphAction::ShowInGraph(hash) => self.show_in_graph(hash),
+                        GraphAction::ShowGraphFrom(hash) => self.show_graph_from(hash),
                         GraphAction::CopySha(hash) => {
                             ui.ctx().copy_text(hash.clone());
                             self.set_status(format!("Copied the commit hash: {hash}"));

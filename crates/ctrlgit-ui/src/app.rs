@@ -14,7 +14,7 @@ use ctrlgit_core::ops::*;
 use ctrlgit_core::prefetch::{PrefetchTask, prefetch};
 use ctrlgit_core::repo::{
     HistoryPage, RefreshCursor, RefreshOutcome, cached_commit_detail, get_commit_detail,
-    load_more_history, refresh_repo_state_until,
+    load_more_history, refresh_repo_state,
 };
 use ctrlgit_core::types::{
     CommitDetail, DiffSource, FileChange, FileHistoryStart, Filter, RepoPart, RepoState, Row, Scope,
@@ -570,9 +570,17 @@ pub enum DiffFailure {
     TooLarge(u64),
 }
 
-/// (request id, repository root, base, target, changed files or error) from a background read
-/// of a multi-commit selection.
-type MultiFilesMessage = (u64, String, String, String, Result<Vec<FileChange>, String>);
+/// (request id, repository root, base, target, whether the target came before the base and they are
+/// compared the other way round, changed files or error) from a background read of a multi-commit
+/// selection.
+type MultiFilesMessage = (
+    u64,
+    String,
+    String,
+    String,
+    bool,
+    Result<Vec<FileChange>, String>,
+);
 
 /// A background read for the Compare tab, tagged with the comparison it belongs to.
 enum CompareMessage {
@@ -748,6 +756,10 @@ pub struct CtrlGitApp {
     graph_rows_epoch: u64,
     pub graph_search_focus: bool,
     pub(crate) graph_funnel: graph_search::Funnel,
+    /// What the graph is shown from, and where it goes (`app/graph_jump.rs`).
+    pub(crate) graph_place: graph_jump::GraphPlace,
+    graph_jump: Option<graph_jump::Jump>,
+    graph_not_reached: Option<graph_jump::NotReached>,
     /// An optional file or directory path filter for the commit graph.
     pub graph_path_filter: Option<String>,
     /// The branch the graph is in solo mode on, as a full ref (`refs/heads/topic`,
@@ -1686,6 +1698,9 @@ impl CtrlGitApp {
             graph_rows_epoch: 0,
             graph_search_focus: false,
             graph_funnel: Default::default(),
+            graph_place: Default::default(),
+            graph_jump: None,
+            graph_not_reached: None,
             graph_path_filter: None,
             solo_ref: None,
             muted_branches: HashSet::new(),
@@ -5853,89 +5868,18 @@ impl CtrlGitApp {
         self.selected_hashes.clear();
         self.selected_hashes.insert(hash.clone());
         self.reach_the_commit_selected();
+        self.graph_place.once_shown = None;
         self.multi_commit_detail = None;
         self.load_commit_detail_view(&hash);
 
         if !scroll {
-            self.graph_state.scroll_to_hash = None;
+            self.forget_the_jump();
             self.graph_state.target_scroll_y = None;
             self.graph_state.scroll_anim_start_time = None;
             return;
         }
 
         self.scroll_graph_to(hash);
-    }
-
-    /// Scrolls the graph to the commit `hash`, selected: one not loaded once the pages up to it
-    /// are read.
-    pub(super) fn scroll_graph_to(&mut self, hash: String) {
-        self.graph_state.scroll_to_hash = Some(hash.clone());
-
-        let searched = (self.repo_state.as_ref())
-            .is_some_and(|repo| matches!(repo.filter, Some(Filter::Message { .. })));
-        if let Some(ref repo) = self.repo_state {
-            let is_present = repo
-                .rows
-                .iter()
-                .any(|r| r.hash == hash || r.hash.starts_with(&hash) || hash.starts_with(&r.hash));
-            if !is_present {
-                if let Some(stash) = repo.stashes.iter().find(|s| s.hash == hash)
-                    && let Some(ref p) = stash.parent_hash
-                    && repo
-                        .rows
-                        .iter()
-                        .any(|r| r.hash == *p || r.hash.starts_with(p) || p.starts_with(&r.hash))
-                {
-                    self.graph_state.scroll_to_hash = Some(p.clone());
-                    return;
-                }
-
-                // More of the commits a search found would not bring one it did not find.
-                if searched {
-                    return;
-                }
-                if repo.has_more {
-                    // How many commits come before it is a walk of the history: counted on a
-                    // thread, never on the window's (`graph.load-more`, M3), then the pages up
-                    // to it are read.
-                    let target = hash.clone();
-                    self.read_then(
-                        "commits before the one selected",
-                        move |root| {
-                            git_exec(
-                                root,
-                                &["rev-list", "--count", "--all", &format!("^{target}")],
-                            )
-                            .ok()
-                            .and_then(|out| out.trim().parse::<usize>().ok())
-                        },
-                        move |app, before| app.load_up_to(hash, before),
-                    );
-                }
-            }
-        }
-    }
-
-    /// Reads the pages up to the commit `hash` selected past the loaded rows, `before` commits
-    /// after the newest (`None`: not counted, 1 000 rows), and 150 more; only while it is still
-    /// the selection and still not loaded.
-    pub(super) fn load_up_to(&mut self, hash: String, before: Option<usize>) {
-        if self.selected_hashes.len() != 1 || !self.selected_hashes.contains(&hash) {
-            return;
-        }
-        let Some(repo) = self.repo_state.as_ref() else {
-            return;
-        };
-        let loaded = repo
-            .rows
-            .iter()
-            .any(|r| r.hash == hash || r.hash.starts_with(&hash) || hash.starts_with(&r.hash));
-        if loaded || !repo.has_more {
-            return;
-        }
-        let needed_count = before.map_or(1000, |before| before + 150);
-        self.load_more_commits(needed_count.saturating_sub(self.commit_limit));
-        self.graph_state.scroll_to_hash = Some(hash);
     }
 
     /// The graph's columns (widths, which are shown, the date's format) as the settings have
@@ -6039,7 +5983,10 @@ impl CtrlGitApp {
                         files: Vec::new(),
                         loading: true,
                     });
-                    self.request_multi_files(base, oldest, target);
+                    // Those a search found are listed by date, and a commit rebased can be older
+                    // than its parent: their history says which came first.
+                    let by_history = pair && found::shows_the_found(repo);
+                    self.request_multi_files(base, oldest, target, by_history);
                 } else {
                     // None of them read yet: no details of other commits meanwhile.
                     self.multi_commit_detail = None;
@@ -6217,7 +6164,10 @@ impl eframe::App for CtrlGitApp {
 
         // Solo Mode Banner
         if self.active_tab != AppTab::Settings {
-            if let Some(ref solo) = self.solo_ref {
+            let from_a_commit = self.graph_place.from.is_some();
+            if let Some(ref solo) = self.solo_ref
+                && !from_a_commit
+            {
                 let shown: Vec<String> = self
                     .repo_state
                     .as_ref()
@@ -6280,7 +6230,7 @@ impl eframe::App for CtrlGitApp {
                 || !self.muted_stashes.is_empty()
                 || self.hide_tags
                 || self.hide_stashes;
-            if self.solo_ref.is_none() && elements_hidden {
+            if self.solo_ref.is_none() && elements_hidden && !from_a_commit {
                 let mut parts = Vec::new();
                 if !self.muted_branches.is_empty() {
                     parts.push(match self.muted_branches.len() {
@@ -8397,9 +8347,11 @@ mod dialog_runs;
 mod diffs;
 mod external_tools;
 pub(crate) mod file_reads;
+mod found;
 mod git_autostash;
 mod git_check;
 mod git_view;
+mod graph_jump;
 mod graph_search;
 mod graph_tab;
 mod half_done;
@@ -8439,6 +8391,7 @@ mod status_bar;
 mod tabs;
 mod top_bar;
 mod unread;
+pub(crate) use graph_jump::{FROM_HERE_HOVER, SHOW_GRAPH_FROM_HERE_ITEM, SHOW_IN_GRAPH_ITEM};
 pub(crate) use unread::{
     MOVES, cannot_read, of_command as unread_parts_of_command, off_for as off_for_unread,
 };

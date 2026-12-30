@@ -8,7 +8,7 @@ pub mod inproc;
 pub mod inproc_cache;
 pub mod inproc_push;
 pub mod inproc_state;
-mod inproc_walk;
+pub(crate) mod inproc_walk;
 mod left_locks;
 pub mod mailmap;
 pub mod parse;

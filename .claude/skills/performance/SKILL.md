@@ -348,6 +348,16 @@ Reference, `big-history` and `files100k`: 60 / 37 / 32 ms and 102 / 78 / 77 ms o
 CTRLGIT_BENCH_REPO=<scratch>/big-history cargo test --release -p ctrlgit-core --test bench_refresh -- --ignored --nocapture
 ```
 
+The search of the whole history (the funnel), and the way of one found into the graph. The first, by question: how long,
+the first found, how long until it ends once stopped, the memory held, and, with `CTRLGIT_BENCH_COMMITS=1` on a clone, what a
+new commit costs with the search on. The second, in the window: its frames, a refresh meanwhile, *Show in Graph* of the
+oldest found. Numbers of both nodes: `docs/reviews/STUDIO_STORIA_PASSO2_0.37.md`:
+
+```bash
+CTRLGIT_BENCH_REPO=<linux> CTRLGIT_BENCH_QUERIES='usb|author:torvalds usb' CTRLGIT_BENCH_MAX_ROWS=1000 cargo test --release -p ctrlgit-core --test bench_commit_search -- --ignored --nocapture
+CTRLGIT_BENCH_REPO=<linux> CTRLGIT_BENCH_QUERIES='"Linux 3.4"' cargo test --release -p ctrlgit-ui --features heap-count --lib bench_search_history -- --ignored --nocapture
+```
+
 What watching a repository costs: how long the watch takes to start with thousands of loose refs, and
 how many refreshes and git processes the same bursts of changes cause (it builds its own repository,
 500 folders of ten branches, `CTRLGIT_BENCH_REF_FOLDERS` to change it). Reference: 6.7 ms on Linux

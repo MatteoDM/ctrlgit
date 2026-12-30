@@ -668,7 +668,7 @@ impl CtrlGitApp {
             ctx.request_repaint();
         }
 
-        while let Ok((id, root, base, target, files)) = self.multi_files_rx.try_recv() {
+        while let Ok((id, root, base, target, turned, files)) = self.multi_files_rx.try_recv() {
             if id != self.multi_files_request_id || root != self.repo_root {
                 continue;
             }
@@ -676,6 +676,9 @@ impl CtrlGitApp {
                 && detail.base == base
                 && detail.target == target
             {
+                if turned {
+                    std::mem::swap(&mut detail.base, &mut detail.target);
+                }
                 detail.loading = false;
                 detail.files = files.unwrap_or_default();
                 ctrlgit_core::types::sort_files_naturally(&mut detail.files);
@@ -942,31 +945,39 @@ impl CtrlGitApp {
             self.compare_edit_error = None;
             self.follow_files_changed_on_disk();
             self.is_refreshing = false;
-            self.search_ended();
-            if ahead.stopped {
-                // What is asked now is read instead.
-                self.pending_full_refresh = true;
-                continue;
-            }
             let quiet = self.refresh_quiet_epoch.take() == Some(epoch);
             let maybe_state = match result {
                 Some((RefreshOutcome::Full(state), _))
                     if crate::branch_menu::solo_scope_refs(&state)
                         .and_then(|refs| refs.first())
-                        != self.solo_ref.as_ref() =>
+                        != self
+                            .solo_ref
+                            .as_ref()
+                            .filter(|_| self.graph_place.from.is_none())
+                        || crate::branch_menu::shown_from(&state)
+                            != self.graph_place.from.as_deref() =>
                 {
-                    // Started before solo mode was entered or left: load what is asked now.
+                    // Started before solo mode, or the graph from a commit, was entered or left:
+                    // load what is asked now.
                     self.pending_full_refresh = true;
                     continue;
                 }
-                Some((RefreshOutcome::Full(state), _)) if state.filter != self.history_filter() => {
+                Some((RefreshOutcome::Full(state), _)) if !self.reads_what_is_asked(&state) => {
                     // The commits of another question, or of a filter left since.
                     self.pending_full_refresh = true;
                     continue;
                 }
                 Some((RefreshOutcome::Full(mut state), cursor)) => {
                     self.refresh_cursor = Some(cursor);
-                    let same_rows = self.keep_what_is_shown(&mut state);
+                    // What the graph had before a search is what is shown of a history that can't
+                    // be read.
+                    let put_back = state.unread(RepoPart::History).is_some()
+                        && !super::found::shows_the_found(&state)
+                        && self.put_the_graph_back();
+                    let same_rows = self.keep_what_is_shown(&mut state) && !put_back;
+                    // With the funnel on the commits shown stay, and follow the history apart.
+                    let same_rows = same_rows
+                        || (super::found::shows_the_found(&state) && self.repo_state.is_some());
                     // The list of changes shown is the disk as this read found it.
                     if state.unread(RepoPart::Changes).is_none() {
                         self.working_read_at = Some(self.refresh_started_at);
@@ -1089,11 +1100,17 @@ impl CtrlGitApp {
                 self.note_rebase_end(before.as_ref(), &new_state);
                 self.note_left_autostash(before.as_ref(), &new_state);
                 self.repo_state = before;
-                if let Some(solo) = self.solo_ref.clone() {
+                let mut new_state = new_state;
+                if self.the_commit_shown_from_is_gone(&new_state) {
+                    self.refresh_state_with_status(false);
+                }
+                let solo = self.solo_ref.clone();
+                if let Some(solo) = solo.filter(|_| self.graph_place.from.is_none()) {
                     if !crate::branch_menu::branch_ref_exists(&new_state, &solo)
                         && !new_state.may_be_unread(&solo)
                     {
                         let name = crate::branch_menu::solo_ref_name(&solo).to_string();
+                        self.keep_the_rows_shown(&mut new_state);
                         let replaced = self.repo_state.replace(natural_order(new_state));
                         crate::worker::free_on_thread(replaced);
                         self.status_after_refresh = Some(self.after_read(format!(
@@ -1109,11 +1126,6 @@ impl CtrlGitApp {
                         self.pending_full_refresh = true;
                     }
                 }
-                let search_error = |repo: Option<&RepoState>| {
-                    repo.and_then(|repo| repo.search.as_ref()?.error.clone())
-                };
-                let search_error = search_error(Some(&new_state))
-                    .filter(|error| search_error(self.repo_state.as_ref()).as_ref() != Some(error));
                 self.inspector_state.rerere.repository_read();
                 self.follow_vanished_selection(&new_state);
                 self.forget_resolved_stash_apply(&new_state);
@@ -1127,6 +1139,7 @@ impl CtrlGitApp {
                     .repo_state
                     .as_ref()
                     .and_then(|before| submodules::url_change_note(before, &new_state));
+                self.keep_the_rows_shown(&mut new_state);
                 let replaced = self.repo_state.replace(natural_order(new_state));
                 self.keep_or_free_replaced(replaced);
                 self.settle_restored_selection();
@@ -1165,9 +1178,6 @@ impl CtrlGitApp {
                         Some(unread) => self.set_status(unread),
                         None => self.set_status_named("Repository refreshed"),
                     }
-                }
-                if let Some(error) = search_error {
-                    self.set_status(format!("The search stopped before the end: {error}"));
                 }
                 self.settle_the_found();
             } else {
@@ -1591,6 +1601,7 @@ impl CtrlGitApp {
         }
 
         self.apply_more_commits(ctx);
+        self.take_the_found(ctx);
 
         if self.pending_full_refresh && !self.is_refreshing {
             self.refresh_state_with_status(false);
