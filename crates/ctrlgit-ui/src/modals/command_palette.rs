@@ -14,6 +14,7 @@ use crate::keys::Shortcut;
 use crate::theme::{
     font_body, font_small, paint_row_bg, success, text_dim, text_muted, text_primary, ui_px,
 };
+use ctrlgit_core::types::RepoPart;
 use egui::{Color32, Key, Rect, RichText, Sense, pos2, vec2};
 use std::path::Path;
 
@@ -119,9 +120,9 @@ pub struct PaletteContext {
     pub drifting_submodules: bool,
     /// A linked worktree other than the one open, which can be removed.
     pub removable_worktrees: bool,
-    /// `git worktree list` failed (`RepoState::worktrees_error`): whether there are worktrees
-    /// to remove is not known.
-    pub worktrees_unreadable: bool,
+    /// The parts of the repository that could not be read, whole (`RepoState::unread`): what goes by
+    /// them is off (`app/unread.rs`).
+    pub unread: Vec<RepoPart>,
     /// The operation in progress (`merge`, `rebase`, `cherry-pick`, `revert`, `am`).
     pub operation: Option<String>,
     /// The commit the rebase stopped at is already in the branch (`OperationDetail::step_applied`).
@@ -1114,10 +1115,25 @@ impl PaletteCommand {
 
     /// Why the command can't run now, or `None` when it can.
     pub fn unavailable(&self, c: &PaletteContext) -> Option<&'static str> {
+        let why = self.unavailable_as_read(c)?;
+        // With the commit checked out unread there is none in what was read, nor a branch at it.
+        let of_the_commit = [Self::NO_COMMITS, Self::DETACHED].contains(&why);
+        Some(
+            match c.unread.contains(&RepoPart::Commit) && of_the_commit {
+                true => crate::app::off_for_unread(RepoPart::Commit),
+                false => why,
+            },
+        )
+    }
+
+    const DETACHED: &str = "HEAD is not on a branch";
+    const NO_COMMITS: &str = "The repository has no commit yet";
+
+    fn unavailable_as_read(&self, c: &PaletteContext) -> Option<&'static str> {
         use PaletteCommand::*;
         const NO_REMOTE: &str = "This repository has no remote";
-        const DETACHED: &str = "HEAD is not on a branch";
-        const NO_COMMITS: &str = "The repository has no commit yet";
+        const DETACHED: &str = PaletteCommand::DETACHED;
+        const NO_COMMITS: &str = PaletteCommand::NO_COMMITS;
         let needs_repo = !matches!(
             self,
             OpenRepo
@@ -1166,6 +1182,11 @@ impl PaletteCommand {
         );
         if needs_repo && !c.has_repo {
             return Some(NO_REPO);
+        }
+        // First: "Nothing is staged", "No stashes" are not known to be true.
+        let goes_by = crate::app::unread_parts_of_command(*self);
+        if let Some(part) = goes_by.iter().find(|part| c.unread.contains(part)) {
+            return Some(crate::app::off_for_unread(*part));
         }
         let in_operation = c.operation.is_some();
         match self {
@@ -1438,9 +1459,6 @@ impl PaletteCommand {
             }
             SyncSubmoduleUrl if !c.drifting_submodules => {
                 Some("Git uses the URL .gitmodules gives for every submodule")
-            }
-            RemoveWorktree if c.worktrees_unreadable => {
-                Some("Can't read the worktree list: see the WORKTREES section of the sidebar")
             }
             RemoveWorktree if !c.removable_worktrees => {
                 Some("No linked worktree other than the one open")
@@ -2611,7 +2629,7 @@ mod tests {
             nested_repositories: true,
             drifting_submodules: true,
             removable_worktrees: true,
-            worktrees_unreadable: false,
+            unread: Vec::new(),
             operation: Some("rebase".to_string()),
             stash_off: false,
             step_applied: false,

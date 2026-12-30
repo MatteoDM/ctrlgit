@@ -543,7 +543,12 @@ pub fn history_fingerprint(root: &Path) -> Option<u64> {
 /// reads of each submodule every few seconds.
 pub(crate) fn history_and_operation(root: &Path) -> (Option<u64>, Option<String>) {
     match resolve_git_dirs(root) {
-        Some(dirs) => (history_fingerprint_in(&dirs), operation_in(&dirs.git_dir)),
+        Some(dirs) => {
+            let stamps = history_stamps(&dirs, SystemTime::now());
+            let in_tables = stamps.as_ref().map(|stamps| stamps.in_tables);
+            let operation = known_or_none(&dirs.git_dir, operation_read(&dirs.git_dir, in_tables));
+            (stamps.map(|stamps| stamps.hasher.finish()), operation)
+        }
         None => (None, None),
     }
 }
@@ -566,10 +571,19 @@ fn history_stamps(dirs: &GitDirs, now: SystemTime) -> Option<Stamps> {
         hasher: DefaultHasher::new(),
         now,
         recent: false,
+        in_tables: false,
     };
-    crate::contained::read_small_file(&dirs.git_dir.join("HEAD"), SMALL_FILE_LIMIT)
-        .ok()?
-        .hash(&mut stamps.hasher);
+    let head =
+        crate::contained::read_small_file(&dirs.git_dir.join("HEAD"), SMALL_FILE_LIMIT).ok()?;
+    head.hash(&mut stamps.hasher);
+    // No other file changes with the references there.
+    if names_no_branch(&head) {
+        super::reftable::tables(&dirs.git_dir).hash(&mut stamps.hasher);
+        if dirs.common_dir != dirs.git_dir {
+            super::reftable::tables(&dirs.common_dir).hash(&mut stamps.hasher);
+        }
+        stamps.in_tables = true;
+    }
     for file in [
         "packed-refs",
         "logs/refs/stash",
@@ -583,6 +597,13 @@ fn history_stamps(dirs: &GitDirs, now: SystemTime) -> Option<Stamps> {
     Some(stamps)
 }
 
+/// Whether `head`, what a `HEAD` file holds, is that of a repository with its references in a reftable.
+fn names_no_branch(head: &[u8]) -> bool {
+    head.trim_ascii()
+        .strip_prefix(b"ref:")
+        .is_some_and(|name| name.trim_ascii() == super::reftable::NO_BRANCH.as_bytes())
+}
+
 /// The stamps of files, hashed together.
 struct Stamps {
     hasher: DefaultHasher,
@@ -590,6 +611,8 @@ struct Stamps {
     now: SystemTime,
     /// One of them may change and keep its stamp ([`may_change_unseen`]).
     recent: bool,
+    /// The references are in a reftable, not in files.
+    in_tables: bool,
 }
 
 impl Stamps {
@@ -728,10 +751,17 @@ pub fn file_metadata<'a>(
     stamps
 }
 
-/// Reads the branch a working tree has checked out from its `HEAD` file, without running git.
+/// Reads the branch a working tree has checked out from its `HEAD` file, without running git; with
+/// its references in a reftable, git says it ([`super::reftable::own_refs`]).
 pub fn read_head_branch(root: &Path) -> Option<String> {
     let dirs = resolve_git_dirs(root)?;
     let head = read_small_text(&dirs.git_dir.join("HEAD"))?;
+    if names_no_branch(head.as_bytes())
+        && let Some(refs) = super::reftable::own_refs(&dirs.git_dir)
+    {
+        let branch = refs.ok()?.branch?;
+        return branch.strip_prefix("refs/heads/").map(str::to_string);
+    }
     head.trim()
         .strip_prefix("ref: refs/heads/")
         .map(str::to_string)
@@ -838,6 +868,20 @@ pub(crate) fn branch_in_files(dirs: &GitDirs, reference: &gix::bstr::BStr) -> Br
 /// files Git leaves in the worktree's Git directory.
 pub fn detect_operation(root: &Path) -> Option<String> {
     operation_in(&resolve_git_dirs(root)?.git_dir)
+}
+
+/// [`detect_operation`], with *it can't be read* told apart from *none*: for what would ruin an
+/// operation it does not see. Read twice before it says so: on Windows a file being deleted is
+/// refused for an instant. None where there is no Git folder: git refuses there by itself.
+pub fn operation_or_unread(root: &Path) -> Result<Option<String>, String> {
+    let read = || match resolve_git_dirs(root) {
+        Some(dirs) => operation_read(&dirs.git_dir, None),
+        None => Ok(None),
+    };
+    read().or_else(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        read()
+    })
 }
 
 /// [`detect_operation`] of the worktree at `root`, and the local branches a rebase or a bisect in
@@ -1052,19 +1096,52 @@ pub(crate) fn rebase_in_progress(root: &Path) -> bool {
 /// A `git am` begun at a stop of a rebase comes first, as git tells it (`wt_status_check_rebase`):
 /// it is what *Continue*, *Skip* and *Abort* act on, and the rebase is there again once it ends.
 fn operation_in(git_dir: &Path) -> Option<String> {
+    known_or_none(git_dir, operation_read(git_dir, None))
+}
+
+fn known_or_none(git_dir: &Path, read: Result<Option<String>, String>) -> Option<String> {
+    read.unwrap_or_else(|why| {
+        log::warn!("the operation in progress in {}: {why}", git_dir.display());
+        None
+    })
+}
+
+/// [`operation_in`], or why it can't be read: what stops one of its files from being looked at (a
+/// folder not ours, a drive gone) stops them all, so one of them tells. `in_tables`: whether the
+/// references are in a reftable, when the caller knows (one look less).
+fn operation_read(git_dir: &Path, in_tables: Option<bool>) -> Result<Option<String>, String> {
+    let named = |kind: &str| Ok(Some(kind.to_string()));
     match am_and_rebase(git_dir) {
-        (true, _) => return Some("am".to_string()),
-        (_, true) => return Some("rebase".to_string()),
+        (true, _) => return named("am"),
+        (_, true) => return named("rebase"),
         _ => {}
     }
-    if git_dir.join("MERGE_HEAD").exists() {
-        return Some("merge".to_string());
+    let merge = git_dir.join("MERGE_HEAD");
+    match fs::metadata(&merge) {
+        Ok(_) => return named("merge"),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) => {}
+        Err(error) => return Err(format!("'{}': {error}", merge.display())),
     }
     if git_dir.join("CHERRY_PICK_HEAD").exists() {
-        return Some("cherry-pick".to_string());
+        return named("cherry-pick");
     }
     if git_dir.join("REVERT_HEAD").exists() {
-        return Some("revert".to_string());
+        return named("revert");
+    }
+    if in_tables != Some(false)
+        && let Some(refs) = super::reftable::own_refs(git_dir)
+    {
+        let refs = refs?;
+        if refs.cherry_pick {
+            return named("cherry-pick");
+        }
+        if refs.revert {
+            return named("revert");
+        }
     }
     // Its first word only, from a regular file: a FIFO there is never waited on, a link to a
     // device never read, a long todo never read whole (review 2026-11-26, M5).
@@ -1073,11 +1150,11 @@ fn operation_in(git_dir: &Path) -> Option<String> {
         let mut todo = Vec::with_capacity(6);
         let _ = file.take(6).read_to_end(&mut todo);
         if todo.starts_with(b"revert") {
-            return Some("revert".to_string());
+            return named("revert");
         }
-        return Some("cherry-pick".to_string());
+        return named("cherry-pick");
     }
-    None
+    Ok(None)
 }
 
 /// `path` with its `.` and `..` parts taken away by its text alone (the folder may be gone).

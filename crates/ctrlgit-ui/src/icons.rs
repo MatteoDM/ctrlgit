@@ -502,7 +502,8 @@ pub(crate) fn name_field(ui: &Ui, field: &Response, name: &str) {
 /// The small icon at the end of a list row that acts on the row (stage, unstage, discard), at
 /// `rect` inside the row. Hovering says what it does (`action`) and to what (`target`, the
 /// row's file); together they are its accessible name, one per row, so a screen reader and a
-/// test can tell the buttons of two rows apart.
+/// test can tell the buttons of two rows apart. `off`: why it does nothing now, said on hover in place
+/// of what it does; it is dimmed, and a click there is the row's.
 pub fn row_action_button(
     ui: &mut Ui,
     rect: Rect,
@@ -510,10 +511,13 @@ pub fn row_action_button(
     color: Color32,
     action: &str,
     target: &str,
+    off: Option<&str>,
 ) -> Response {
-    let resp = ui.allocate_rect(rect, Sense::click());
+    let on = off.is_none();
+    let sense = if on { Sense::click() } else { Sense::hover() };
+    let resp = ui.allocate_rect(rect, sense);
     if ui.is_rect_visible(rect) {
-        if resp.hovered() {
+        if on && resp.hovered() {
             ui.painter().rect_filled(
                 rect,
                 CornerRadius::same(crate::theme::RADIUS_SMALL),
@@ -521,11 +525,12 @@ pub fn row_action_button(
             );
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
+        let color = if on { color } else { color.gamma_multiply(0.4) };
         paint_codicon(ui.painter(), rect, icon, color);
     }
     // The name is built only when asked for: a list of thousands of rows draws these each frame.
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{action} {target}")));
-    resp.on_hover_text(action)
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, on, format!("{action} {target}")));
+    resp.on_hover_text(off.unwrap_or(action))
 }
 
 /// Icon-only clickable square button with hover effect

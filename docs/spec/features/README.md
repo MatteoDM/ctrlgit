@@ -1,6 +1,6 @@
 # The catalog of features
 
-Every feature, one card each, 336 in all. The template and the rules of the cards are in the
+Every feature, one card each, 337 in all. The template and the rules of the cards are in the
 feature contract. This index is written by `catalog.py --index`: change a status here in the commit that
 earns it, and run the script again after adding or renaming a card; the statuses are kept. A card with a
 **Differs** line is *Differs*; when the line goes, it becomes *Documented*. The milestone is the roadmap's.
@@ -32,7 +32,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [rebase.md](rebase.md) | Rebase | 5 |
 | [reflog.md](reflog.md) | Reflog and lost commits | 10 |
 | [remote.md](remote.md) | Remotes | 7 |
-| [repo.md](repo.md) | Repositories | 23 |
+| [repo.md](repo.md) | Repositories | 24 |
 | [reset.md](reset.md) | Reset | 3 |
 | [settings.md](settings.md) | Settings | 12 |
 | [ssh.md](ssh.md) | SSH keys, connections, passphrases and known hosts | 8 |
@@ -417,6 +417,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`repo.categories`](repo.md#repocategories--add-rename-and-delete-categories) | Add, rename and delete categories | Operation | — | Documented |
 | [`repo.remove-from-list`](repo.md#reporemove-from-list--remove-a-repository-from-ctrlgit) | Remove a repository from CtrlGit | Operation | — | Documented |
 | [`repo.refresh`](repo.md#reporefresh--refresh-the-repository) | Refresh the repository | Read | — | Documented |
+| [`repo.unread-part`](repo.md#repounread-part--what-could-not-be-read) | What could not be read | View | — | Documented |
 | [`repo.auto-refresh`](repo.md#repoauto-refresh--refresh-by-itself-and-the-watcher) | Refresh by itself and the watcher | Read | not planned | Differs |
 | [`repo.reveal-in-file-manager`](repo.md#reporeveal-in-file-manager--reveal-the-repository-in-the-file-manager) | Reveal the repository in the file manager | Operation | M5 | Differs |
 | [`repo.open-in-terminal`](repo.md#repoopen-in-terminal--open-the-repository-in-a-system-terminal) | Open the repository in a system terminal | Operation | M5 | Differs |

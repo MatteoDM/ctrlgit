@@ -195,15 +195,16 @@ altrimenti lo stage a blocchi diventa fastidioso.
 
 | Fase | Che cosa | Radice | Taglia | Stato |
 | :--- | :--- | :--- | :--- | :--- |
-| 11 | Ciò che non si legge è detto, non mostrato vuoto | R2 | L | da fare |
+| 11 | Ciò che non si legge è detto, non mostrato vuoto | R2 | L | fatta il 29/12/2026, nella 0.37 ([studio](STUDIO_NON_LETTO_0.37.md)) |
 | 12 | Ultimo commit, passo e riferimenti sono quelli della domanda | R1 | L | da fare |
 | 13 | Ogni azione sul ramo attivo vale solo per il ramo mostrato | R1 | L | da fare, dopo la domanda 4 |
 | 14 | L'esito viene dal repository dopo l'azione | R3 | L | da fare |
 | 15 | Dialoghi, piano del rebase e pull request tornano se git rifiuta | R4 | M | da fare |
 | 16 | Gli altri pannelli e i dischi scollegati | R2 | M | da fare |
 
-**Fase 11.** Per ogni parte non letta la finestra dice il motivo e tiene ciò che mostrava. Un repository *reftable* va a git invece di
-sembrare vuoto. **Va fatta prima del passo 4 della storia lunga**: riusare righe senza sapere se la lettura è fallita nasconde il guasto
+**Fase 11.** ✅ Per ogni parte non letta la finestra dice il motivo e tiene ciò che mostrava; le azioni che la usano sono spente o
+rifiutano. Un repository *reftable* va a git invece di sembrare vuoto. Un ramo rovinato è nominato, e gli altri si vedono; *Merge* e *Pull*
+lo rifiutano prima. Il guardiano è `tests/unread_reads.rs`. **Va fatta prima del passo 4 della storia lunga**: riusare righe senza sapere se la lettura è fallita nasconde il guasto
 fino a F5.
 
 **Fase 12.** *Amend* si spegne se `HEAD` cambia. *Skip*, *Abort* e *Continue* valgono per il passo della domanda. Un ramo o un tag mosso
@@ -288,13 +289,13 @@ I *bassi*, e i medi aggiunti alla fine delle righe, vengono dall'ultima parte de
 | 8 | CONFLICT-3, CONFLICT-4, CONFLICT-6, CONFLICT-14, STAGELINES-6, DOMANDE-6, GIORNATA-1, LFS-8, SOTTOMODULI2-7; *bassi*: CONFLICT-10, CONFLICT-12, CONFLICT-13, CONFLICT-9, FORMATS-4 | `conflict_merge_tool__resolved_in_a_terminal_keeps_the_unsaved_output`, `changes_stage_all__with_picks_not_saved_stages_nothing` |
 | 9 | PICKAPPLY-1, PICKAPPLY-2, UNDO-2, REBASE-3, MERGEPULL-4, STASHAPPLY-4, BIGREPO-1 (per intero: i file ignorati delle cartelle tolte elencati, chiesti e messi nel Cestino), DOMANDE-4, RESET-X1 | `branch_checkout__names_an_ignored_file_before_writing_over_it`, `branch_checkout__asks_nothing_when_the_content_is_the_same`, `bisect_stop__gives_the_ignored_file_back` |
 | 10 | UNDO-3, MERGEPULL-5, STAGELINES-8, RESET-2, RESET-4, PICKAPPLY-10, STASHAPPLY-3, CHECKOUT-5, CHECKOUT-7, REFS-5, REBASE-10, DISCARD-3, RESTOREFILE-5, RESTOREFILE-8, FUZZFILES-3, FUZZFILES-6, LFS-2; *bassi*: CHECKOUT-9, FUZZREFS-3, RESET-9, SOTTOMODULI2-5, SUBMODULE-11, SUBMODULE-8, UNDO-11 | `changes_unstage__names_a_version_only_in_the_index`, `changes_unstage__asks_nothing_when_the_file_has_the_lines`, `stash_pop__keeps_the_stash_when_the_index_cannot_come_back` |
-| 11 | STATUSREAD-2, STASHSAVE-1, STASHAPPLY-2, REFS-6, FORMATS-1, FORMATS-9; *bassi*: STATUSREAD-3, STATUSREAD-4, UNDO-8, WINDOWS-2 | `repo_refresh__a_part_git_cannot_read_is_named_not_empty`, `graph_show__a_new_repository_is_still_empty_with_no_error` |
+| 11 | STATUSREAD-2, STASHSAVE-1, STASHAPPLY-2, REFS-6, FORMATS-1, FORMATS-9; *bassi*: STATUSREAD-3, STATUSREAD-4, UNDO-8 | `repo_refresh__a_part_git_cannot_read_is_named_not_empty`, `graph_show__a_new_repository_is_still_empty_with_no_error` |
 | 12 | UIRACE-3, UIRACE-5, UIRACE-6, COMMIT-2, COMMIT-3, COMMIT-6, ALTRUI-7, ALTRUI-12, UNDO-6, FORGEHOOKS-6, PUSH-2, PUSH-3, PUSH-4, CHIUSURA-3, COMMIT-10, CONFIGURAZIONI-2; *bassi*: DISCARD-5, PUSH-11, REFS-9, UIRACE-10 | `commit_amend__e2e_never_rewrites_the_commit_of_a_branch_checked_out_since`, `branch_delete__forced_keeps_a_branch_moved_since_the_question`, `stash_pop__e2e_a_double_click_pops_one_stash` |
 | 13 | UIRACE-2 (il *Merge* dal menu di un ramo è chiuso nella 0.35: resta quello dal grafo e trascinando), il resto di I9 della revisione mirata della 0.35 (commit, *Amend*, fixup, *Pull From…*); *bassi*: UIRACE-9 | `merge_into_current__e2e_a_merge_clicked_during_a_checkout_never_goes_into_the_other_branch` e `sync_push_to__e2e_the_branch_the_dialog_names_is_the_only_one_sent` ci sono già: lo stesso per le altre |
 | 14 | MERGEPULL-3, MERGEPULL-6, REBASE-7, OPERATION-4, ALTRUI-3, PUSH-9, UNDO-5, STASHAPPLY-6, STASHAPPLY-7, STASHAPPLY-8, SUBMODULE-3, SUBMODULE-6, CONFLICT-5, UIRACE-8, UNDO-9, FORGEHOOKS-3, FORGEHOOKS-5, CONFIGURAZIONI-1, LFS-7, SCIMMIA-3, USCITE-2, CHECKOUT-X1; *bassi*: BIGREPO-6, CANCEL-4, CHECKOUT-10, CHIUSURA-5, COMMIT-8, CONFIGURAZIONI-5, DISCARD-8, DOMANDE-10, DOMANDE-11, FORGEHOOKS-7, FORGEHOOKS-8, FUZZFILES-4, FUZZFILES-5, GIORNATA-3, GIORNATA-4, GIORNATA-5, MERGEPULL-7, OPERATION-8, PICKAPPLY-12, PUSH-10, PUSH-7, REBASE-13, REFS-7, RESET-W2, RESTOREFILE-11, RESTOREFILE-12, RESTOREFILE-13, RESTOREFILE-W1, SCIMMIA-2, SETTINGS-8, STASHSAVE-7, UNDO-10, CONFLICT-X1, CONFLICT-X2, UNDO-V1, STASHAPPLY-9, STASHAPPLY-11 | `merge_into_current__already_merged_says_nothing_to_merge`, `sync_pull__an_autostash_in_conflict_is_said`, `facts__an_unread_repository_never_says_done_or_nothing` |
 | 15 | COMMIT-5, REFS-2, SETTINGS-2, SETTINGS-4, REBASE-8, ALTRUI-5, EDITOR-1, COMMIT-W1; *bassi*: EDITOR-7, TESTI-2 | `commit_reword__refused_by_git_opens_again_with_the_text`, `rebase_interactive__a_plan_refused_before_starting_comes_back` |
 | 16 | *bassi*: SETTINGS-5 | `compare_read_diffs__e2e_a_diff_git_refuses_is_said_and_can_be_retried`, `repo_reopen_tabs__a_disk_away_keeps_its_tab_and_category` |
-| sicurezza | EDITOR-2, PICKAPPLY-5, ALTRUI-10, WINDOWS-1; *bassi*: RESTOREFILE-14 |  |
+| sicurezza | EDITOR-2, PICKAPPLY-5, ALTRUI-10, WINDOWS-1; *bassi*: RESTOREFILE-14, WINDOWS-2 |  |
 | riscritture | REBASE-4, REBASE-5, REBASE-6; *bassi*: COMMIT-9, FUZZREFS-2, REBASE-11, REBASE-15 |  |
 | codifica dei messaggi | COMMIT-1, COMMIT-7, PICKAPPLY-9, REFS-1; *bassi*: COMMIT-12, COMMIT-14, CONFIGURAZIONI-4, CONFIGURAZIONI-6, CONFIGURAZIONI-7, REBASE-12, REBASE-14 |  |
 | isolati | STASHSAVE-5, SUBMODULE-5, STATUSREAD-1; *bassi*: RESTOREFILE-X1, FORMATS-8, PUSH-6, UNDO-7 |  |

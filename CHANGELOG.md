@@ -13,6 +13,31 @@ and stops if the section is missing.
 
 ## [Unreleased]
 
+### Changed
+- **What CtrlGit can't read is said, never shown as empty.** When Git can't read the changes, the branches, the history, the
+  stashes or another part of the repository (a damaged file, Git LFS taken away, a file another program holds), a note above the
+  graph names the part and gives Git's words, and what was on screen stays, marked as last read. It was shown as a fact:
+  *Working tree clean* over changes that were there, no branch, no stash, *No commits to show*. What acts on that part is off, or
+  says why: *Not now: the changes can't be read (…)*. CtrlGit reads again by itself; **Try Again** or `F5` does it at once.
+- **One damaged branch no longer empties the graph.** It is named, with what to write in its file when Git's log says it, and the
+  other branches are shown with their history.
+- **Merge and Pull are refused before they start when the file of the branch checked out is damaged**, as *Discard* already was.
+  They wrote the files, then failed to move the branch, and the files stayed as changes.
+
+### Fixed
+- **The sides picked in the merge tool were lost, unasked, when `git status` failed during a merge**: the conflict was taken for
+  solved and the tool closed.
+- **A branch checked out whose file is damaged was shown as a detached `HEAD` with every file staged.**
+- **Repositories with their branches in a *reftable*** (`git init --ref-format=reftable`): the graph and the stash list were empty;
+  *Stash* said it had failed when it had not; a double click on a remote branch detached `HEAD`; a push did not name the submodule
+  commits no remote had; a cherry-pick or a revert that was stopped was not seen, and *Undo* went over it; a discard left behind
+  commits made in such a submodule on no branch, saying the branch `.invalid` kept them.
+- **A damaged index** (cut by a power cut or a full disk) is named with the way out. Git does not check it, and could list files
+  that never were as staged.
+- **An index put back from a backup, or written twice in the same instant, showed the staged files of before.**
+- **In a linked worktree a file could be missing from the untracked ones** with an `includeIf "gitdir:<repository>/.git"` meant for
+  the main one.
+
 ## [0.36.0] - 2026-12-29
 
 What you will notice most:

@@ -2826,3 +2826,25 @@ ogni parola in qualunque ordine, la data d'autore, i due nomi, le lettere piegat
 controlla. Dove git la leggerebbe in un altro modo, lo dice la guida.
 
 Test: `tests/commit_search.rs`.
+
+### 78. Una lettura che fallisce non è una risposta vuota (fase 2 della 0.37, 29/12/2026)
+
+**git**: `git status` esce con un errore se manca il programma di un filtro obbligatorio. `git for-each-ref` salta con un avviso un
+ramo dal file rovinato (uscita 0), e fallisce del tutto se a un ramo manca il commit; `git log --branches` fallisce in tutti e due i casi
+(*bad object*). `git stash list` con il file di `refs/stash` vuoto non elenca e non dice niente (uscita 0). Con il file del ramo su cui si è
+rovinato `git status` esce con 0 e dà ogni file in stage; `git merge` scrive i file e poi non riesce a muovere il ramo.
+
+git non controlla la somma in fondo all'indice: da un indice tagliato può elencare file che non ci sono, con uscita 0. `git reset` lo rifà,
+ma chiude un merge, un cherry-pick o un revert in corso; `git read-tree HEAD` lo rifà e li lascia (in uno *sparse checkout* serve poi `git
+sparse-checkout reapply`, o i file lasciati fuori risultano cancellati).
+
+In un repository *reftable* il file `HEAD` nomina sempre `refs/heads/.invalid`, e `CHERRY_PICK_HEAD` e `REVERT_HEAD` non sono file.
+
+**CtrlGit, prima**: ogni errore diventava un elenco vuoto; gitoxide apriva i repository *reftable* e rispondeva «non c'è».
+
+**Ora**: ogni parte dice ciò che ha letto o perché no (`unread.rs`), la finestra tiene ciò che mostrava, le azioni che la usano rifiutano.
+I rami sani si vedono anche con uno rovinato. *Merge* e *Pull* rifiutano prima. In *reftable* i riferimenti li legge git.
+
+**Regola**: «vuoto» si dice solo quando la lettura è riuscita.
+
+Test: `tests/unread_parts.rs`, `tests/reftable.rs`, `tests/unread_reads.rs`, `app/e2e_tests/unread.rs`.

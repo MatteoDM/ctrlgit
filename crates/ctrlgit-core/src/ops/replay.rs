@@ -14,6 +14,7 @@ use super::*;
 pub fn merge(root: &str, ref_name: &str) -> AppResult<()> {
     not_an_option(ref_name, "reference")?;
     refuse_during_an_operation(root, "merge")?;
+    commit_checked_out(root, "Nothing was merged")?;
     let target = branch_revision(root, ref_name);
     super::refused_merge::before_merging(root, &target, None, None)?;
     super::hidden_autostash::with_the_changes_back(root, ("Merged", "merged"), &target, || {

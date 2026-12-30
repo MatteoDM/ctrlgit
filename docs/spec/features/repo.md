@@ -677,7 +677,10 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
 - **Commands**: `PaletteCommand::Refresh`
 - **Offered when**: a repository is open.
 - **Plan**: none in an ordinary repository with the built-in reader (gitoxide); git where it cannot answer as git would,
-  and for everything with *Read backend: Git only*.
+  and for everything with *Read backend: Git only*. In a repository whose references are in a *reftable* (`git init
+  --ref-format=reftable`) git reads them (8 commands for a full refresh, one for a tick), and what its files do not say,
+  the branch checked out and a stopped cherry-pick or revert, once for each change of its tables (`git::reftable`). In a
+  linked worktree where an `includeIf "gitdir:…"` gives git other settings than the main one's, git reads everything.
 - **Thread**: background (`ctrlgit-bg-refresh`); a refresh asked while one runs is kept and runs after it; one whose
   repository was left meanwhile is dropped. Pull requests are read again too when the remote is on a hosting service.
   The built-in reader looks for untracked files on several threads (`git::untracked_walk`), beside its comparison of
@@ -700,15 +703,21 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   a BOM, which git compares unconverted (`BOM is required`). A submodule
   with such a file is not read by the periodic tick, which reads submodules in process only: it shows what the last
   full refresh found.
-- **After**: "Repository refreshed" (unless something else waits to be said).
+- **After**: "Repository refreshed" (unless something else waits to be said); a part that could not be read is named
+  instead (`repo.unread-part`). The index is read again when its size or time is another one, an older one included, or,
+  while it was written in the last 3 seconds, when its checksum is.
 - **Refuses**: "Open a repository first"; the repository's `.git` is gone (a submodule deinitialized in a terminal, a
   folder moved): *This is no longer a Git repository, its .git is gone: '<path>'. CtrlGit does nothing there: git would act
   on the repository above it, if there is one.* (in the colour and with the room of a warning), what was read last staying on screen. No action runs there either, with
   the same sentence: every git CtrlGit starts looks at its folder first (`git::exec::git_command`), as git goes up to the
   repository above; the service's CLI (`gh`, `glab`) does not start there either, nor where the `.git` is empty.
 - **Settings**: `ctrlgit.git.inProcessReads`, `ctrlgit.graph.initialLoadCommits`.
-- **Uses**: `repo.auto-refresh`, `graph.show`, `changes.show`, `pr.list`.
-- **Tested by**: `crates/ctrlgit-core/tests/state_files.rs::repo_refresh__a_state_file_with_a_value_that_is_not_an_object_id_is_ignored`,
+- **Uses**: `repo.auto-refresh`, `repo.unread-part`, `graph.show`, `changes.show`, `pr.list`.
+- **Tested by**: `unread_parts.rs::repo_refresh__an_index_with_the_same_or_an_older_time_is_read_again`,
+  `unread_parts.rs::repo_refresh__a_linked_worktree_takes_only_the_settings_meant_for_it`,
+  `crates/ctrlgit-core/tests/reftable.rs::repo_refresh__a_reftable_repository_shows_what_git_has`,
+  `reftable.rs::repo_refresh__a_commit_from_a_terminal_shows_in_a_reftable_repository`,
+  `crates/ctrlgit-core/tests/state_files.rs::repo_refresh__a_state_file_with_a_value_that_is_not_an_object_id_is_ignored`,
   `refresh_ops.rs::full_refresh_runs_no_git_in_an_ordinary_repository`,
   `inproc_vs_cli.rs::repo_refresh__untracked_files_walked_on_several_threads_are_the_ones_git_lists`,
   `inproc_vs_cli.rs::working_tree_status_matches_git`, `inproc_vs_cli.rs::status_follows_show_untracked_files_in_process_and_with_git`,
@@ -757,6 +766,79 @@ Acceptance:
       the status to git.
 - [ ] On 100 000 files (`bench_repos.py files`), the *Performance Report* gives the status read again within
       1.2 × `git status`, on Linux and on Windows.
+
+### `repo.unread-part` — What could not be read
+
+Says which part of the repository could not be read and why, and goes on showing it as it was, so that a failed read is
+never taken for *no changes*, *no branches* or *no stashes*.
+
+- **Kind**: View
+- **Function**: `CtrlGitApp::render_unread_note(&mut self, ui)`; what it says is `RepoState::unread`, filled by the
+  refresh (`crates/ctrlgit-core/src/unread.rs`: `UnreadPart { part, why, only, kept }`), with
+  `RepoState::keep_what_was_read(&mut self, before)` and `RepoState::not_read(parts) -> Option<String>`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/unread.rs` (the note, and the parts each action goes by),
+  `app/messages.rs` (what was shown is put back before anything is decided on the new state), `sidebar/mod.rs`
+  (`unread_row`), `inspector/mod.rs`, `graph/canvas.rs`.
+- **Entry points**: a note above the graph, *Can't read the changes*, with git's words (six lines at most; the Git
+  Console has them all), **Try Again** and **Dismiss** (until something else can't be read); the same words in place of the
+  part: at the top of its sidebar section, of the lists of changes, in the middle of a graph with no rows.
+- **Offered when**: a part could not be read: the commit checked out, the branches and tags, the history, the changes,
+  the operation in progress, the stashes, the worktrees, the submodules, the remotes, git's settings. One reason that
+  takes several is said once.
+- **Reads**: nothing of its own; the refresh's (`repo.refresh`). With the commit checked out unread, the changes and the
+  history count as unread too: git answers, with every file staged.
+- **Plan**: none; when git's list of branches fails, three commands more look for the ones whose commit is missing.
+- **Thread**: *window*, drawing only.
+- **After**: the part stays as last read, *Shown as last read, until it can be read again.*; opened with it unread, its
+  list has no count and nothing is said to be clean. A branch or a tag git leaves out because its file is damaged, or its
+  commit missing, is named and the others are listed, with their history. Hidden branches, the solo, the selection and
+  the sides picked in the merge tool stay, also what was hidden when the repository is opened with it unread. The changes
+  are read again at every tick; the rest after 10 seconds, then each time twice as late up to five minutes, on `F5`,
+  which shows a dismissed note again, and when the repository's files change.
+- **Refuses**: what goes by the part is off, or says *Not now: the changes can't be read (…)*: Stage, Discard, Stash and
+  Commit with the changes; Pop, Apply and Drop with the stashes; Merge, Rebase, Reset, Pull and Undo with the commit
+  checked out or the operation; Push, and what renames or deletes branches, with the branches; the submodules', the
+  worktrees' and the remotes' own actions with theirs; the solo with the history, whose rows are another view's. What acts on a commit by its id goes on with the history unread;
+  *Abort* and *Skip* with the changes unread.
+- **Uses**: `repo.refresh`, `graph.show`, `changes.show`, `stash.list`, `worktree.list`.
+- **Tested by**: `crates/ctrlgit-core/tests/unread_parts.rs::repo_refresh__a_part_git_cannot_read_is_named_not_empty`,
+  `unread_parts.rs::graph_show__a_new_repository_is_still_empty_with_no_error`,
+  `unread_parts.rs::repo_refresh__a_damaged_branch_is_named_and_the_others_are_listed`,
+  `unread_parts.rs::repo_refresh__a_failed_status_keeps_the_changes_and_comes_back`,
+  `unread_parts.rs::repo_refresh__what_was_shown_stays_while_a_part_is_unread`,
+  `unread_parts.rs::graph_show__a_repository_opened_with_its_branch_damaged_shows_the_others`,
+  `unread_parts.rs::repo_refresh__the_history_stays_whatever_is_hidden_meanwhile`,
+  `unread_parts.rs::graph_solo__a_damaged_branch_does_not_show_the_history_of_another`,
+  `unread_parts.rs::repo_refresh__a_damaged_head_keeps_the_worktrees_and_names_no_branch`,
+  `unread_parts.rs::repo_refresh__a_tag_whose_commit_is_missing_is_named_and_the_others_are_listed`,
+  `unread_parts.rs::repo_refresh__a_damaged_index_is_named_with_the_way_out`,
+  `unread_parts.rs::repo_refresh__a_damaged_index_of_a_sparse_checkout_is_named_with_the_way_out`,
+  `reftable.rs::repo_refresh__a_cut_index_of_a_reftable_repository_lists_no_false_deletion`,
+  `unread_parts.rs::repo_refresh__an_index_that_cannot_be_opened_is_not_called_damaged`,
+  `unread_parts.rs::bisect_show__stays_while_the_references_cannot_be_read`,
+  `crates/ctrlgit-core/src/repo.rs::repo_refresh__an_unread_part_is_tried_again_later_and_later`,
+  `crates/ctrlgit-core/tests/unread_reads.rs::a_read_that_fails_is_not_an_empty_answer`,
+  `e2e_tests/unread.rs::graph_hide_ref__e2e_what_is_hidden_stays_when_it_cannot_be_read_at_the_opening`,
+  `e2e_tests/unread.rs::graph_solo__e2e_another_branch_can_be_shown_alone_when_the_one_shown_is_damaged`,
+  `e2e_tests/unread.rs::operation_banner__e2e_unread_changes_are_never_all_conflicts_resolved`,
+  `e2e_tests/unread.rs::repo_refresh__e2e_the_selection_stays_and_refresh_shows_a_note_dismissed`,
+  `e2e_tests/unread.rs::repo_refresh__e2e_a_failed_status_keeps_the_picks_of_the_merge_tool`,
+  `e2e_tests/unread.rs::repo_refresh__e2e_changes_that_cannot_be_read_are_never_a_clean_tree`,
+  `e2e_tests/unread.rs::graph_show__e2e_a_damaged_branch_is_said_above_the_graph_not_shown_detached`,
+  `e2e_tests/unread.rs::stash_list__e2e_an_unread_list_stays_and_pops_nothing`,
+  `e2e_tests/unread.rs::graph_show__e2e_a_new_repository_says_nothing_of_unread_parts`.
+
+Acceptance:
+
+- [ ] With sides picked in the merge tool and not saved, a required filter whose program is gone (Git LFS removed) and a
+      file of it changed: the merge tool stays with its picks, and the note says *Can't read the changes* with git's words.
+- [ ] There the list of changes stays as it was, **Stage all**, **Unstage all**, the signs of each row and **Commit** are off, and never *Working tree clean*.
+- [ ] With `.git/refs/heads/<branch>` of the branch checked out emptied, the graph, the branch and the changes stay, no
+      *detached* and no file staged, and the note gives the commit whose id to write in the file.
+- [ ] With the file of another branch emptied, the note names it, and the graph shows every other branch.
+- [ ] With `.git/index` cut in half, the note says the index is damaged and to run `git reset`; during a merge, `git
+      read-tree HEAD` instead.
+- [ ] A new repository, one with no remote, stash or tag, an orphan branch and a detached `HEAD` show no note.
 
 ### `repo.auto-refresh` — Refresh by itself and the watcher
 

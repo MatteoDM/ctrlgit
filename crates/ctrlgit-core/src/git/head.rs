@@ -26,6 +26,90 @@ use std::path::{Path, PathBuf};
 /// would skip a line of. Everything is read twice before a refusal: another git writing the branch
 /// may be in the way for an instant.
 pub(crate) fn commit_checked_out(root: &str, nothing_done: &str) -> AppResult<Option<String>> {
+    commit_or_why(root).map_err(|unread| match unread {
+        NotRead::Cancelled(error) => error,
+        NotRead::Why(why) => AppError::Refused(format!("{nothing_done}: {why}")),
+    })
+}
+
+/// The commit checked out, for what the window shows: `Ok(None)` before the first one, else why it
+/// can't be read, as [`commit_checked_out`] says it. In process or with git as every read of a
+/// refresh; the files are looked at only when that gives no commit, and git asked no more than it
+/// would be.
+pub(crate) fn commit_shown(root: &str) -> Result<Option<String>, String> {
+    let read = crate::repo::read_or_git(
+        root,
+        crate::git::inproc_state::head_commit,
+        &["rev-parse", "--verify", "--quiet", "HEAD"],
+    );
+    let quiet = match read {
+        Ok(id) if !id.trim().is_empty() => return Ok(Some(id.trim().to_string())),
+        Ok(_) => true,
+        // gitoxide's "none", or git's, which with `--quiet` gives no reason.
+        Err(AppError::General(_)) => true,
+        Err(AppError::GitError(said)) => !gives_a_reason(&said),
+        Err(_) => false,
+    };
+    if quiet && matches!(looked_up(root), LookedUp::NoCommit) {
+        return Ok(None);
+    }
+    commit_or_why(root).map_err(|unread| match unread {
+        NotRead::Cancelled(error) => error.to_string(),
+        NotRead::Why(why) => why,
+    })
+}
+
+/// Whether the files say that the commit checked out can't be read: a handful of probes, no git.
+pub(crate) fn unread_in_files(root: &str) -> bool {
+    matches!(looked_up(root), LookedUp::Unread(_))
+}
+
+/// Whether the file of `HEAD` is damaged, or can't be read: what it seems to name is no branch.
+pub(crate) fn head_file_damaged(root: &str) -> bool {
+    let Some(dirs) = resolve_git_dirs(Path::new(root)) else {
+        return true;
+    };
+    let head = dirs.git_dir.join("HEAD");
+    matches!(named_by(&head), Ok(Named::Nothing) | Err(_)) || cut(&head)
+}
+
+/// Why git gives nothing for `reference` though a file of the repository names it, damaged or not to be
+/// opened: git takes such a one for none. `None` when there is none, or it is sound.
+pub(crate) fn reference_damaged(root: &str, reference: &str) -> Option<String> {
+    let dirs = resolve_git_dirs(Path::new(root))?;
+    let (file, why) = match branch_in_files(&dirs, reference.into()) {
+        BranchInFiles::Loose(file) => match named_by(&file) {
+            Ok(Named::Nothing) => (file, "empty or damaged, as a power cut can leave it".into()),
+            Ok(_) => return None,
+            Err(why) => (file, format!("not read: {why}")),
+        },
+        BranchInFiles::Unread(file, why) => (file, format!("not read: {why}")),
+        _ => return None,
+    };
+    let way_out = last_commit_logged(&dirs, reference.into())
+        .map(|id| format!(" Git's log of it ends at commit {id}: write that id in the file."))
+        .unwrap_or_default();
+    Some(format!(
+        "the file of {reference}, '{}', is {why}.{way_out}",
+        shown(&file)
+    ))
+}
+
+/// Why the commit checked out is not known.
+enum NotRead {
+    Cancelled(AppError),
+    Why(String),
+}
+
+/// Whether git says why: a warning about its settings may stand there too.
+fn gives_a_reason(said: &str) -> bool {
+    said.starts_with(GIT_NOT_STARTED)
+        || said
+            .lines()
+            .any(|line| line.starts_with("fatal:") || line.starts_with("error:"))
+}
+
+fn commit_or_why(root: &str) -> Result<Option<String>, NotRead> {
     let mut tries = 2;
     loop {
         let unread = match looked_up(root) {
@@ -34,7 +118,9 @@ pub(crate) fn commit_checked_out(root: &str, nothing_done: &str) -> AppResult<Op
         };
         let error = match git_exec(root, &["rev-parse", "--verify", "--quiet", "HEAD"]) {
             Ok(id) => return Ok(Some(id.trim().to_string())),
-            Err(error) if is_cancelled(&error.to_string()) => return Err(error),
+            Err(error) if is_cancelled(&error.to_string()) => {
+                return Err(NotRead::Cancelled(error));
+            }
             Err(error) => error,
         };
         // With `--quiet` git gives no reason for a branch it does not find (a warning about its
@@ -43,9 +129,7 @@ pub(crate) fn commit_checked_out(root: &str, nothing_done: &str) -> AppResult<Op
             AppError::GitError(said) if !said.starts_with(GIT_NOT_STARTED) => said.trim(),
             _ => "fatal: git did not run",
         };
-        let finds_none = !said
-            .lines()
-            .any(|line| line.starts_with("fatal:") || line.starts_with("error:"));
+        let finds_none = !gives_a_reason(said);
         let why = match unread {
             LookedUp::NoCommit if finds_none => return Ok(None),
             _ if said.contains("packed-refs") => packed_refs_damaged(root),
@@ -58,7 +142,7 @@ pub(crate) fn commit_checked_out(root: &str, nothing_done: &str) -> AppResult<Op
         };
         tries -= 1;
         if tries == 0 {
-            return Err(AppError::Refused(format!("{nothing_done}: {why}")));
+            return Err(NotRead::Why(why));
         }
     }
 }

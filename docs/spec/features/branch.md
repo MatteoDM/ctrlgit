@@ -75,7 +75,8 @@ Switches the working tree to another local branch from the graph, the sidebar or
   path git leaves the repository, and the checkout runs.
 - **Settings**: `ctrlgit.checkout.autostash`, `ctrlgit.submodules.updateAfterCheckout`.
 - **Uses**: `branch.checkout-with-changes`, `branch.file-in-use`, `undo.undo`, `app.command-palette`.
-- **Tested by**: `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::branch_checkout__recurse_refuses_over_a_file_where_a_folder_not_utf8_was`,
+- **Tested by**: `crates/ctrlgit-core/tests/reftable.rs::branch_checkout__a_remote_branch_of_a_reftable_repository_makes_its_local_branch`,
+  `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::branch_checkout__recurse_refuses_over_a_file_where_a_folder_not_utf8_was`,
   `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::branch_checkout__recurse_refuses_over_a_file_where_a_folder_of_the_submodule_was`,
   `app/e2e_tests/double_clicks.rs::branch_checkout__a_double_click_that_moves_the_rows_checks_out_nothing`,
   `app/e2e_tests/double_clicks.rs::branch_checkout__a_double_click_on_one_branch_checks_it_out`,

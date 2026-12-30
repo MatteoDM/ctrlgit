@@ -70,6 +70,9 @@ struct Pooled {
     idle: Vec<gix::Repository>,
     /// The system configuration files it read (see [`system_config_files`]).
     system_files: BTreeSet<PathBuf>,
+    /// What only git reads of this repository, and why ([`only_git_reads`]).
+    only_git: Option<(OnlyGit, &'static str)>,
+    index_seen: std::sync::Arc<Mutex<IndexSeen>>,
 }
 
 static REPOS: OnceLock<Mutex<HashMap<PathBuf, Pooled>>> = OnceLock::new();
@@ -80,6 +83,7 @@ pub(crate) struct Repo {
     repo: Option<gix::Repository>,
     key: PathBuf,
     stamp: ConfigStamp,
+    index_seen: std::sync::Arc<Mutex<IndexSeen>>,
 }
 
 impl std::ops::Deref for Repo {
@@ -102,6 +106,7 @@ impl Drop for Repo {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(pooled) = repos.get_mut(&self.key)
             && pooled.stamp == self.stamp
+            && std::sync::Arc::ptr_eq(&pooled.index_seen, &self.index_seen)
             && pooled.idle.len() < IDLE_HANDLES
         {
             pooled.idle.push(repo);
@@ -121,17 +126,36 @@ impl Drop for Repo {
 /// system configuration files instead of the ones it would find; if it can't read the same
 /// files git does, it declines and git answers.
 pub(crate) fn open(root: &str) -> InprocResult<Repo> {
+    open_for(root, true)
+}
+
+/// [`open`], for a read of the configuration or of the index alone: also where only git reads the
+/// references.
+pub(crate) fn open_without_references(root: &str) -> InprocResult<Repo> {
+    open_for(root, false)
+}
+
+/// Why an opening gives no handle: twice in a row, and git answers.
+const OPENED_AGAIN: &str = "the repository's configuration changed while it was opened";
+
+fn open_for(root: &str, references: bool) -> InprocResult<Repo> {
     require_enabled()?;
     // Each in-process read checks the configuration git reads (6–8 probes) and may open the
     // repository: counted on the window's thread, where no read of the disk belongs (M3).
     crate::git::exec::disk_read(
         "an in-process read (configuration check, repository open)",
-        || open_counted(root),
+        || {
+            open_counted(root, references).or_else(|why| match why == OPENED_AGAIN {
+                // Changed under it, or let go by a read that found its index another one.
+                true => open_counted(root, references),
+                false => Err(why),
+            })
+        },
     )
 }
 
 /// [`open`], once counted.
-fn open_counted(root: &str) -> InprocResult<Repo> {
+fn open_counted(root: &str, references: bool) -> InprocResult<Repo> {
     let key = PathBuf::from(root);
     let mut stamp = config_stamp(&key);
     let chosen_git_files = chosen_git_system_files()?;
@@ -155,6 +179,7 @@ fn open_counted(root: &str) -> InprocResult<Repo> {
         if learned_system || learned_included {
             stamp = fresh_config_stamp(&key);
         }
+        let only_git = only_git_reads(&opened);
         let mut repos = repos
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -167,6 +192,8 @@ fn open_counted(root: &str) -> InprocResult<Repo> {
                     shared,
                     idle: Vec::new(),
                     system_files,
+                    only_git,
+                    index_seen: Default::default(),
                 },
             );
         }
@@ -176,7 +203,7 @@ fn open_counted(root: &str) -> InprocResult<Repo> {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(pooled) = repos.get_mut(&key).filter(|pooled| pooled.stamp == stamp) else {
         // Its configuration changed again while it was opened: git answers this time.
-        return Err("the repository's configuration changed while it was opened".into());
+        return Err(OPENED_AGAIN.into());
     };
     if chosen_git_files.is_some_and(|files| {
         files
@@ -187,6 +214,12 @@ fn open_counted(root: &str) -> InprocResult<Repo> {
     }) {
         return Err("the git chosen in Settings reads other system configuration".into());
     }
+    match pooled.only_git {
+        Some((OnlyGit::References, _)) if !references => {}
+        Some((_, why)) => return Err(why.into()),
+        None => {}
+    }
+    let index_seen = pooled.index_seen.clone();
     let repo = match pooled.idle.pop() {
         Some(repo) => repo,
         None => {
@@ -205,6 +238,166 @@ fn open_counted(root: &str) -> InprocResult<Repo> {
         repo: Some(repo),
         key,
         stamp,
+        index_seen,
+    })
+}
+
+/// What of a repository gitoxide opens and answers, but not as git does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OnlyGit {
+    /// Its references, and what depends on them.
+    References,
+    Everything,
+}
+
+/// What only git reads of `repo`, and why. Found once, as it is opened.
+fn only_git_reads(repo: &gix::Repository) -> Option<(OnlyGit, &'static str)> {
+    let config = repo.config_snapshot();
+    let file = config.plumbing();
+    let has_condition = |start: &[u8]| {
+        file.sections().any(|section| {
+            let header = section.header();
+            header.name().eq_ignore_ascii_case(b"includeIf")
+                && header
+                    .subsection_name()
+                    .is_some_and(|condition| condition.to_ascii_lowercase().starts_with(start))
+        })
+    };
+    // It looks for the references in files, finds none and says there is none: no branch, no stash.
+    // Nor does it know the branch an `includeIf "onbranch:…"` asks about.
+    let in_files = |storage: gix::bstr::BString| storage.eq_ignore_ascii_case(b"files");
+    if config
+        .string("extensions.refStorage")
+        .is_some_and(|storage| !in_files(storage))
+    {
+        let what = match has_condition(b"onbranch:") {
+            true => OnlyGit::Everything,
+            false => OnlyGit::References,
+        };
+        return Some((
+            what,
+            "its references are not in files (extensions.refStorage)",
+        ));
+    }
+    // In a linked worktree it takes `includeIf "gitdir:…"` as in the main one, where git goes by the
+    // worktree's own Git directory. Only where that makes another configuration: most conditions name
+    // a folder above both.
+    if repo.git_dir() != repo.common_dir() && has_condition(b"gitdir") {
+        let files = |file: &gix::config::File| -> BTreeSet<PathBuf> {
+            file.sections()
+                .filter_map(|section| section.meta().path.clone())
+                .collect()
+        };
+        let branch = repo.head_name().ok().flatten();
+        let branch = branch.map(|name| name.as_bstr().to_string());
+        let as_git = on_branch_config(repo, file, branch.as_deref());
+        if !as_git.is_ok_and(|as_git| files(&as_git) == files(file)) {
+            return Some((
+                OnlyGit::Everything,
+                "an includeIf \"gitdir:\" git takes otherwise in this worktree",
+            ));
+        }
+    }
+    None
+}
+
+/// How a read that declined for the index itself starts.
+pub(crate) const INDEX_NOT_READ: &str = "the index: ";
+
+/// Whether the index of the repository at `root` can't be read, when a read declined for something else
+/// before it looked at it (references in a reftable). Decoded once for each writing of it.
+pub(crate) fn index_not_read(root: &str) -> bool {
+    open_without_references(root).is_ok_and(|repo| index_of(&repo).is_err())
+}
+
+/// What the index gitoxide keeps for one opening of a repository was read from ([`index_of`]).
+#[derive(Default)]
+struct IndexSeen {
+    stamp: Option<crate::git::gitdir::FileStamp>,
+    /// [`end_of_index`], while the stamp may not tell another one.
+    end: Option<Vec<u8>>,
+    /// Looked at when no other write could leave the file its stamp any more.
+    settled: bool,
+    /// gitoxide keeps an index that is no longer the file's, for good: this opening is let go.
+    stale: bool,
+}
+
+/// The index of `repo` as its file is now; an empty one without a file. gitoxide keeps the one it
+/// read until the file's time is *later*: two written in the same instant (a disk that counts whole
+/// seconds), or one put back from a backup or by a clock set back, showed the staged files of before
+/// (STATUSREAD-4). An older time, or the same with another content, has the repository opened again:
+/// the content is told by its end, the checksum of all it holds, and looked at only while the next
+/// write may leave the file its time ([`may_change_unseen`](crate::git::gitdir::may_change_unseen)),
+/// as the configuration files are.
+pub(crate) fn index_of(repo: &Repo) -> InprocResult<gix::worktree::Index> {
+    use crate::git::gitdir::{may_change_unseen, probe, stamp_of};
+    let file = repo.index_path();
+    let stale = {
+        let mut seen = repo
+            .index_seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = std::time::SystemTime::now();
+        let stamp = probe(|| std::fs::metadata(&file)).ok();
+        let stamp = stamp.map(|meta| stamp_of(&meta));
+        let recent = stamp.is_some_and(|stamp| may_change_unseen(&stamp, now));
+        match (seen.stamp, stamp) {
+            _ if seen.stale => {}
+            (Some(known), Some(stamp)) if known == stamp => {
+                if !seen.settled {
+                    seen.stale = end_of_index(&file) != seen.end;
+                    seen.settled = !recent;
+                }
+            }
+            // Not later: gitoxide does not look at it.
+            (Some((_, known)), Some((_, modified))) if modified <= known => seen.stale = true,
+            _ => {
+                seen.stamp = stamp;
+                seen.settled = !recent;
+                seen.end = recent.then(|| end_of_index(&file)).flatten();
+            }
+        }
+        seen.stale
+    };
+    let not_read = |error| format!("{INDEX_NOT_READ}{}", err(error));
+    if !stale {
+        return repo.index_or_empty().map_err(not_read);
+    }
+    if let Some(repos) = REPOS.get() {
+        let mut repos = repos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let same = |pooled: &Pooled| std::sync::Arc::ptr_eq(&pooled.index_seen, &repo.index_seen);
+        if repos.get(&repo.key).is_some_and(same) {
+            repos.remove(&repo.key);
+        }
+    }
+    let read = match std::fs::exists(&file) {
+        Ok(false) => gix::index::File::from_state(gix::index::State::new(repo.object_hash()), file),
+        _ => repo.open_index().map_err(not_read)?,
+    };
+    Ok(gix::worktree::Index::new(read.into()))
+}
+
+/// What the index file ends with, its checksum, and which file it is where the system says: git
+/// replaces the file at every write, and with `index.skipHash` the checksum is zeros.
+fn end_of_index(file: &std::path::Path) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    crate::git::gitdir::probe(|| {
+        let mut file = std::fs::File::open(file).ok()?;
+        let meta = file.metadata().ok()?;
+        let mut end = Vec::new();
+        file.seek(SeekFrom::Start(meta.len().saturating_sub(32)))
+            .ok()?;
+        file.read_to_end(&mut end).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            for number in [meta.ino() as i64, meta.ctime(), meta.ctime_nsec()] {
+                end.extend(number.to_le_bytes());
+            }
+        }
+        Some(end)
     })
 }
 
@@ -965,8 +1158,8 @@ pub fn reference_target(root: &str, name: &str) -> InprocResult<Option<String>> 
 
 /// The paths with conflict stages in the index, sorted: `git ls-files --unmerged`.
 pub fn unmerged_paths(root: &str) -> InprocResult<Vec<String>> {
-    let repo = open(root)?;
-    let index = repo.index_or_empty().map_err(err)?;
+    let repo = open_without_references(root)?;
+    let index = index_of(&repo)?;
     let mut paths: Vec<String> = index
         .entries()
         .iter()
@@ -991,8 +1184,8 @@ pub struct TrackedFiles {
 /// [`TrackedFiles`] of the repository at `root`.
 pub fn tracked_files(root: &str) -> InprocResult<TrackedFiles> {
     use gix::index::entry::{Flags, Mode, Stage};
-    let repo = open(root)?;
-    let index = repo.index_or_empty().map_err(err)?;
+    let repo = open_without_references(root)?;
+    let index = index_of(&repo)?;
     let mut count = 0;
     let mut last: Option<&gix::bstr::BStr> = None;
     let mut first_file = None;
@@ -1023,8 +1216,8 @@ pub fn tracked_files(root: &str) -> InprocResult<TrackedFiles> {
 pub fn unmerged_stage_records(
     root: &str,
 ) -> InprocResult<std::collections::BTreeMap<String, Vec<(String, String, u8)>>> {
-    let repo = open(root)?;
-    let index = repo.index_or_empty().map_err(err)?;
+    let repo = open_without_references(root)?;
+    let index = index_of(&repo)?;
     let mut by_path: std::collections::BTreeMap<String, Vec<(String, String, u8)>> =
         std::collections::BTreeMap::new();
     for entry in index
@@ -1044,8 +1237,8 @@ pub fn unmerged_stage_records(
 /// Whether the index has resolve-undo records (`git ls-files --resolve-undo` lists something):
 /// conflicted files staged since the step of the operation began.
 pub fn has_resolve_undo(root: &str) -> InprocResult<bool> {
-    let repo = open(root)?;
-    let index = repo.index_or_empty().map_err(err)?;
+    let repo = open_without_references(root)?;
+    let index = index_of(&repo)?;
     Ok(index.resolve_undo().is_some_and(|paths| !paths.is_empty()))
 }
 
@@ -1073,8 +1266,8 @@ pub fn first_parent_count_since(root: &str, base_hex: &str) -> InprocResult<usiz
 /// order, as `git ls-files --unmerged -- :(literal)<path>` lists them. A path without conflict
 /// stages is an error, so git answers it (a directory's pathspec also matches what is inside).
 pub fn unmerged_entries(root: &str, path: &str) -> InprocResult<Vec<(u8, String, String)>> {
-    let repo = open(root)?;
-    let index = repo.index_or_empty().map_err(err)?;
+    let repo = open_without_references(root)?;
+    let index = index_of(&repo)?;
     let entries: Vec<(u8, String, String)> = index
         .entry_range(path.into())
         .map(|range| &index.entries()[range])
@@ -1159,7 +1352,7 @@ pub fn short_id(root: &str, rev: &str) -> InprocResult<Option<String>> {
 
 /// `git config --get <key>`: the value, `None` when it is not set.
 pub fn config_string(root: &str, key: &str) -> InprocResult<Option<String>> {
-    let repo = open(root)?;
+    let repo = open_without_references(root)?;
     Ok(repo
         .config_snapshot()
         .string(key)
@@ -1169,7 +1362,7 @@ pub fn config_string(root: &str, key: &str) -> InprocResult<Option<String>> {
 /// [`config_string`] of several keys, from one opening of the repository: a submodule's
 /// settings for each of hundreds of submodules cost one check of the configuration files.
 pub fn config_strings_of(root: &str, keys: &[String]) -> InprocResult<Vec<Option<String>>> {
-    let repo = open(root)?;
+    let repo = open_without_references(root)?;
     let snapshot = repo.config_snapshot();
     Ok(keys
         .iter()
@@ -1183,7 +1376,7 @@ pub fn config_strings_of(root: &str, keys: &[String]) -> InprocResult<Vec<Option
 
 /// `git config --get-all <key>`: every value, in the order git reads them.
 pub fn config_strings(root: &str, key: &str) -> InprocResult<Vec<String>> {
-    let repo = open(root)?;
+    let repo = open_without_references(root)?;
     Ok(repo
         .config_snapshot()
         .plumbing()
@@ -1594,8 +1787,8 @@ pub(crate) fn shown_converted(root: &str, path: &str) -> InprocResult<bool> {
 
 /// Whether the index has `path`.
 pub(crate) fn is_tracked(root: &str, path: &str) -> InprocResult<bool> {
-    let repo = open(root)?;
-    let index = repo.index_or_empty().map_err(err)?;
+    let repo = open_without_references(root)?;
+    let index = index_of(&repo)?;
     Ok(index.entry_range(path.as_bytes().as_bstr()).is_some())
 }
 
@@ -1617,7 +1810,7 @@ pub(crate) fn worktree_file_diff_bytes(
     let repo = open(root)?;
     reproducible_diff_config(&repo)?;
     let rela_path: &BStr = path.as_bytes().as_bstr();
-    let index = repo.index_or_empty().map_err(err)?;
+    let index = index_of(&repo)?;
     let staged = || -> InprocResult<Option<(gix::ObjectId, EntryMode)>> {
         let Some(range) = index.entry_range(rela_path) else {
             return Ok(None);
@@ -1807,8 +2000,8 @@ pub(crate) fn file_as_stored(root: &str, path: &str) -> InprocResult<Vec<u8>> {
     Ok(if text && !guessed { stored } else { raw })
 }
 
-fn index_has_cr(repo: &gix::Repository, path: &str) -> InprocResult<bool> {
-    let index = repo.index_or_empty().map_err(err)?;
+fn index_has_cr(repo: &Repo, path: &str) -> InprocResult<bool> {
+    let index = index_of(repo)?;
     let Some(entry) = index.entry_by_path(path.as_bytes().as_bstr()) else {
         return Ok(false);
     };
@@ -1821,7 +2014,7 @@ fn index_has_cr(repo: &gix::Repository, path: &str) -> InprocResult<bool> {
 /// like `git diff` does. With `raw_worktree`, the working-tree file must need no conversion,
 /// since `git diff --no-index` (used for untracked files) shows it as it is.
 fn blob_diff(
-    repo: &gix::Repository,
+    repo: &Repo,
     path: &str,
     old: Option<(gix::ObjectId, EntryMode)>,
     new: Option<(gix::ObjectId, EntryMode)>,
@@ -2530,7 +2723,7 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
     } else {
         gix::status::UntrackedFiles::Files
     };
-    let persisted = repo.index_or_empty().map_err(err)?;
+    let persisted = index_of(&repo)?;
     // gix compares neither a sparse index with HEAD nor its folder entries with the disk: the
     // folders are expanded in memory into the files of their trees, `skip-worktree` as git's
     // `ensure_full_index` makes them, and the status reads that index.
@@ -3281,12 +3474,12 @@ pub fn signed_commits(root: &str, hashes: &[String]) -> InprocResult<Vec<bool>> 
 /// Reads assume-unchanged and skip-worktree entries from the index in process; in a sparse
 /// checkout the skip-worktree ones are git's ([`crate::ops::list_locally_ignored_files`]).
 pub fn locally_ignored_files(root: &str) -> InprocResult<Vec<crate::types::LocalIgnoredFile>> {
-    let repo = open(root)?;
+    let repo = open_without_references(root)?;
     let sparse = repo
         .config_snapshot()
         .boolean("core.sparseCheckout")
         .unwrap_or(false);
-    let index = repo.index_or_empty().map_err(err)?;
+    let index = index_of(&repo)?;
     use gix::index::entry::Flags;
     let mut result = Vec::new();
     for entry in index.entries() {
@@ -3330,7 +3523,7 @@ pub fn locally_marked_files(
             .try_boolean("sparse.expectFilesOutsideOfPatterns")
             .map_err(err)?
             != Some(true);
-    let index = repo.index_or_empty().map_err(err)?;
+    let index = index_of(&repo)?;
     use gix::index::entry::Flags;
     let (mut assumed, mut skipped) = (
         std::collections::BTreeSet::new(),

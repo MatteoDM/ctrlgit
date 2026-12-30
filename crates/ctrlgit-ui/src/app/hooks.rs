@@ -553,6 +553,9 @@ impl CtrlGitApp {
         mode: ctrlgit_core::ops::PullMode,
         options: ctrlgit_core::ops::PullOptions,
     ) {
+        if self.refused_unread(super::unread::of_command(PaletteCommand::Pull)) {
+            return;
+        }
         let shown = self.branch_shown();
         let asked_on = shown.clone();
         let start = move |app: &mut CtrlGitApp| {

@@ -264,6 +264,13 @@ pub(crate) const NOTHING_TO_CONTINUE: &str =
 /// resolutions committed before): what is staged, and what *Continue* does with it, can. A rebase's
 /// commit with nothing staged is left out of the branch by going on.
 pub(crate) fn not_resolved(repo: &RepoState) -> Option<String> {
+    // The list may be empty for that: whether a file is in conflict is not known.
+    if let Some(unread) = repo.unread(ctrlgit_core::types::RepoPart::Changes) {
+        let why = unread.why.lines().next().unwrap_or_default();
+        return Some(format!(
+            "The changes can't be read, so CtrlGit can't tell whether a file is still in conflict: {why}"
+        ));
+    }
     let detail = repo.operation_detail.as_ref()?;
     if detail.kind == "am" {
         return Some(if repo.working.staged.is_empty() {

@@ -288,6 +288,10 @@ commands.
   the way out. A failed `git rev-parse HEAD` is never "no commit": before the first commit a discard deletes every file
   of the index. *Source: the plan by roots, R2 (ALTRUI-14).* *Enforced: `cargo test -p ctrlgit-core --test
   head_reads`, its exceptions counted with their reasons.*
+- **R9.11** A read that fails is not an empty answer. What the window shows of the repository says which part could not
+  be read and why (`RepoState::unread`), and stays as it was shown; what goes by it refuses. A failure dropped (`.ok()`,
+  `unwrap_or_default()`, `if let Ok`) needs a reason. *Source: the plan by roots, R2 (STATUSREAD-2).* *Enforced: `cargo test
+  -p ctrlgit-core --test unread_reads`, its exceptions counted.*
 
 ## 10. User interface
 

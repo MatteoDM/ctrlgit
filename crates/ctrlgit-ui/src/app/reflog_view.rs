@@ -1018,6 +1018,10 @@ impl CtrlGitApp {
             }
         });
 
+        let requested_action = requested_action.filter(|act| {
+            let moves = matches!(act, ReflogAction::Checkout(_) | ReflogAction::Reset { .. });
+            !moves || !self.refused_unread(crate::app::MOVES)
+        });
         if let Some(act) = requested_action {
             match act {
                 ReflogAction::SelectCommit(selector, hash) => {

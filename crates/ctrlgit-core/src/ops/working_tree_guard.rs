@@ -3283,7 +3283,7 @@ impl<'r> IgnoredFolders<'r> {
         folders: &[String],
     ) -> AppResult<Self> {
         if let Some(stack) = repo.and_then(|repo| {
-            let index = repo.index_or_empty().ok()?;
+            let index = crate::git::inproc::index_of(repo).ok()?;
             repo.excludes(
                 &index,
                 None,

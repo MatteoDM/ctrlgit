@@ -385,7 +385,10 @@ impl CtrlGitApp {
             crate::inspector::operation_panel::stopped_without_conflicts(repo);
         // Nor for one that has not begun, or was ending: *Abort* alone ends it.
         let half_made = crate::inspector::operation_panel::half_made(repo);
+        // Nor where the list is empty because it could not be read.
+        let unread = repo.unread(RepoPart::Changes).is_some();
         let status = match conflict_count {
+            0 if unread => "the changes can't be read".to_string(),
             _ if half_made => "under way, or interrupted".to_string(),
             0 if crate::inspector::operation_panel::already_done(repo) => {
                 "done, still to be ended".to_string()
@@ -429,7 +432,7 @@ impl CtrlGitApp {
         };
         let applied_again = crate::inspector::operation_panel::applied_from_the_start(repo);
         let after_a_command = crate::inspector::operation_panel::after_a_command(repo);
-        let tone = if conflict_count > 0 || hook_stopped || half_made || applied_again {
+        let tone = if unread || conflict_count > 0 || hook_stopped || half_made || applied_again {
             warning()
         } else {
             success()
@@ -463,10 +466,11 @@ impl CtrlGitApp {
                             "Finish this step of the operation with the commit message in the panel"
                         };
                         let main = ui
-                            .add_enabled(!half_made, button)
-                            .on_disabled_hover_text(
-                                crate::inspector::operation_panel::NOTHING_TO_CONTINUE,
-                            );
+                            .add_enabled(!half_made && !(unread && conflict_count == 0), button)
+                            .on_disabled_hover_text(match half_made {
+                                true => crate::inspector::operation_panel::NOTHING_TO_CONTINUE,
+                                false => super::unread::off_for(RepoPart::Changes),
+                            });
                         if main.on_hover_text(hint).clicked() {
                             if conflict_count > 0 {
                                 let next_conflict = self
@@ -564,6 +568,9 @@ impl CtrlGitApp {
         message: Option<String>,
         skip_hooks: bool,
     ) {
+        if self.refused_unread(super::unread::CHANGES) {
+            return;
+        }
         let label = match kind.as_str() {
             "merge" => "Commit merge",
             "rebase" if self.rebase_as() == RebaseAs::Drop => "Continue drop",
@@ -1499,6 +1506,9 @@ impl CtrlGitApp {
     /// is said before the click and keeps it off, as the other questions that use the bin do
     /// (review of the 0.33, minor 15: the question promised the bin, then the click was refused).
     pub(crate) fn ask_restart_conflicts(&mut self, paths: Option<Vec<String>>) {
+        if self.refused_unread(super::unread::CHANGES) {
+            return;
+        }
         static NEXT_READING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let reading = NEXT_READING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let root = self.repo_root.clone();
@@ -1694,6 +1704,9 @@ impl CtrlGitApp {
     /// gives it (`ops::undo_stash_apply_bin`: a refusal, or the time it takes, said before the
     /// click), then the question lists it.
     pub(crate) fn request_undo_stash_apply(&mut self) {
+        if self.refused_unread(super::unread::CHANGES) {
+            return;
+        }
         if self.undoable_stash_apply().is_none() {
             return;
         }
@@ -1724,7 +1737,9 @@ impl CtrlGitApp {
     /// conflicts are resolved, and *Undo Stash Apply* would take back the resolution. A file
     /// removed once, when the conflicts go.
     pub(super) fn forget_resolved_stash_apply(&mut self, repo: &RepoState) {
-        if repo.stash_applied.is_some() {
+        if repo.unread(RepoPart::Changes).is_some() {
+            // Whether a file is still in conflict is not known.
+        } else if repo.stash_applied.is_some() {
             self.stash_apply_root = Some(repo.root.clone());
         } else if repo.conflict_files.is_empty()
             && self.stash_apply_root.as_deref() == Some(repo.root.as_str())

@@ -57,7 +57,7 @@ use crate::graph::lanes::{GraphLanes, max_lane_count};
 use crate::icons::*;
 use crate::theme::*;
 use ctrlgit_core::types::{
-    Branch, NamedRef, RemoteTag, RepoState, Row, Stash, TagOnRemotes, Worktree,
+    Branch, NamedRef, RemoteTag, RepoPart, RepoState, Row, Stash, TagOnRemotes, Worktree,
 };
 use egui::{Align2, Color32, CornerRadius, Key, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::cell::RefCell;
@@ -2848,21 +2848,29 @@ pub fn render_graph_canvas(
         // Column headers over nothing explain nothing: a repository without commits yet, or
         // a filter that leaves none to list.
         ui.add_space((ui.available_height() * 0.3).max(16.0));
+        // Or a history that can't be read, which is not an empty one.
+        let unread = repo.unread(RepoPart::History);
+        let title = match unread {
+            Some(_) => crate::app::cannot_read(RepoPart::History),
+            None => "No commits to show".to_string(),
+        };
+        let text = unread.map_or(
+            "A new repository gets its first commit once files are added to its folder. \
+             A search, a path filter or hidden branches can also leave nothing to list.",
+            |unread| unread.why.as_str(),
+        );
         ui.vertical_centered(|ui| {
             ui.label(
-                egui::RichText::new("No commits to show")
+                egui::RichText::new(title)
                     .font(font_heading())
                     .color(text_primary()),
             );
             ui.add_space(2.0);
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new(
-                        "A new repository gets its first commit once files are added to its folder. \
-                         A search, a path filter or hidden branches can also leave nothing to list.",
-                    )
-                    .font(font_small())
-                    .color(text_muted()),
+                    egui::RichText::new(text)
+                        .font(font_small())
+                        .color(text_muted()),
                 )
                 .wrap(),
             );

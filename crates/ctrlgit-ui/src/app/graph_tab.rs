@@ -237,6 +237,9 @@ impl CtrlGitApp {
                             )
                         );
                         let action = action.filter(|_| !(shows_other && self.merge_picks_stay()));
+                        let action = action.filter(|action| {
+                            !self.refused_unread(super::unread::of_inspector_action(action))
+                        });
                         if let Some(action) = action {
                             match action {
                                 InspectorAction::SetFileView { tree } => self.set_file_view(tree),
@@ -546,6 +549,7 @@ impl CtrlGitApp {
             }
             self.render_git_action_toolbar(ui);
             self.render_git_check_banner(ui);
+            self.render_unread_note(ui);
             self.render_config_file_banner(ui);
             self.render_speedup_note(ui);
             self.render_git_view_note(ui);
@@ -1170,6 +1174,13 @@ impl CtrlGitApp {
                 }
                 if let Some(act) = diff_action {
                     match act {
+                        DiffAction::StageSelectedLines
+                        | DiffAction::UnstageSelectedLines
+                        | DiffAction::DiscardSelectedLines
+                        | DiffAction::StageHunk(_)
+                        | DiffAction::UnstageHunk(_)
+                        | DiffAction::DiscardHunk(_)
+                            if self.refused_unread(super::unread::CHANGES) => {}
                         DiffAction::ClearSelection => {
                             self.inspector_state.diff_selection.clear_selection();
                         }
@@ -1447,6 +1458,8 @@ impl CtrlGitApp {
                     )
                 );
                 let action = action.filter(|_| !(shows_other && self.merge_picks_stay()));
+                let action = action
+                    .filter(|action| !self.refused_unread(super::unread::of_graph_action(action)));
                 if let (Some(action), Some(repo)) = (action, self.repo_state.as_ref()) {
                     match action {
                         GraphAction::SelectCommit(hash) => {
@@ -1944,6 +1957,9 @@ impl CtrlGitApp {
         gpg_sign: bool,
         push: bool,
     ) {
+        if self.refused_unread(super::unread::of_command(PaletteCommand::Commit)) {
+            return;
+        }
         if let Some(refusal) = self.unfinished_submodule_staged() {
             self.set_status(refusal);
             return;

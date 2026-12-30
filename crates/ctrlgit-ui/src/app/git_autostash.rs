@@ -771,6 +771,9 @@ impl CtrlGitApp {
     /// --include-untracked` of everything, asked about first when it would delete something.
     pub(crate) fn quick_stash(&mut self) {
         const MESSAGE: &str = crate::labels::QUICK_STASH_MESSAGE;
+        if self.refused_unread(super::unread::of_command(PaletteCommand::StashSave)) {
+            return;
+        }
         let run = GitAutostashRun::stash("Stash", true, |root| {
             ctrlgit_core::ops::stash_push(root, None, false, Some(MESSAGE))
                 .map(|()| "Stash completed".to_string())

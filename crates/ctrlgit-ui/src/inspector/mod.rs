@@ -27,7 +27,7 @@ use crate::inspector::file_tree::{
     render_working_tree_node,
 };
 use crate::theme::*;
-use ctrlgit_core::types::{CommitDetail, FileChange, RepoState};
+use ctrlgit_core::types::{CommitDetail, FileChange, RepoPart, RepoState};
 use egui::{Align2, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 
@@ -1377,7 +1377,10 @@ pub fn render_inspector(
                             purple(),
                         );
 
-                        let title_text = if left_w < ui_px(110.0) {
+                        let never_read = (repo.unread(RepoPart::Changes)).is_some_and(|unread| !unread.kept);
+                        let title_text = if never_read {
+                            format!("Changes on {branch_name}")
+                        } else if left_w < ui_px(110.0) {
                             format!("{} changes", total_changes)
                         } else {
                             // A submodule with work inside is no file of this repository.
@@ -1461,6 +1464,17 @@ pub fn render_inspector(
                     // The buttons at the end of the rows, and the sections' own, stay left of
                     // the scroll bar, in the same place with few files or many.
                     panel_kit::keep_clear_of_scroll_bar(ui);
+                    // Why every button of the lists is off, asked once for all their rows.
+                    let off = commit_unread(repo).map(CommitBlocked::explanation);
+                    if let Some(unread) = repo.unread(RepoPart::Changes) {
+                        let text = crate::app::cannot_read(RepoPart::Changes);
+                        panel_kit::empty_note(ui, Some((Codicon::Warning, warning())), &text);
+                        if !unread.kept {
+                            // Never read: no list, and no "(0)", which is not known.
+                            return;
+                        }
+                        panel_kit::empty_note(ui, None, "Listed as last read");
+                    }
                     if !repo.working.conflicts.is_empty() {
                         let reveal = state.scroll_to_selected
                             && selected_path.is_some_and(|path| {
@@ -1647,6 +1661,9 @@ pub fn render_inspector(
                                 let [stage_all_label, discard_all_label] = buttons.tinted.as_slice() else {
                                     return;
                                 };
+                                if off.is_some() {
+                                    ui.disable();
+                                }
                                 if let [sel_label, disc_label] = buttons.small.as_slice() {
                                     if ui
                                         .small_button(sel_label)
@@ -1673,6 +1690,7 @@ pub fn render_inspector(
                                 // danger colour; it asks before doing it.
                                 if panel_kit::section_button(ui, discard_all_label, danger(), true)
                                     .on_hover_text("Discard every unstaged change and delete untracked files; what is staged is kept…")
+.on_disabled_hover_text(off.unwrap_or_default())
                                     .clicked()
                                 {
                                     // The list as it is, copied on the click, not every frame.
@@ -1683,6 +1701,7 @@ pub fn render_inspector(
 
                                 if panel_kit::section_button(ui, stage_all_label, success(), true)
                                     .on_hover_text("Stage all unstaged files into index")
+.on_disabled_hover_text(off.unwrap_or_default())
                                     .clicked()
                                 {
                                     // Every path, made on the click, not every frame.
@@ -1730,6 +1749,7 @@ pub fn render_inspector(
                                 let (file, act) = render_working_tree_node(
                                     ui,
                                     node,
+                                    off,
                                     unstaged_selected_path,
                                     &mut state.selected_files,
                                     &mut state.last_clicked_file,
@@ -2049,6 +2069,7 @@ pub fn render_inspector(
                                 danger(),
                                 "Discard changes…",
                                 &file.path,
+                                off,
                             );
                             if disc_resp.clicked() {
                                 requested_action =
@@ -2066,6 +2087,7 @@ pub fn render_inspector(
                                 success(),
                                 "Stage",
                                 &file.path,
+                                off,
                             );
                             if plus_resp.clicked() {
                                 requested_action =
@@ -2154,6 +2176,9 @@ pub fn render_inspector(
                                 let [unstage_all_label] = buttons.tinted.as_slice() else {
                                     return;
                                 };
+                                if off.is_some() {
+                                    ui.disable();
+                                }
                                 if let [sel_label] = buttons.small.as_slice()
                                     && ui
                                         .small_button(sel_label)
@@ -2168,6 +2193,7 @@ pub fn render_inspector(
                                 // above. Never the danger colour, which is Discard's.
                                 if panel_kit::section_button(ui, unstage_all_label, warning(), true)
                                     .on_hover_text("Unstage every staged file: the changes stay in the working tree")
+.on_disabled_hover_text(off.unwrap_or_default())
                                     .clicked()
                                 {
                                     // Every path, made on the click, not every frame.
@@ -2214,6 +2240,7 @@ pub fn render_inspector(
                                 let (file, act) = render_working_tree_node(
                                     ui,
                                     node,
+                                    off,
                                     staged_selected_path,
                                     &mut state.selected_staged_files,
                                     &mut state.last_clicked_file,
@@ -2480,6 +2507,7 @@ pub fn render_inspector(
                                 text_muted(),
                                 "Unstage",
                                 &file.path,
+                                off,
                             );
                             if btn_resp.clicked() {
                                 requested_action =
@@ -2513,6 +2541,9 @@ pub fn render_inspector(
                                 )
                             },
                             |ui| {
+                                if off.is_some() {
+                                    ui.disable();
+                                }
                                 if ui
                                     .small_button(restore_all)
                                     .on_hover_text("Restore normal tracking for all locally ignored files")
@@ -2568,6 +2599,7 @@ pub fn render_inspector(
                                 text_muted(),
                                 "Restore normal tracking",
                                 path,
+                                off,
                             );
                             if x_resp.clicked() {
                                 let paths = vec![path.clone()];
@@ -2590,13 +2622,13 @@ pub fn render_inspector(
             // Pinned Bottom Commit Box (commit panel action area)
             let drawn_box = ui.vertical(|commit_ui| {
                 let staged_count = repo.working.staged.len();
-                let blocked = commit_blocked(
+                let blocked = commit_unread(repo).or_else(|| commit_blocked(
                     &state.commit_message,
                     staged_count,
                     repo.working.unstaged.len(),
                     state.amend,
                     state.template_untouched(),
-                );
+                ));
                 let can_commit = blocked.is_none();
 
                 let full_msg =
@@ -2982,7 +3014,10 @@ fn coauthors_menu(
 /// button that sets it up: no name or email, SSH signing without a key, or a commit template
 /// that can't be read (git's own commit refuses to start then).
 fn setup_note(repo: &RepoState, state: &InspectorState) -> Option<(String, &'static str)> {
-    if repo.identity.name.trim().is_empty() || repo.identity.email.trim().is_empty() {
+    if repo.unread(RepoPart::Settings).is_some() {
+        // The name is not known to be missing: the note above the graph says what is wrong.
+        None
+    } else if repo.identity.name.trim().is_empty() || repo.identity.email.trim().is_empty() {
         Some((
             "Git doesn't know your name and email yet: commits will be refused.".to_string(),
             "Set Name and Email…",
@@ -3258,6 +3293,8 @@ pub(crate) enum CommitBlocked {
     NoSummary,
     /// The message is the commit template, unedited: git refuses it.
     TemplateUntouched,
+    /// What is staged, or on which commit, could not be read.
+    Unread(RepoPart),
 }
 
 impl CommitBlocked {
@@ -3268,12 +3305,15 @@ impl CommitBlocked {
             Self::NothingStaged => "Stage files to commit",
             Self::NoSummary => "Write a summary to commit",
             Self::TemplateUntouched => "Edit the template to commit",
+            Self::Unread(RepoPart::Changes) => "Can't read the changes",
+            Self::Unread(_) => "Can't read what to commit on",
         }
     }
 
     /// The same as a sentence, for the tooltip and the status bar.
     pub(crate) fn explanation(self) -> &'static str {
         match self {
+            Self::Unread(part) => crate::app::off_for_unread(part),
             Self::NothingToCommit => {
                 "Nothing to commit: the working tree is clean. Tick Amend to change the last commit."
             }
@@ -3286,6 +3326,14 @@ impl CommitBlocked {
             }
         }
     }
+}
+
+/// The commit box off because what it goes by could not be read (`RepoState::unread`).
+pub(crate) fn commit_unread(repo: &RepoState) -> Option<CommitBlocked> {
+    crate::app::unread_parts_of_command(crate::modals::PaletteCommand::Commit)
+        .iter()
+        .find(|part| repo.unread(**part).is_some())
+        .map(|part| CommitBlocked::Unread(*part))
 }
 
 /// What keeps the commit box from committing, if anything. What is staged comes first: a

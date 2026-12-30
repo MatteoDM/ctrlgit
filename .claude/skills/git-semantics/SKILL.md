@@ -84,6 +84,13 @@ and git finds none, a refusal
 with the file and the way out when it can't be read; `tests/head_reads.rs` fails for a point that asks by itself.
 GIT_SEMANTICS_AUDIT.md, 73. Tests: `tests/read_before_discarding.rs`.
 
+**A part that can't be read.** git answers with an empty list, exit 0, for a damaged `refs/stash`, leaves a damaged branch
+out of `for-each-ref` with a warning, and says every file is staged when the branch checked out is the one. A read that
+feeds the window gives what it read or why it could not (`ctrlgit_core::unread`), never `unwrap_or_default()`: the part is
+named (`RepoState::unread`), stays as it was shown, and a new action says which parts it goes by (`app/unread.rs`, `of_*`).
+Where references are in a reftable, `HEAD` always names `.invalid` and `CHERRY_PICK_HEAD` is no file: `git::reftable`.
+GIT_SEMANTICS_AUDIT.md, 78. Tests: `tests/unread_parts.rs`, `tests/reftable.rs`, `tests/unread_reads.rs`.
+
 **Discard to the bin.** With `ctrlgit.discard.moveToTrash` (on by default) every discard of files first moves to the system's bin exactly what git is about to
 throw away, and nothing else: the files that differ from what they go back to (`git diff
 --name-only --diff-filter=d --ignore-submodules=all`, against `HEAD` or the index) and the

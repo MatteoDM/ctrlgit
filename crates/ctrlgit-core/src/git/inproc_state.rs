@@ -809,7 +809,7 @@ pub fn worktree_output(root: &str) -> InprocResult<String> {
 
 /// `git remote`: the names of the configured remotes, sorted.
 pub fn remote_output(root: &str) -> InprocResult<String> {
-    let repo = open(root)?;
+    let repo = super::inproc::open_without_references(root)?;
     let common = repo.common_dir();
     // git also reads a remote from each file in these; old `git init` templates leave
     // `branches` there empty.
@@ -841,7 +841,7 @@ pub fn remote_output(root: &str) -> InprocResult<String> {
 
 /// `git remote -v`: the names and URLs of the configured remotes.
 pub fn remote_v_output(root: &str) -> InprocResult<String> {
-    let repo = open(root)?;
+    let repo = super::inproc::open_without_references(root)?;
     let common = repo.common_dir();
     let defines_remotes = |dir: std::path::PathBuf| {
         dir.exists() && std::fs::read_dir(&dir).map_or(true, |mut entries| entries.next().is_some())
@@ -890,7 +890,7 @@ pub fn remote_v_output(root: &str) -> InprocResult<String> {
 /// `git config --get-regexp` of [`crate::git::parse::IDENTITY_CONFIG_PATTERN`] (the identity and
 /// how commits are signed), reduced to the values in effect.
 pub fn identity_output(root: &str) -> InprocResult<String> {
-    let repo = open(root)?;
+    let repo = super::inproc::open_without_references(root)?;
     let config = repo.config_snapshot();
     let mut out = String::new();
     for key in [
@@ -920,7 +920,7 @@ pub fn identity_output(root: &str) -> InprocResult<String> {
 /// (system, global, XDG, local, worktree, includes). A value git would refuse as a boolean is
 /// an error, so the caller asks git and shows what git says.
 pub fn config_bool(root: &str, key: &str) -> InprocResult<Option<bool>> {
-    let repo = open(root)?;
+    let repo = super::inproc::open_without_references(root)?;
     repo.config_snapshot().try_boolean(key).map_err(err)
 }
 
@@ -1155,7 +1155,7 @@ pub fn submodule_position(
 pub fn index_gitlinks(root: &str, paths: &[&str]) -> InprocResult<HashSet<String>> {
     require_enabled()?;
     let repo = open(root)?;
-    let index = repo.index_or_empty().map_err(err)?;
+    let index = super::inproc::index_of(&repo)?;
     let wanted: HashSet<&[u8]> = paths.iter().map(|path| path.as_bytes()).collect();
     Ok(index
         .entries()
@@ -1175,7 +1175,7 @@ pub fn index_gitlinks(root: &str, paths: &[&str]) -> InprocResult<HashSet<String
 pub fn index_tracks(root: &str, paths: &[String]) -> InprocResult<HashMap<String, String>> {
     require_enabled()?;
     let repo = open(root)?;
-    let index = repo.index_or_empty().map_err(err)?;
+    let index = super::inproc::index_of(&repo)?;
     let sparse_folder_above = |path: &str| {
         path.match_indices('/').any(|(at, _)| {
             let folder = &path[..=at];
@@ -1216,7 +1216,7 @@ pub fn index_tracks(root: &str, paths: &[String]) -> InprocResult<HashMap<String
 pub fn index_names_under(root: &str, paths: &[String]) -> InprocResult<Vec<u8>> {
     require_enabled()?;
     let repo = open(root)?;
-    let index = repo.index_or_empty().map_err(err)?;
+    let index = super::inproc::index_of(&repo)?;
     if index.is_sparse() {
         return Err("a sparse index".into());
     }
@@ -1306,7 +1306,7 @@ pub fn skip_worktree_in_index_file(
     {
         return Ok(None);
     }
-    let index = repo.index_or_empty().map_err(err)?;
+    let index = super::inproc::index_of(&repo)?;
     let mut marked = Vec::new();
     for path in paths {
         match index.entry_by_path(path.as_bytes().as_bstr()) {
@@ -1362,7 +1362,7 @@ pub(crate) fn lost_by_a_reset(root: &str) -> InprocResult<LostByAReset> {
         .try_boolean("core.sparseCheckout")
         .map_err(err)?
         == Some(true);
-    let index = repo.index_or_empty().map_err(err)?;
+    let index = super::inproc::index_of(&repo)?;
     let index: &gix::index::State = &index;
     let on_disk = |path: &[u8]| {
         gix::path::from_byte_slice(path)
@@ -1492,7 +1492,7 @@ pub fn index_gitlinks_with_ids(root: &str) -> InprocResult<Vec<(String, String)>
 pub fn index_gitlinks_at_every_stage(root: &str) -> InprocResult<Vec<(String, String, u32)>> {
     require_enabled()?;
     let repo = open(root)?;
-    let index = repo.index_or_empty().map_err(err)?;
+    let index = super::inproc::index_of(&repo)?;
     Ok(index
         .entries()
         .iter()

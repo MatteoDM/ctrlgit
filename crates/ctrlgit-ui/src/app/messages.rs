@@ -964,28 +964,34 @@ impl CtrlGitApp {
                     self.pending_full_refresh = true;
                     continue;
                 }
-                Some((RefreshOutcome::Full(state), cursor)) => {
+                Some((RefreshOutcome::Full(mut state), cursor)) => {
                     self.refresh_cursor = Some(cursor);
+                    let same_rows = self.keep_what_is_shown(&mut state);
                     // The list of changes shown is the disk as this read found it.
-                    self.working_read_at = Some(self.refresh_started_at);
-                    // New rows can match the old ones in count, first commit and HEAD while
-                    // holding other commits, which the graph's own cache keys would miss.
-                    self.graph_state.invalidate_cache();
-                    // Laid out with these rows on the refresh's thread: taken when they are
-                    // drawn, instead of laying them out again on this one.
-                    self.graph_state.layout_ahead = ahead.layout;
-                    self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
-                    // Found over these rows on the refresh's thread: the details panel's answer
-                    // for the commit it showed, if it still shows it.
-                    if let Some((hash, head, answer)) = ahead.on_head {
-                        self.inspector_state.cached_on_head =
-                            Some((hash, head, self.graph_rows_epoch, answer));
-                        self.inspector_state.on_head_rows = state.rows.len();
+                    if state.unread(RepoPart::Changes).is_none() {
+                        self.working_read_at = Some(self.refresh_started_at);
                     }
-                    // And the graph search's hits among them, for the query it searched.
-                    self.graph_search_ahead = ahead
-                        .search
-                        .map(|(query, hits)| (query, self.graph_rows_epoch, hits));
+                    // Kept from what is shown, with the layout and the answers found over them.
+                    if !same_rows {
+                        // New rows can match the old ones in count, first commit and HEAD while
+                        // holding other commits, which the graph's own cache keys would miss.
+                        self.graph_state.invalidate_cache();
+                        // Laid out with these rows on the refresh's thread: taken when they are
+                        // drawn, instead of laying them out again on this one.
+                        self.graph_state.layout_ahead = ahead.layout;
+                        self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
+                        // Found over these rows on the refresh's thread: the details panel's answer
+                        // for the commit it showed, if it still shows it.
+                        if let Some((hash, head, answer)) = ahead.on_head {
+                            self.inspector_state.cached_on_head =
+                                Some((hash, head, self.graph_rows_epoch, answer));
+                            self.inspector_state.on_head_rows = state.rows.len();
+                        }
+                        // And the graph search's hits among them, for the query it searched.
+                        self.graph_search_ahead = ahead
+                            .search
+                            .map(|(query, hits)| (query, self.graph_rows_epoch, hits));
+                    }
                     Some(*state)
                 }
                 Some((RefreshOutcome::Working(snapshot), cursor)) => {
@@ -1002,7 +1008,9 @@ impl CtrlGitApp {
                         self.settle_hook_notes(&repo);
                         self.forget_resolved_stash_apply(&repo);
                         self.refresh_cursor = Some(cursor);
-                        self.working_read_at = Some(self.refresh_started_at);
+                        if repo.unread(RepoPart::Changes).is_none() {
+                            self.working_read_at = Some(self.refresh_started_at);
+                        }
                         self.inspector_state.rerere.repository_read();
                         let selected_diff_error = self.refresh_selected_working_diff(&repo);
                         // The file the editor could not open may be there now.
@@ -1031,9 +1039,12 @@ impl CtrlGitApp {
                 }
                 Some((RefreshOutcome::Unchanged, cursor)) => {
                     self.refresh_cursor = Some(cursor);
+                    let shown = self.repo_state.as_ref();
                     // Nothing changed since the list shown was read: it is the disk as found now.
-                    self.working_read_at = Some(self.refresh_started_at);
-                    let operation = self.repo_state.as_ref().and_then(|r| r.operation.clone());
+                    if shown.is_some_and(|repo| repo.unread(RepoPart::Changes).is_none()) {
+                        self.working_read_at = Some(self.refresh_started_at);
+                    }
+                    let operation = shown.and_then(|repo| repo.operation.clone());
                     self.select_head_once_saved(self.follow_from.saved);
                     self.note_working_read(operation.as_deref());
                     // The state shown is this read's: what hooks left is settled against it
@@ -1079,7 +1090,9 @@ impl CtrlGitApp {
                 self.note_left_autostash(before.as_ref(), &new_state);
                 self.repo_state = before;
                 if let Some(solo) = self.solo_ref.clone() {
-                    if !crate::branch_menu::branch_ref_exists(&new_state, &solo) {
+                    if !crate::branch_menu::branch_ref_exists(&new_state, &solo)
+                        && !new_state.may_be_unread(&solo)
+                    {
                         let name = crate::branch_menu::solo_ref_name(&solo).to_string();
                         let replaced = self.repo_state.replace(natural_order(new_state));
                         crate::worker::free_on_thread(replaced);
@@ -1148,7 +1161,10 @@ impl CtrlGitApp {
                 } else if let Some(note) = url_note {
                     self.set_status(note);
                 } else if announce && !quiet {
-                    self.set_status_named("Repository refreshed");
+                    match self.read_but() {
+                        Some(unread) => self.set_status(unread),
+                        None => self.set_status_named("Repository refreshed"),
+                    }
                 }
                 if let Some(error) = search_error {
                     self.set_status(format!("The search stopped before the end: {error}"));

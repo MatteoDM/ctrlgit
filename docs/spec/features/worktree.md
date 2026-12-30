@@ -29,9 +29,9 @@ one, the one open, locked, in the middle of an operation or gone.
 - **After**: a house marks the main worktree and a tree a linked one, green for the one open; the branch (or *detached
   at* its commit) and, dimmed, the folder; badges for an operation in progress there, `missing` (folder gone),
   `locked` and `current`.
-- **Refuses**: when `git worktree list` fails, the section shows *Can't read the worktree list* without a count, and
-  hovering it gives git's error; with no linked worktree, *(No worktrees)*.
-- **Uses**: `graph.select-commit`, `repo.refresh`.
+- **Refuses**: when `git worktree list` fails, the section shows *Can't read the worktrees* above the rows last read
+  (none, and no count, when it never could), and hovering it gives git's error; with no linked worktree, *(No worktrees)*.
+- **Uses**: `repo.unread-part`, `graph.select-commit`, `repo.refresh`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_a_worktree_list_git_cannot_read_says_so_in_the_sidebar`,
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::rebase_abort_continue_and_worktree_lifecycle_are_end_to_end`,
   `crates/ctrlgit-core/tests/worktree_list.rs::worktree_list__a_folder_with_spaces_at_its_ends_is_read_as_it_is_with_each_git`,
@@ -43,8 +43,8 @@ Acceptance:
 - [ ] A click on the linked worktree's row selects its commit in the graph and opens nothing.
 - [ ] A linked worktree whose folder was deleted shows `missing` and its menu offers only **Prune Worktrees** and the
       folder's actions.
-- [ ] With an unreadable `.git/worktrees/<name>/locked`, the section says *Can't read the worktree list* and its
-      tooltip starts with *`git worktree list` failed:*.
+- [ ] With an unreadable `.git/worktrees/<name>/locked`, the section says *Can't read the worktrees* and its
+      tooltip gives git's words.
 - [ ] The main worktree and the one open have no **Remove** entry in their menu.
 - [ ] A linked worktree in a folder named ` both ends ` is listed with that folder, the spaces kept, with Git 2.56 and
       with Git 2.35.

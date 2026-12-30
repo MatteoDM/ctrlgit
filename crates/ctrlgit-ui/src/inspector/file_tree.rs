@@ -1080,6 +1080,8 @@ pub fn render_commit_tree_node(
 pub fn render_working_tree_node(
     ui: &mut Ui,
     node: &TreeNode,
+    // Why the rows' buttons are off: the list could not be read.
+    off: Option<&str>,
     selected_path: Option<&str>,
     selected_files: &mut HashSet<String>,
     last_clicked: &mut Option<String>,
@@ -1246,6 +1248,7 @@ pub fn render_working_tree_node(
                         let (child_file, child_act) = render_working_tree_node(
                             ui,
                             child,
+                            off,
                             selected_path,
                             selected_files,
                             last_clicked,
@@ -1651,6 +1654,7 @@ pub fn render_working_tree_node(
                     text_muted(),
                     "Unstage",
                     &file.path,
+                    off,
                 );
                 if btn_resp.clicked() {
                     action = Some(InspectorAction::UnstageFiles(vec![file.path.clone()]));
@@ -1667,6 +1671,7 @@ pub fn render_working_tree_node(
                     danger(),
                     "Discard changes…",
                     &file.path,
+                    off,
                 );
                 if disc_resp.clicked() {
                     action = Some(InspectorAction::DiscardFiles(vec![file.path.clone()]));
@@ -1676,8 +1681,15 @@ pub fn render_working_tree_node(
                     pos2(row_rect.right() - 18.0, row_rect.center().y - 8.0),
                     vec2(16.0, 16.0),
                 );
-                let plus_resp =
-                    row_action_button(ui, plus_rect, Codicon::Plus, success(), "Stage", &file.path);
+                let plus_resp = row_action_button(
+                    ui,
+                    plus_rect,
+                    Codicon::Plus,
+                    success(),
+                    "Stage",
+                    &file.path,
+                    off,
+                );
                 if plus_resp.clicked() {
                     action = Some(InspectorAction::StageFiles(vec![file.path.clone()]));
                 }

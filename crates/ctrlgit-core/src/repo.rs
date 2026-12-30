@@ -7,6 +7,7 @@ use crate::git::inproc_state::LogWalk;
 use crate::git::mailmap::Mailmap;
 use crate::git::parse::*;
 use crate::types::*;
+use crate::unread::{self, or_unread};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
@@ -36,7 +37,46 @@ pub struct RefreshCursor {
     /// The submodules whose `ignore` is `all` ([`hidden_submodules`]): their change in the
     /// working tree is left out of the list, as `git status` leaves it out.
     hidden_submodules: Vec<String>,
+    /// Why the operation in progress could not be read.
+    operation_unread: Option<String>,
+    /// The commit checked out could not be read, so no tick says what changed since it: whether the
+    /// repository's files say why, and so when it is back.
+    commit_unread: Option<bool>,
+    /// A part a tick does not read could not be: when all is read again.
+    try_again: TryAgain,
 }
+
+/// When all of a repository is read again by itself, as a part of it could not be: what was in the way
+/// may go (another program's hold on a file) and leave no trace the refresh sees. Each time twice as
+/// late, up to five minutes: a branch damaged for good costs a whole read, on a large repository too.
+/// Not part of what a refresh compares, as [`ReadAt`].
+#[derive(Debug, Clone, Copy, Default)]
+struct TryAgain(Option<(std::time::Instant, std::time::Duration)>);
+
+impl TryAgain {
+    const FIRST: std::time::Duration = std::time::Duration::from_secs(10);
+    const LAST: std::time::Duration = std::time::Duration::from_secs(300);
+
+    fn due(self) -> bool {
+        self.0.is_some_and(|(since, wait)| since.elapsed() >= wait)
+    }
+
+    /// From now, after this one ran out (or the first time).
+    fn next(self) -> Self {
+        let wait = self
+            .0
+            .map_or(Self::FIRST, |(_, wait)| (wait * 2).min(Self::LAST));
+        Self(Some((std::time::Instant::now(), wait)))
+    }
+}
+
+impl PartialEq for TryAgain {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for TryAgain {}
 
 /// When the submodules' working trees were last read (`None`: on the next refresh). Not part of
 /// what a refresh compares: reading them again finds the repository unchanged when nothing
@@ -81,6 +121,9 @@ pub struct WorkingSnapshot {
     pub stash_applied: Option<crate::ops::StashApplied>,
     /// `None` when no submodule moved, so the previous list is still valid.
     pub submodules: Option<Vec<Submodule>>,
+    /// The changes or the operation in progress, when they could not be read: what this holds of them
+    /// is nothing, and [`RepoState::apply_working`] leaves what was shown.
+    pub unread: Vec<UnreadPart>,
 }
 
 /// Result of [`refresh_repo_state`].
@@ -107,20 +150,6 @@ impl RepoState {
     pub fn own_changes(&self) -> usize {
         self.changes
             .saturating_sub(self.working.work_inside_submodules.len())
-    }
-
-    /// Applies a working-tree refresh, keeping history, refs and the commit rows.
-    pub fn apply_working(&mut self, snapshot: WorkingSnapshot) {
-        self.working = snapshot.working;
-        self.changes = snapshot.changes;
-        self.conflict_files = snapshot.conflict_files;
-        self.operation = snapshot.operation;
-        self.operation_detail = snapshot.operation_detail;
-        self.changes_set_aside = snapshot.changes_set_aside;
-        self.stash_applied = snapshot.stash_applied;
-        if let Some(submodules) = snapshot.submodules {
-            self.submodules = submodules;
-        }
     }
 }
 
@@ -199,7 +228,48 @@ fn read(
     // Taken before reading anything, so a change made during the refresh is seen next time.
     let history = crate::git::gitdir::history_fingerprint(root_path);
 
-    let Some(previous) = cursor.filter(|c| history.is_some() && c.history == history) else {
+    let tried = cursor
+        .map(|c| c.try_again)
+        .filter(|again| again.due())
+        .unwrap_or_default();
+    // Read as before, a branch whose file can't be opened gives another answer, not another stamp.
+    let commit_is_back = |c: &RefreshCursor| {
+        c.commit_unread == Some(true) && !crate::git::head::unread_in_files(root)
+    };
+    let same = |c: &&RefreshCursor| history.is_some() && c.history == history;
+    let previous = cursor
+        .filter(same)
+        .filter(|c| !c.try_again.due() && !commit_is_back(c));
+    // What a tick reads of the changes; not without the commit they are changes of.
+    let tick = previous
+        .filter(|c| c.commit_unread.is_none())
+        .map(|c| (c, unread::changes(root)));
+    let status_moved = |c: &RefreshCursor, status: &str, working: &mut WorkingState| {
+        working.index_stamp = index_stamp(root_path);
+        let digest = working_digest(
+            root_path,
+            status,
+            working,
+            &c.hidden_submodules,
+            &c.submodule_paths,
+        );
+        (digest != c.status, digest)
+    };
+    let tick = match tick {
+        Some((c, Ok((status, mut working)))) => {
+            let (moved, digest) = status_moved(c, &status, &mut working);
+            // The branch became unreadable with nothing else changed: every file is staged to git.
+            (!(moved && crate::git::head::unread_in_files(root)))
+                .then_some((c, Ok((status, working, digest))))
+        }
+        Some((c, Err(why))) => Some((c, Err(why))),
+        None => None,
+    };
+    if let Some(previous) = previous.filter(|c| c.commit_unread.is_some()) {
+        return Ok((RefreshOutcome::Unchanged, previous.clone()));
+    }
+
+    let Some((previous, changes)) = tick else {
         let (mut state, status, unlisted_submodule_paths) = assemble_repo_state_with_status(
             root, limit, filter, scope, config, history, known, stop,
         )?;
@@ -231,22 +301,67 @@ fn read(
             submodule_dirt: dirt_of(&state.submodules),
             submodule_look_inside: config.submodules_show_status_badges,
             submodules_read_at: ReadAt(Some(std::time::Instant::now())),
+            operation_unread: why_not_read(&state.unread, RepoPart::Operation),
+            commit_unread: state
+                .unread(RepoPart::Commit)
+                .map(|_| crate::git::head::unread_in_files(root)),
+            try_again: match state.unread.iter().all(|u| u.part == RepoPart::Changes) {
+                true => TryAgain::default(),
+                false => tried.next(),
+            },
+        };
+        // As a tick that can't read them says it: nothing new while the reason is the same.
+        let next = match why_not_read(&state.unread, RepoPart::Changes) {
+            Some(why) => RefreshCursor {
+                status: unread_digest(&why),
+                ..next
+            },
+            None => next,
         };
         return Ok((RefreshOutcome::Full(Box::new(state)), next));
     };
 
-    let status_out = working_status(root)?;
-    let mut working = parse_status(&status_out);
-    working.git_view_out_of_date = crate::git::status_choice::git_view_out_of_date(root);
-    if let Ok(ignored) = crate::ops::list_locally_ignored_files(root) {
-        for f in ignored {
-            match f.kind {
-                LocalIgnoreKind::AssumeUnchanged => working.assume_unchanged.push(f.path),
-                LocalIgnoreKind::SkipWorktree => working.skip_worktree.push(f.path),
-            }
-        }
+    let (operation, operation_unread) = match crate::git::gitdir::operation_or_unread(root_path) {
+        Ok(operation) => (operation, None),
+        Err(why) => (previous.operation.clone(), Some(why)),
+    };
+    let mut unread: Vec<UnreadPart> = Vec::new();
+    if let Some(why) = &operation_unread {
+        unread.push(UnreadPart::whole(RepoPart::Operation, why.clone()));
     }
-    let operation = crate::git::gitdir::detect_operation(root_path);
+    let (status_out, mut working, status) = match changes {
+        Ok(read) => read,
+        Err(why) => {
+            // The list stays as it was shown, and so do the submodules beside it.
+            let next = RefreshCursor {
+                status: unread_digest(&why),
+                operation: operation.clone(),
+                operation_unread,
+                ..previous.clone()
+            };
+            if &next == previous {
+                return Ok((RefreshOutcome::Unchanged, next));
+            }
+            unread.push(UnreadPart::whole(RepoPart::Changes, why));
+            let working = WorkingState::default();
+            let snapshot = WorkingSnapshot {
+                changes: 0,
+                stash_applied: None,
+                conflict_files: Vec::new(),
+                operation_detail: crate::ops::operation_detail_with(
+                    root,
+                    operation.as_deref(),
+                    &working,
+                ),
+                working,
+                changes_set_aside: crate::ops::left_by_a_merge(root),
+                operation,
+                submodules: None,
+                unread,
+            };
+            return Ok((RefreshOutcome::Working(snapshot), next));
+        }
+    };
     // The submodules' own working trees, read once the interval has passed (or when asked,
     // `read_submodules_next_time`), and only in process: with git it would be a process per
     // submodule. Otherwise they are read again when something else about the submodules
@@ -278,17 +393,10 @@ fn read(
         }
         None => previous.submodule_dirt.clone(),
     };
-    working.index_stamp = index_stamp(root_path);
     let hidden = &previous.hidden_submodules;
     let mut next = RefreshCursor {
         history,
-        status: working_digest(
-            root_path,
-            &status_out,
-            &working,
-            hidden,
-            &previous.submodule_paths,
-        ),
+        status,
         submodules: submodule_digest(
             root_path,
             &previous.submodule_paths,
@@ -308,6 +416,9 @@ fn read(
         } else {
             previous.submodules_read_at
         },
+        operation_unread,
+        commit_unread: None,
+        try_again: previous.try_again,
     };
     if &next == previous {
         return Ok((RefreshOutcome::Unchanged, next));
@@ -317,12 +428,23 @@ fn read(
         || next.submodule_dirt != previous.submodule_dirt
         || next.submodule_look_inside != previous.submodule_look_inside)
         .then(|| {
-            let (submodules, unlisted) = crate::git::parse::read_submodules_and_unlisted(
+            let read = crate::git::parse::read_submodules_and_unlisted(
                 root,
                 &working,
                 config.submodules_show_status_badges,
                 statuses.as_ref(),
             );
+            let (submodules, unlisted) = match read {
+                Ok(read) => read,
+                Err(error) => {
+                    unread.push(UnreadPart::whole(
+                        RepoPart::Submodules,
+                        unread::why_of(error),
+                    ));
+                    next.try_again = TryAgain::default().next();
+                    return None;
+                }
+            };
             next.submodule_paths = submodules.iter().map(|s| s.path.clone()).collect();
             next.unlisted_submodule_paths = unlisted;
             let hidden = hidden_submodules(&submodules);
@@ -352,8 +474,9 @@ fn read(
             if config.submodules_show_status_badges {
                 next.submodules_read_at = ReadAt(Some(std::time::Instant::now()));
             }
-            submodules
-        });
+            Some(submodules)
+        })
+        .flatten();
     hide_ignored_submodules(&mut working, &next.hidden_submodules);
     list_work_inside_submodules(
         &mut working,
@@ -376,8 +499,21 @@ fn read(
         operation,
         operation_detail,
         submodules,
+        unread,
     };
     Ok((RefreshOutcome::Working(snapshot), next))
+}
+
+fn why_not_read(unread: &[UnreadPart], part: RepoPart) -> Option<String> {
+    let unread = unread.iter().find(|unread| unread.part == part)?;
+    Some(unread.why.clone())
+}
+
+/// What stands for the status in a [`RefreshCursor`] when it could not be read, for `why`.
+fn unread_digest(why: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    ("not read", why).hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The size and modification time of the index (the worktree's own in a linked worktree), read
@@ -738,26 +874,17 @@ fn assemble_repo_state_with_status(
     let (
         head,
         branch,
-        (parsed_refs, rewritten_here),
+        refs,
         stashes,
-        (worktrees, worktrees_error),
-        (remotes, remote_details),
-        (status_out, working),
-        (identity, hooks, mailmap),
+        worktrees,
+        remotes,
+        changes,
+        settings,
         op,
         bisect,
         parent_repo,
     ) = std::thread::scope(|s| {
-        let t_head = checks.spawn(s, || {
-            read_or_git(
-                root,
-                inproc_state::head_commit,
-                &["rev-parse", "--verify", "--quiet", "HEAD"],
-            )
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        });
+        let t_head = checks.spawn(s, || crate::git::head::commit_shown(root));
         let t_branch = checks.spawn(s, || {
             read_or_git(
                 root,
@@ -766,75 +893,22 @@ fn assemble_repo_state_with_status(
             )
             .ok()
             .map(|s| s.trim().replace("refs/heads/", ""))
+            // git gives no name for a branch whose file is damaged: `HEAD` still says it.
+            .or_else(|| crate::git::gitdir::read_head_branch(repo_path))
             .filter(|s| !s.is_empty())
         });
         let t_refs = checks.spawn(s, || {
-            let format = format!("--format={}", REF_FORMAT);
-            let refs_out = read_or(root, inproc_state::refs_output, &format, || {
-                refs_with_git(root)
-            })
-            .unwrap_or_default();
-            let refs = parse_refs(&refs_out);
+            let read = unread::refs(root)?;
             // Read only when the branch checked out is behind its upstream.
-            let rewritten = crate::ops::rewritten_here(root, &refs.branches);
-            (refs, rewritten)
+            let rewritten = crate::ops::rewritten_here(root, &read.refs.branches);
+            Ok((read, rewritten))
         });
-        let t_stashes = checks.spawn(s, || {
-            let format = format!("--format={}", STASH_FORMAT);
-            let stash_out = read_or_git(
-                root,
-                inproc_state::stash_output,
-                &["stash", "list", "-z", &format],
-            )
-            .unwrap_or_default();
-            parse_stashes(&stash_out)
-        });
-        let t_worktrees = checks.spawn(s, || match read_worktrees(root) {
-            Ok(worktrees) => (worktrees, None),
-            // A list that cannot be read is not an empty one: the sidebar says why.
-            Err(error) => {
-                log::warn!("`git worktree list` failed: {error}");
-                (Vec::new(), Some(git_message(error)))
-            }
-        });
-        let t_remotes = checks.spawn(s, || {
-            let remote_v_out = read_or_git(root, inproc_state::remote_v_output, &["remote", "-v"])
-                .unwrap_or_default();
-            let remote_details = parse_remotes_v(&remote_v_out);
-            let remotes = if !remote_details.is_empty() {
-                remote_details.iter().map(|r| r.name.clone()).collect()
-            } else {
-                let remote_out =
-                    read_or_git(root, inproc_state::remote_output, &["remote"]).unwrap_or_default();
-                parse_remotes(&remote_out)
-            };
-            (remotes, remote_details)
-        });
-        let t_status = checks.spawn(s, || {
-            let status_out = working_status(root).unwrap_or_default();
-            let mut working = parse_status(&status_out);
-            working.git_view_out_of_date = crate::git::status_choice::git_view_out_of_date(root);
-            if let Ok(ignored) = crate::ops::list_locally_ignored_files(root) {
-                for f in ignored {
-                    match f.kind {
-                        LocalIgnoreKind::AssumeUnchanged => working.assume_unchanged.push(f.path),
-                        LocalIgnoreKind::SkipWorktree => working.skip_worktree.push(f.path),
-                    }
-                }
-            }
-            (status_out, working)
-        });
+        let t_stashes = checks.spawn(s, || unread::stashes(root));
+        let t_worktrees = checks.spawn(s, || read_worktrees(root).map_err(unread::why_of));
+        let t_remotes = checks.spawn(s, || unread::remotes(root));
+        let t_status = checks.spawn(s, || unread::changes(root));
         let t_identity = checks.spawn(s, || {
-            let identity_out = read_or_git(
-                root,
-                inproc_state::identity_output,
-                &[
-                    "config",
-                    "--get-regexp",
-                    crate::git::parse::IDENTITY_CONFIG_PATTERN,
-                ],
-            )
-            .unwrap_or_default();
+            let identity_out = unread::settings(root)?;
             let mut identity = parse_identity(&identity_out);
             // Read only when configured: most repositories pay nothing.
             identity.commit_template = crate::commit_message::read_template(
@@ -844,9 +918,9 @@ fn assemble_repo_state_with_status(
             );
             // One look at the hooks folder, where `core.hooksPath` just read says it is.
             let hooks = crate::hooks::active_hooks_with(root, &identity.hooks_path);
-            (identity, hooks, Mailmap::of(root, &identity_out))
+            Ok((identity, hooks, Mailmap::of(root, &identity_out)))
         });
-        let t_op = checks.spawn(s, || crate::git::gitdir::detect_operation(repo_path));
+        let t_op = checks.spawn(s, || crate::git::gitdir::operation_or_unread(repo_path));
         let t_bisect = checks.spawn(s, || detect_bisect(root));
         let t_parent = checks.spawn(s, || {
             read_or_git(
@@ -882,6 +956,73 @@ fn assemble_repo_state_with_status(
         )
     });
 
+    // A part that can't be read is named with its reason, and what it would hold is empty here: the
+    // window puts back what it showed ([`RepoState::keep_what_was_read`]).
+    let mut unread: Vec<UnreadPart> = Vec::new();
+    let head = or_unread(head, RepoPart::Commit, &mut unread);
+    let branch = branch.filter(|_| unread.is_empty() || !crate::git::head::head_file_damaged(root));
+    let (refs, rewritten_here) = match refs {
+        Ok((read, rewritten)) => (read, rewritten),
+        Err(why) => {
+            let none = or_unread(Err(why), RepoPart::Branches, &mut unread);
+            (none, None)
+        }
+    };
+    let (parsed_refs, left_out) = (refs.refs, refs.left_out);
+    let stashes = or_unread(stashes, RepoPart::Stashes, &mut unread);
+    let mut worktrees = or_unread(worktrees, RepoPart::Worktrees, &mut unread);
+    // git lists this one with no branch then, as detached.
+    if unread.iter().any(|part| part.part == RepoPart::Commit) {
+        for here in worktrees.iter_mut().filter(|worktree| worktree.current) {
+            here.branch = branch.clone();
+            // Zeros: shown by its folder, without a branch.
+            here.hash.clear();
+        }
+    }
+    let (remotes, remote_details) = or_unread(remotes, RepoPart::Remotes, &mut unread);
+    // With the branch checked out unreadable git answers all the same, with every file staged.
+    let of_the_commit = |unread: &[UnreadPart]| {
+        let commit = unread.iter().find(|part| part.part == RepoPart::Commit);
+        commit.map(|part| part.why.clone())
+    };
+    let changes = match of_the_commit(&unread) {
+        Some(why) => Err(why),
+        None => changes,
+    };
+    let (status_out, working) = or_unread(changes, RepoPart::Changes, &mut unread);
+    let (identity, hooks, mailmap) = or_unread(settings, RepoPart::Settings, &mut unread);
+    let op = or_unread(op, RepoPart::Operation, &mut unread);
+    // Kept in references.
+    let bisect = or_unread(bisect, RepoPart::Branches, &mut unread);
+    let checked_out = branch.as_ref().map(|branch| format!("refs/heads/{branch}"));
+    // The one checked out is said already, with the commit.
+    let left_out: Vec<LeftOut> = left_out
+        .into_iter()
+        .filter(|lost| head.is_some() || checked_out.as_ref() != Some(&lost.name))
+        .collect();
+    if let Some(first) = left_out.first() {
+        unread.push(UnreadPart {
+            part: RepoPart::Branches,
+            why: first.why.clone(),
+            only: left_out.iter().map(|lost| lost.name.clone()).collect(),
+            kept: false,
+        });
+    }
+    let refs_unread = unread
+        .iter()
+        .find(|part| part.part == RepoPart::Branches && part.only.is_empty())
+        .map(|part| part.why.clone());
+
+    // The branch shown alone (the first of its scope, its remote branch after it) left out: without
+    // it the history of `HEAD` would stand for its own.
+    let alone_unread = match scope {
+        Some(Scope::Refs { refs }) => refs.first(),
+        _ => None,
+    };
+    let alone_unread = alone_unread
+        .and_then(|name| left_out.iter().find(|lost| lost.name == *name))
+        .map(|lost| lost.why.clone());
+
     let internal_stash_hashes = internal_stash_commit_hashes(&stashes);
     let chosen_scope = scope;
     let current_scope = scope_on_current_refs(scope, &parsed_refs);
@@ -891,152 +1032,196 @@ fn assemble_repo_state_with_status(
         config.graph_first_parent.contains(root) && !matches!(filter, Some(Filter::Message { .. }));
     let mut search = None;
     let mut known_rows = None;
-    let (commits, has_more, history) = if let Some(Filter::Message { query, path }) = filter {
-        let (args, stdin_tips) = view_tips(scope, &parsed_refs.tags, &stashes);
-        let soloed = matches!(scope, Some(Scope::Refs { .. }));
-        let searched = Searched {
-            args,
-            stdin_tips,
-            path: path.as_deref().and_then(clean_path),
-            names: names_by_commit(scope, &parsed_refs, &stashes),
-            internal: &internal_stash_hashes,
-            stashes_if_based: if soloed { &stashes } else { &[] },
-        };
-        let limit = limit.max(SEARCH_ROWS);
-        // What the answer depends on. The refs as read, not the fingerprint alone: that one does
-        // not see a repository whose refs are in a `reftable`.
-        let key = fingerprint.map(|fingerprint| {
-            let mut hasher = DefaultHasher::new();
-            (fingerprint, query, path, limit).hash(&mut hasher);
-            (&searched.args, &searched.stdin_tips, soloed, &head).hash(&mut hasher);
-            for (name, hash) in (parsed_refs.branches.iter().map(|b| (&b.name, &b.hash)))
-                .chain(
-                    parsed_refs
-                        .remote_branches
-                        .iter()
-                        .map(|r| (&r.name, &r.hash)),
-                )
-                .chain(parsed_refs.tags.iter().map(|t| (&t.name, &t.hash)))
-                .chain(stashes.iter().map(|s| (&s.message, &s.hash)))
-            {
-                (name, hash).hash(&mut hasher);
-            }
-            mailmap.stamp().hash(&mut hasher);
-            crate::git::gitdir::cuts_stamp(repo_path).hash(&mut hasher);
-            hasher.finish()
-        });
-        if let Some(known) = known.filter(|known| key.is_some() && known.end.key == key) {
-            search = Some(known.end);
-            known_rows = Some(known.rows);
-            (Vec::new(), known.has_more, None)
-        } else {
-            let query = CommitSearchQuery::parse(query);
-            let found = search_history(root, &query, &searched, limit, stop)?;
+    let (commits, has_more, history) =
+        if let (Some(Filter::Message { .. }), Some(why)) = (filter, &alone_unread) {
             search = Some(SearchEnd {
-                key: key.filter(|_| found.error.is_none()),
-                error: found.error,
-                outside: found.outside,
+                key: None,
+                error: Some(why.clone()),
+                outside: 0,
             });
-            // In the order of the author's dates: no walk to continue, the next page searches again.
-            (found.commits, found.more, None)
-        }
-    } else {
-        let start = |scope: Option<&Scope>| -> HistoryWalk {
-            let mut log_args: Vec<String> = Vec::new();
-            if first_parent {
-                log_args.push("--first-parent".to_string());
+            (Vec::new(), false, None)
+        } else if let Some(Filter::Message { query, path }) = filter {
+            let (args, stdin_tips) = tips_git_reads(
+                view_tips(scope, &parsed_refs.tags, &stashes),
+                &parsed_refs,
+                !left_out.is_empty(),
+                of_the_commit(&unread).is_some(),
+            );
+            let soloed = matches!(scope, Some(Scope::Refs { .. }));
+            let searched = Searched {
+                args,
+                stdin_tips,
+                path: path.as_deref().and_then(clean_path),
+                names: names_by_commit(scope, &parsed_refs, &stashes),
+                internal: &internal_stash_hashes,
+                stashes_if_based: if soloed { &stashes } else { &[] },
+            };
+            let limit = limit.max(SEARCH_ROWS);
+            // What the answer depends on. The refs as read, not the fingerprint alone: that one does
+            // not see a repository whose refs are in a `reftable`.
+            let key = fingerprint.map(|fingerprint| {
+                let mut hasher = DefaultHasher::new();
+                (fingerprint, query, path, limit).hash(&mut hasher);
+                (&searched.args, &searched.stdin_tips, soloed, &head).hash(&mut hasher);
+                for (name, hash) in (parsed_refs.branches.iter().map(|b| (&b.name, &b.hash)))
+                    .chain(
+                        parsed_refs
+                            .remote_branches
+                            .iter()
+                            .map(|r| (&r.name, &r.hash)),
+                    )
+                    .chain(parsed_refs.tags.iter().map(|t| (&t.name, &t.hash)))
+                    .chain(stashes.iter().map(|s| (&s.message, &s.hash)))
+                {
+                    (name, hash).hash(&mut hasher);
+                }
+                mailmap.stamp().hash(&mut hasher);
+                crate::git::gitdir::cuts_stamp(repo_path).hash(&mut hasher);
+                hasher.finish()
+            });
+            if let Some(known) = known.filter(|known| key.is_some() && known.end.key == key) {
+                search = Some(known.end);
+                known_rows = Some(known.rows);
+                (Vec::new(), known.has_more, None)
+            } else {
+                let query = CommitSearchQuery::parse(query);
+                let found = search_history(root, &query, &searched, limit, stop)?;
+                search = Some(SearchEnd {
+                    key: key.filter(|_| found.error.is_none()),
+                    error: found.error,
+                    outside: found.outside,
+                });
+                // In the order of the author's dates: no walk to continue, the next page searches again.
+                (found.commits, found.more, None)
             }
-            let mut path_arg: Option<String> = None;
-            if let Some(f) = filter {
-                match f {
-                    Filter::Path { path, .. } => {
-                        log_args.push("--parents".to_string());
-                        path_arg = clean_path(path);
-                    }
-                    Filter::Ref { r#ref, .. } => {
-                        log_args.push(r#ref.clone());
-                    }
-                    Filter::Message { .. } => unreachable!(),
-                    Filter::Author { query } => {
-                        // Text, not a regular expression: `[bot]` matches "[bot]" only.
-                        log_args.push("--fixed-strings".to_string());
-                        log_args.push(format!("--author={}", query));
-                    }
-                    Filter::Pickaxe { query } => {
-                        log_args.push("-S".to_string());
-                        log_args.push(query.clone());
-                    }
-                    Filter::Regex { query } => {
-                        log_args.push("-G".to_string());
-                        log_args.push(query.clone());
+        } else {
+            let start = |scope: Option<&Scope>| -> HistoryWalk {
+                let mut log_args: Vec<String> = Vec::new();
+                if first_parent {
+                    log_args.push("--first-parent".to_string());
+                }
+                let mut path_arg: Option<String> = None;
+                if let Some(f) = filter {
+                    match f {
+                        Filter::Path { path, .. } => {
+                            log_args.push("--parents".to_string());
+                            path_arg = clean_path(path);
+                        }
+                        Filter::Ref { r#ref, .. } => {
+                            log_args.push(r#ref.clone());
+                        }
+                        Filter::Message { .. } => unreachable!(),
+                        Filter::Author { query } => {
+                            // Text, not a regular expression: `[bot]` matches "[bot]" only.
+                            log_args.push("--fixed-strings".to_string());
+                            log_args.push(format!("--author={}", query));
+                        }
+                        Filter::Pickaxe { query } => {
+                            log_args.push("-S".to_string());
+                            log_args.push(query.clone());
+                        }
+                        Filter::Regex { query } => {
+                            log_args.push("-G".to_string());
+                            log_args.push(query.clone());
+                        }
                     }
                 }
-            }
 
-            let mut stdin_tips: Vec<String> = Vec::new();
-            if !matches!(filter, Some(Filter::Ref { .. })) {
-                let (args, tips) = view_tips(scope, &parsed_refs.tags, &stashes);
-                log_args.extend(args);
-                stdin_tips = tips;
-            }
+                let mut stdin_tips: Vec<String> = Vec::new();
+                if !matches!(filter, Some(Filter::Ref { .. })) {
+                    let (args, tips) = tips_git_reads(
+                        view_tips(scope, &parsed_refs.tags, &stashes),
+                        &parsed_refs,
+                        !left_out.is_empty(),
+                        of_the_commit(&unread).is_some(),
+                    );
+                    log_args.extend(args);
+                    stdin_tips = tips;
+                }
 
-            if !stdin_tips.is_empty() {
-                log_args.push("--stdin".to_string());
-            }
-            if let Some(p) = path_arg {
-                log_args.push("--".to_string());
-                log_args.push(p);
-            }
+                if !stdin_tips.is_empty() {
+                    log_args.push("--stdin".to_string());
+                }
+                if let Some(p) = path_arg {
+                    log_args.push("--".to_string());
+                    log_args.push(p);
+                }
 
-            let source = match graph_walk_inproc(
-                root,
-                filter,
-                scope,
-                &stashes,
-                &parsed_refs.tags,
-                first_parent,
-            ) {
-                Some(walk) => WalkSource::InProcess(walk),
-                None => WalkSource::Git {
-                    shown_hashes: HashSet::new(),
-                },
+                let source = match graph_walk_inproc(
+                    root,
+                    filter,
+                    scope,
+                    &stashes,
+                    &parsed_refs.tags,
+                    first_parent,
+                ) {
+                    Some(walk) => WalkSource::InProcess(walk),
+                    None => WalkSource::Git {
+                        shown_hashes: HashSet::new(),
+                    },
+                };
+                HistoryWalk {
+                    fingerprint,
+                    source,
+                    git_args: log_args,
+                    git_stdin: stdin_tips.join("\n"),
+                    walked: 0,
+                    exhausted: false,
+                    pending: VecDeque::new(),
+                    shown: 0,
+                    failed: None,
+                    internal: internal_stash_hashes.clone(),
+                    solo_stashes: Vec::new(),
+                    names: Names::default(),
+                }
             };
-            HistoryWalk {
-                fingerprint,
-                source,
-                git_args: log_args,
-                git_stdin: stdin_tips.join("\n"),
-                walked: 0,
-                exhausted: false,
-                pending: VecDeque::new(),
-                shown: 0,
-                internal: internal_stash_hashes.clone(),
-                solo_stashes: Vec::new(),
-                names: Names::default(),
+            let mut walk = start(scope);
+            let mut parsed = walk.first_page_kept(root, limit);
+            // Solo mode walks only the soloed refs; a stash made on a commit of that history is
+            // part of it too, so the walk is repeated with it as one more tip.
+            if let Some(Scope::Refs { refs }) = scope
+                && !matches!(filter, Some(Filter::Ref { .. }))
+            {
+                let based = walk.stashes_based_on(&stashes, &parsed);
+                if !based.is_empty() {
+                    let refs = refs.iter().cloned().chain(based.iter().cloned()).collect();
+                    walk = start(Some(&Scope::Refs { refs }));
+                    parsed = walk.first_page_kept(root, limit);
+                }
+                walk.solo_stashes = stashes
+                    .iter()
+                    .filter(|s| !based.contains(&s.hash))
+                    .cloned()
+                    .collect();
+            }
+            // Which branches it starts from is not known, when some are hidden or one is alone.
+            let by_the_branches = matches!(scope, Some(Scope::Muted { .. } | Scope::Refs { .. }));
+            let failed = walk.failed.take();
+            let failed = refs_unread
+                .filter(|_| by_the_branches)
+                .or(alone_unread)
+                .or(failed);
+            // Nothing to walk before the first commit, whatever git says of it.
+            let nothing_yet = head.is_none()
+                && unread.is_empty()
+                && stashes.is_empty()
+                && parsed_refs.branches.is_empty()
+                && parsed_refs.remote_branches.is_empty()
+                && parsed_refs.tags.is_empty();
+            if let Some(why) = failed.filter(|_| !nothing_yet) {
+                // For the branch checked out, when that is what git stopped at.
+                let why = of_the_commit(&unread).unwrap_or(why);
+                or_unread::<()>(Err(why), RepoPart::History, &mut unread);
+                (Vec::new(), false, None)
+            } else {
+                let more = walk.has_more();
+                (parsed, more, more.then(|| HistoryCursor(Arc::new(walk))))
             }
         };
-        let mut walk = start(scope);
-        let mut parsed = walk.first_page_kept(root, limit);
-        // Solo mode walks only the soloed refs; a stash made on a commit of that history is
-        // part of it too, so the walk is repeated with it as one more tip.
-        if let Some(Scope::Refs { refs }) = scope
-            && !matches!(filter, Some(Filter::Ref { .. }))
-        {
-            let based = walk.stashes_based_on(&stashes, &parsed);
-            if !based.is_empty() {
-                let refs = refs.iter().cloned().chain(based.iter().cloned()).collect();
-                walk = start(Some(&Scope::Refs { refs }));
-                parsed = walk.first_page_kept(root, limit);
-            }
-            walk.solo_stashes = stashes
-                .iter()
-                .filter(|s| !based.contains(&s.hash))
-                .cloned()
-                .collect();
-        }
-        let more = walk.has_more();
-        (parsed, more, more.then(|| HistoryCursor(Arc::new(walk))))
-    };
+    // Without the branch checked out it is not the history, though git gave the others'.
+    if let Some(why) = of_the_commit(&unread) {
+        or_unread::<()>(Err(why), RepoPart::History, &mut unread);
+    }
 
     // The names a page appended later meets again are the walk's: kept with it.
     let names = history
@@ -1045,11 +1230,16 @@ fn assemble_repo_state_with_status(
     let rows: Vec<Row> = known_rows.unwrap_or_else(|| names.rows(children_before_parents(commits)));
 
     let conflict_files = conflict_files_from(&working);
-    let (submodules, unlisted_submodules) = crate::git::parse::read_submodules_and_unlisted(
+    let submodules = crate::git::parse::read_submodules_and_unlisted(
         root,
         &working,
         config.submodules_show_status_badges,
         None,
+    );
+    let (submodules, unlisted_submodules) = or_unread(
+        submodules.map_err(unread::why_of),
+        RepoPart::Submodules,
+        &mut unread,
     );
     let mut working = working;
     hide_ignored_submodules(&mut working, &hidden_submodules(&submodules));
@@ -1063,6 +1253,7 @@ fn assemble_repo_state_with_status(
     let operation_detail = crate::ops::operation_detail_with(root, op.as_deref(), &working);
     let stash_applied = stash_applied_of(root, op.as_deref(), &conflict_files);
 
+    unread.sort_by_key(|unread| unread.part);
     let remote_tags = crate::remote_tags::remote_tags_seen(root, &parsed_refs.tags);
     let state = RepoState {
         root: root.to_string(),
@@ -1078,7 +1269,7 @@ fn assemble_repo_state_with_status(
         refs_ignore_case: crate::ops::refs_ignore_case(root),
         stashes,
         worktrees,
-        worktrees_error,
+        unread,
         submodules,
         remotes,
         remote_details,
@@ -1427,6 +1618,8 @@ struct HistoryWalk {
     pending: VecDeque<Commit>,
     /// Commits shown, the stash snapshots left out.
     shown: usize,
+    /// Why the first page could not be read, in process and then with git.
+    failed: Option<String>,
     /// Stash snapshot commits (index, untracked files), walked but never shown.
     internal: HashSet<String>,
     /// Solo mode: the stashes not among the tips; one based on a commit walked later would
@@ -1495,6 +1688,10 @@ impl HistoryWalk {
     fn first_page(&mut self, root: &str, limit: usize) -> Vec<Commit> {
         let page = match self.advance(root, limit) {
             Ok(page) => page,
+            Err(e) if matches!(self.source, WalkSource::Git { .. }) => {
+                self.failed = Some(e);
+                Vec::new()
+            }
             Err(e) => {
                 log::debug!("in-process log fell back to git: {e}");
                 *self = HistoryWalk {
@@ -1507,7 +1704,10 @@ impl HistoryWalk {
                     shown: 0,
                     ..self.clone()
                 };
-                self.advance(root, limit).unwrap_or_default()
+                self.advance(root, limit).unwrap_or_else(|e| {
+                    self.failed = Some(e);
+                    Vec::new()
+                })
             }
         };
         if let WalkSource::Git { shown_hashes } = &mut self.source {
@@ -1539,10 +1739,8 @@ impl HistoryWalk {
                         log_args.push(format!("--format={}", LOG_FORMAT));
                         log_args.extend(self.git_args.iter().cloned());
                         let str_log_args: Vec<&str> = log_args.iter().map(String::as_str).collect();
-                        parse_log(
-                            &git_exec_stdin(root, &str_log_args, &self.git_stdin)
-                                .unwrap_or_default(),
-                        )
+                        let log = git_exec_stdin(root, &str_log_args, &self.git_stdin);
+                        parse_log(&log.map_err(unread::why_of)?)
                     }
                 };
                 self.exhausted = commits.len() < want;
@@ -1920,6 +2118,35 @@ fn view_tips(
     }
 }
 
+/// `tips` ([`view_tips`]), with `left_out` the branches and tags of `refs` one by one in place of
+/// `--branches`, `--remotes` and `--tags`: a single one git can't read fails the whole `git log`
+/// ("bad object"), and the graph of every other branch with it. Nor `HEAD`, when the branch checked
+/// out is the one (`head_unread`).
+fn tips_git_reads(
+    (mut args, mut tips): (Vec<String>, Vec<String>),
+    refs: &ParsedRefs,
+    left_out: bool,
+    head_unread: bool,
+) -> (Vec<String>, Vec<String>) {
+    if head_unread {
+        args.retain(|arg| arg != "HEAD");
+    }
+    if !left_out && !head_unread {
+        return (args, tips);
+    }
+    let named = |refs: &[NamedRef]| refs.iter().map(|r| r.hash.clone()).collect::<Vec<_>>();
+    let mut kept = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            "--branches" => tips.extend(refs.branches.iter().map(|b| b.hash.clone())),
+            "--remotes" => tips.extend(named(&refs.remote_branches)),
+            "--tags" => tips.extend(named(&refs.tags)),
+            _ => kept.push(arg),
+        }
+    }
+    (kept, tips)
+}
+
 /// The commits a graph shows, to look for one past the rows it has loaded. Its paths, scope and
 /// refs are those of the state it was made of.
 #[derive(Debug, Clone)]
@@ -2176,7 +2403,7 @@ pub(crate) fn read_or_git<T: Into<ReadOutput>>(
 
 /// The output `read` gives in process when possible, else `with_git`'s (`what` names the read in
 /// the log).
-fn read_or<T: Into<ReadOutput>>(
+pub(crate) fn read_or<T: Into<ReadOutput>>(
     root: &str,
     read: impl FnOnce(&str) -> Result<T, String>,
     what: &str,
@@ -2209,8 +2436,94 @@ pub const FOR_EACH_REF_PEELS_GIT: (u32, u32) = (2, 44);
 /// `^{}` lines, to the end in every git): one process more, and only when there is an annotated
 /// tag.
 pub fn refs_with_git(root: &str) -> AppResult<String> {
+    refs_with_git_and_left_out(root).map(|(out, _)| out)
+}
+
+/// The references of the lists, those the read in process gives: with the others too, one of them that is
+/// damaged (`refs/stash`) failed them all.
+const LISTED_REFS: [&str; 3] = ["refs/heads", "refs/remotes", "refs/tags"];
+
+/// [`refs_with_git`], and the branches and tags, by full name, that can't be listed, because their file
+/// is damaged or the commit they name is missing. git only warns of the first ("ignoring broken ref")
+/// and goes on; the second fails the whole command, and is found then, with three more. Not a symbolic
+/// reference that names a branch that is gone (`origin/HEAD`), which says nothing is damaged.
+pub(crate) fn refs_with_git_and_left_out(root: &str) -> AppResult<(String, Vec<LeftOut>)> {
     let format = format!("--format={REF_FORMAT}");
-    let out = git_exec(root, &["for-each-ref", &format])?;
+    let list = |missing: &[LeftOut]| {
+        let excluded: Vec<String> = missing
+            .iter()
+            .map(|lost| format!("--exclude={}", lost.name))
+            .collect();
+        let mut args = vec!["for-each-ref", &format];
+        args.extend(excluded.iter().map(String::as_str));
+        args.extend(LISTED_REFS);
+        crate::git::exec::git_exec_with_stderr(root, &args)
+    };
+    let mut left_out = Vec::new();
+    let (out, said) = match list(&[]) {
+        Ok(read) => read,
+        Err(error) if crate::git::exec::is_cancelled(&error.to_string()) => return Err(error),
+        Err(error) => {
+            left_out = refs_to_nothing(root).unwrap_or_default();
+            let Some(lost) = left_out.first() else {
+                return Err(error);
+            };
+            // Too old a git for `--exclude` (2.42), or something else that is wrong: said at least of
+            // the first one found.
+            list(&left_out).map_err(|_| AppError::GitError(lost.why.clone()))?
+        }
+    };
+    let broken = said
+        .lines()
+        .filter_map(|line| line.strip_prefix("warning: ignoring broken ref "))
+        .filter(|name| {
+            LISTED_REFS
+                .iter()
+                .any(|kind| name.strip_prefix(kind).is_some_and(|n| n.starts_with('/')))
+        });
+    for name in broken {
+        left_out.push(LeftOut {
+            why: crate::git::head::reference_damaged(root, name)
+                .unwrap_or_else(|| format!("git can't read {name}")),
+            name: name.to_string(),
+        });
+    }
+    peel_to_the_end(root, out).map(|out| (out, left_out))
+}
+
+/// A branch or a tag that can't be listed, by full name, and why.
+pub(crate) struct LeftOut {
+    pub name: String,
+    pub why: String,
+}
+
+/// The branches and tags that name an object the repository does not have, or an annotated tag of one:
+/// two git commands.
+fn refs_to_nothing(root: &str) -> AppResult<Vec<LeftOut>> {
+    let mut args = vec!["for-each-ref", "--format=%(objectname) %(refname)"];
+    args.extend(LISTED_REFS);
+    let listed = git_exec(root, &args)?;
+    let refs: Vec<(&str, &str)> = listed.lines().filter_map(|l| l.split_once(' ')).collect();
+    // `^{}`: through a tag, to what it tags.
+    let ids: String = refs.iter().map(|(id, _)| format!("{id}^{{}}\n")).collect();
+    let checked = git_exec_stdin(root, &["cat-file", "--batch-check=%(objecttype)"], &ids)?;
+    Ok(refs
+        .iter()
+        .zip(checked.lines())
+        .filter(|(_, said)| said.ends_with(" missing"))
+        .map(|((id, name), _)| LeftOut {
+            name: name.to_string(),
+            why: format!(
+                "{name} names {id}, a commit or a tag of one that is not in this repository: fetch it, \
+                 or delete {name}"
+            ),
+        })
+        .collect())
+}
+
+/// `out` with the object each annotated tag points to, through every tag between
+/// ([`refs_with_git`]).
+fn peel_to_the_end(root: &str, out: String) -> AppResult<String> {
     let annotated = |line: &str| {
         let mut fields = line.split(FIELD_SEP);
         fields
@@ -2351,14 +2664,6 @@ pub(crate) fn held_branches(
     held
 }
 
-/// What git said, without the "Git error: " a git failure is shown with elsewhere.
-fn git_message(error: AppError) -> String {
-    match error {
-        AppError::GitError(message) => message,
-        other => other.to_string(),
-    }
-}
-
 /// What a command printed; `None` where the command fails (`rev-parse --verify` of an unborn
 /// HEAD, `symbolic-ref` of a detached one).
 pub(crate) struct ReadOutput(Option<String>);
@@ -2420,6 +2725,14 @@ pub fn working_status(root: &str) -> AppResult<String> {
                     status_choice::record(root, Reader::InProcess, started.elapsed());
                 }
                 return Ok(out);
+            }
+            // git would answer from it all the same, with files that are not there.
+            Err(e)
+                if (e.starts_with(crate::git::inproc::INDEX_NOT_READ)
+                    || crate::git::inproc::index_not_read(root))
+                    && let Some(damage) = unread::index_damaged(root) =>
+            {
+                return Err(AppError::Refused(damage));
             }
             Err(e) => {
                 log::debug!("in-process status fell back to git: {e}");
@@ -2632,7 +2945,7 @@ fn mark_current_worktree_by_real_path(worktrees: &mut [Worktree], root: &str) {
     }
 }
 
-fn detect_bisect(root: &str) -> Option<Bisect> {
+fn detect_bisect(root: &str) -> Result<Option<Bisect>, String> {
     let out = read_or_git(
         root,
         inproc_state::bisect_output,
@@ -2642,17 +2955,17 @@ fn detect_bisect(root: &str) -> Option<Bisect> {
             "refs/bisect",
         ],
     )
-    .ok()?;
+    .map_err(unread::why_of)?;
     if out.trim().is_empty() {
-        return None;
+        return Ok(None);
     }
     let (good, bad, skipped) = parse_bisect_refs(&out);
-    Some(Bisect {
+    Ok(Some(Bisect {
         good,
         bad,
         skipped,
         suspects: None,
-    })
+    }))
 }
 
 /// How the error of [`read_file_raw_bytes`] ends when the path is a submodule at that revision:
@@ -2872,6 +3185,19 @@ fn read_diff_sides_raw_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A part that stays unread has the whole repository read again less and less often.
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn repo_refresh__an_unread_part_is_tried_again_later_and_later() {
+        let waits: Vec<u64> =
+            std::iter::successors(Some(TryAgain::default().next()), |again| Some(again.next()))
+                .take(7)
+                .map(|again| again.0.unwrap().1.as_secs())
+                .collect();
+        assert_eq!(waits, [10, 20, 40, 80, 160, 300, 300]);
+        assert!(!TryAgain::default().due() && !TryAgain::default().next().due());
+    }
 
     /// An unlock that deletes a worktree's `locked` file while `git worktree list` reads it makes
     /// git die: the refresh read the list again, and the worktree stays listed. The race is made

@@ -43,9 +43,12 @@ ignored or in conflict, each list with its own buttons, so the user sees what th
   under a folder are collected only while its menu is open.
 - **After**: selecting a file opens its diff against the index (Unstaged) or of the index against `HEAD` (Staged);
   one list holds the selection at a time.
-- **Uses**: `changes.stage`, `changes.unstage`, `changes.discard`, `changes.stage-lines`, `changes.restore-file`,
+- **Refuses**: with a status that can't be read, *Can't read the changes* above the lists, which stay as last read with
+  every button of theirs off, the rows' own signs included, and the reason on hover (`repo.unread-part`).
+- **Uses**: `repo.unread-part`, `changes.stage`, `changes.unstage`, `changes.discard`, `changes.stage-lines`, `changes.restore-file`,
   `changes.mark-locally-ignored`, `changes.add-to-gitignore`, `diff.show`, `conflict.resolve`, `commit.create`.
-- **Tested by**: `app/e2e_tests/changes.rs::e2e_thousands_of_changed_files_draw_only_the_rows_in_view`,
+- **Tested by**: `app/e2e_tests/unread.rs::changes_show__e2e_every_button_of_the_lists_is_off_while_they_cannot_be_read`,
+  `app/e2e_tests/changes.rs::e2e_thousands_of_changed_files_draw_only_the_rows_in_view`,
   `app/e2e_tests/sections.rs::e2e_the_changes_sections_open_and_close_from_their_arrow_and_title`,
   `app/e2e_tests/changes.rs::e2e_changes_selection_belongs_to_one_section`,
   `app/e2e_tests/changes.rs::e2e_space_stages_the_file_shown_and_moves_on`,

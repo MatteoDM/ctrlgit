@@ -477,7 +477,8 @@ ticked, its HEAD at the recorded commit, after saying what goes.
   of <…>, but then: <error>*. With the bin on, where it may refuse (Windows' Recycle Bin; the Trash of macOS and Linux never does), the question first reads what the bin would take (`ops::submodule_discard_bin`, from the dialog's own read; a read that fails keeps the button off too) and, when the bin would not keep it (a drive without a bin, *Remove files immediately*, *NoRecycleFiles*, or the bin's size), says why and turns **Discard Submodule Changes** off (read with and without *Also delete…*).
 - **Settings**: `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.discard`, `submodule.status`.
-- **Tested by**: `crates/ctrlgit-core/tests/discard_keeps_ignored.rs::submodule_discard__keeps_what_a_new_folder_in_it_ignores_by_itself`,
+- **Tested by**: `crates/ctrlgit-core/tests/reftable.rs::changes_discard_all__keeps_a_reftable_submodule_with_a_commit_on_no_branch`,
+  `crates/ctrlgit-core/tests/discard_keeps_ignored.rs::submodule_discard__keeps_what_a_new_folder_in_it_ignores_by_itself`,
   `crates/ctrlgit-core/tests/submodule_management.rs::discard_puts_the_submodule_back_and_says_first_what_it_throws_away`,
   `crates/ctrlgit-core/tests/bin_read.rs::submodule_discard__the_bin_read_says_its_refusal_before_the_discard`,
   `crates/ctrlgit-ui/src/app/e2e_tests/bin_refusals.rs::submodule_discard__e2e_a_bin_that_would_not_keep_the_files_is_said_before_the_click`,
@@ -664,7 +665,8 @@ and asks before publishing commits nobody else can check out.
 - **Settings**: `push.recurseSubmodules` of the repository or `--global` (git's, set on *Settings → Submodules &
   Worktrees → Submodules on Push (push.recurseSubmodules)*).
 - **Uses**: `sync.push`, `sync.force-push`.
-- **Tested by**: `crates/ctrlgit-core/tests/submodule_push.rs::a_submodule_commit_no_remote_has_is_named_and_pushed_first_on_request`,
+- **Tested by**: `crates/ctrlgit-core/tests/reftable.rs::submodule_push_first__a_reftable_repository_is_checked_too`,
+  `crates/ctrlgit-core/tests/submodule_push.rs::a_submodule_commit_no_remote_has_is_named_and_pushed_first_on_request`,
   `crates/ctrlgit-ui/src/app/submodule_push.rs::sync_push__a_refusal_after_the_submodules_were_pushed_says_what_was`,
   `submodule_push.rs::the_users_git_configuration_decides_instead`,
   `submodule_push.rs::a_commit_on_no_branch_is_named_and_nothing_is_pushed`,

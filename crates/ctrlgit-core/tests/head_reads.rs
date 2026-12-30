@@ -27,13 +27,6 @@ const READS: &[&str] = &[
 
 /// `(file, function, how many, why)`: asked elsewhere on purpose.
 const EXCEPTIONS: &[(&str, &str, usize, &str)] = &[
-    // What the window shows: phase 11 of the plan.
-    (
-        "repo.rs",
-        "assemble_repo_state_with_status",
-        1,
-        "the refresh: the commit the graph and the list start from",
-    ),
     ("bisect.rs", "step", 1, "the short id its message names"),
     (
         "git/parse.rs",

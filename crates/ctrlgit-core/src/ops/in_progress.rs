@@ -29,7 +29,14 @@ fn refused(kind: &str, then: &str) -> AppError {
 
 /// Refuses while an operation is stopped in `root`, before git runs. A few probes, no git process.
 pub(crate) fn refuse_during_an_operation(root: &str, then: &str) -> AppResult<()> {
-    match stopped_operation(root) {
+    // "None" only when it is certain: one that can't be seen would be ruined.
+    let kind = crate::git::gitdir::operation_or_unread(Path::new(root)).map_err(|why| {
+        AppError::Refused(format!(
+            "CtrlGit can't tell whether a merge or a rebase is in progress ({why}). Nothing was \
+             changed: try again."
+        ))
+    })?;
+    match kind.and_then(|_| stopped_operation(root)) {
         Some(kind) => Err(refused(&kind, then)),
         None => Ok(()),
     }

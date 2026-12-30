@@ -163,16 +163,20 @@ fn e2e_a_worktree_list_git_cannot_read_says_so_in_the_sidebar() {
             d.run_until("the failed read to reach the state", |app| {
                 app.repo_state
                     .as_ref()
-                    .is_some_and(|r| r.worktrees_error.is_some())
+                    .is_some_and(|r| r.unread(ctrlgit_core::RepoPart::Worktrees).is_some())
             });
             d.settle();
-            let row = crate::sidebar::WORKTREES_UNREADABLE;
+            let row = "Can't read the worktrees";
             assert!(d.has(row), "{:?}", d.visible_labels());
             assert!(!d.has("  (No worktrees)"));
 
             // git's own words, in the row's tooltip.
-            let at = d.target(row).unwrap();
-            hover(&mut d, at);
+            // The row's, on the left: the note above the graph has the same words.
+            let rows = d.texts.iter().filter(|hit| hit.text == row);
+            let at = rows
+                .map(|hit| hit.center)
+                .min_by(|a, b| a.x.total_cmp(&b.x));
+            hover(&mut d, at.expect("the row"));
             // egui shows a tooltip once the pointer rests for half a second.
             for _ in 0..45 {
                 d.step(Vec::new());
@@ -180,7 +184,7 @@ fn e2e_a_worktree_list_git_cannot_read_says_so_in_the_sidebar() {
             assert!(
                 d.texts
                     .iter()
-                    .any(|t| t.text.contains("`git worktree list` failed:")
+                    .any(|t| t.text.contains("read the list again")
                         && t.text.contains("failed to read")
                         && t.text.contains("locked")),
                 "{:?}",
@@ -190,7 +194,7 @@ fn e2e_a_worktree_list_git_cannot_read_says_so_in_the_sidebar() {
             // The palette says why it can't offer a removal, not that there is nothing to remove.
             assert_eq!(
                 PaletteCommand::RemoveWorktree.unavailable(&d.app.palette_context()),
-                Some("Can't read the worktree list: see the WORKTREES section of the sidebar")
+                Some("The worktrees can't be read: see the note above the graph")
             );
 
             // Fixed, a refresh lists them again.
@@ -199,7 +203,7 @@ fn e2e_a_worktree_list_git_cannot_read_says_so_in_the_sidebar() {
             d.run_until("the worktrees to be listed again", |app| {
                 app.repo_state
                     .as_ref()
-                    .is_some_and(|r| r.worktrees_error.is_none() && r.worktrees.len() == 2)
+                    .is_some_and(|r| r.unread.is_empty() && r.worktrees.len() == 2)
             });
             d.settle();
             assert!(!d.has(row));

@@ -76,14 +76,24 @@ impl CtrlGitApp {
             self.muted_tags.len(),
             self.muted_stashes.len(),
         );
+        // One that could not be read is not one that is gone.
+        let unread = |kinds: &[&str], name: &str| {
+            kinds
+                .iter()
+                .any(|k| repo.may_be_unread(&format!("{k}{name}")))
+        };
         self.muted_branches.retain(|name| {
             repo.branches.iter().any(|b| &b.name == name)
                 || repo.remote_branches.iter().any(|b| &b.name == name)
+                || unread(&["refs/heads/", "refs/remotes/"], name)
         });
-        self.muted_tags
-            .retain(|name| repo.tags.iter().any(|t| &t.name == name));
-        self.muted_stashes
-            .retain(|hash| repo.stashes.iter().any(|s| &s.hash == hash));
+        self.muted_tags.retain(|name| {
+            repo.tags.iter().any(|t| &t.name == name) || unread(&["refs/tags/"], name)
+        });
+        if repo.unread(RepoPart::Stashes).is_none() {
+            self.muted_stashes
+                .retain(|hash| repo.stashes.iter().any(|s| &s.hash == hash));
+        }
         if before
             != (
                 self.muted_branches.len(),
@@ -150,6 +160,13 @@ impl CtrlGitApp {
             } else if all_saved && let Some(head) = new_state.head.clone() {
                 self.select_commit_in_graph(head);
             }
+            return;
+        }
+        // Nor does a history that can't be read say which commits are gone.
+        if new_state
+            .unread(RepoPart::History)
+            .is_some_and(|unread| !unread.kept)
+        {
             return;
         }
         // Another filter shows other commits, and says nothing of those it does not.
@@ -350,6 +367,12 @@ impl CtrlGitApp {
             self.set_status(format!("Showing stash '{name}' in graph"));
         }
         self.sidebar_state.muted_stashes = self.muted_stashes.clone();
+        self.refresh_state();
+    }
+
+    /// *Refresh*, asked by the user: what can't be read is said again, though the note was dismissed.
+    pub(crate) fn refresh_asked(&mut self) {
+        self.unread_note_dismissed = None;
         self.refresh_state();
     }
 
@@ -623,6 +646,14 @@ impl CtrlGitApp {
 
     /// Shows only `full_ref`'s history in the graph, or every branch with `None`.
     pub(super) fn set_solo(&mut self, full_ref: Option<String>) {
+        // From the solo of a branch that can't be read another may be shown: only its history is unread.
+        let needs: &[RepoPart] = match self.solo_ref.is_some() {
+            true => &[RepoPart::Commit, RepoPart::Branches],
+            false => &[RepoPart::History],
+        };
+        if full_ref.is_some() && self.refused_unread(needs) {
+            return;
+        }
         self.solo_ref = full_ref;
         self.refresh_state();
     }
@@ -875,6 +906,7 @@ impl AskedOfTheRefresh {
             }
             Err(error) => {
                 stopped = ctrlgit_core::git::exec::is_cancelled(&error.to_string());
+                refused = Some(format!("Failed to refresh repository: {error}"));
                 None
             }
         });

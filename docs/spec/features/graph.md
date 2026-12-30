@@ -48,12 +48,12 @@ branch at once and picks a commit to look at.
   - a **commit row**: the chips (`graph.ref-labels`), the node (`graph.avatars`), the signature lock (*Verified*,
     *Signed*, *Unverified*), the subject with the description after it in a dimmer colour, Author, Date and the
     7-character SHA (`graph.columns`).
-  Above the graph, in this order: solo (`graph.solo`), hidden refs (`graph.hide-ref`), then the git check, the
-  operation, hooks and bisect banners, the path filter (`graph.path-filter`) and first-parent (`graph.first-parent`)
+  Above the graph, in this order: solo (`graph.solo`), hidden refs (`graph.hide-ref`), then the git check, what could
+  not be read (`repo.unread-part`), the operation, hooks and bisect banners, the path filter (`graph.path-filter`) and first-parent (`graph.first-parent`)
   banners.
-- **Refuses**: with nothing to list: *No commits to show* and *A new repository gets its first commit once files are
+- **Refuses**: with a history that can't be read, *Can't read the history* and why (`repo.unread-part`); with nothing to list: *No commits to show* and *A new repository gets its first commit once files are
   added to its folder. A search, a path filter or hidden branches can also leave nothing to list.*
-- **Uses**: `graph.lanes`, `graph.ref-labels`, `graph.select-commit`, `graph.columns`, `graph.avatars`,
+- **Uses**: `repo.unread-part`, `graph.lanes`, `graph.ref-labels`, `graph.select-commit`, `graph.columns`, `graph.avatars`,
   `graph.load-more`, `graph.commit-menu`, `ci.status`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_an_empty_graph_says_why`,
   `e2e_tests/graph.rs::e2e_graph_selects_a_commit_row`,

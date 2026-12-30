@@ -11,6 +11,9 @@ impl CtrlGitApp {
     /// work inside it is left out and said why: `git add` would stage nothing (its commit is
     /// already the one recorded), as git and the GUIs that list it leave it.
     pub(super) fn stage_paths(&mut self, paths: Vec<String>) {
+        if self.refused_unread(super::unread::CHANGES) {
+            return;
+        }
         let (inside, paths): (Vec<String>, Vec<String>) = paths
             .into_iter()
             .partition(|path| self.is_work_inside_submodule(path));
@@ -51,6 +54,9 @@ impl CtrlGitApp {
 
     /// Unstages these paths (a staged rename with the name it had before).
     pub(super) fn unstage_paths(&mut self, paths: Vec<String>) {
+        if self.refused_unread(super::unread::CHANGES) {
+            return;
+        }
         let count = paths.len();
         let paths = self.with_renamed_from(paths);
         let follow_up = Some(JobFollowUp::Expect {
@@ -66,6 +72,9 @@ impl CtrlGitApp {
 
     /// Stage All (`git add -A`): what the unstaged list shows on the click must leave it.
     pub(super) fn stage_all_changes(&mut self) {
+        if self.refused_unread(super::unread::CHANGES) {
+            return;
+        }
         let paths = self.listed_paths(false);
         // The untracked folders that are repositories of their own, and a repository where a
         // file was: asked first, as for one.
@@ -190,6 +199,9 @@ impl CtrlGitApp {
 
     /// Unstage All (`git reset`): what the staged list shows on the click must leave it.
     pub(super) fn unstage_all_changes(&mut self) {
+        if self.refused_unread(super::unread::CHANGES) {
+            return;
+        }
         let paths = self.listed_paths(true);
         let follow_up = Some(JobFollowUp::Expect {
             kind: Expected::Unstaged,
@@ -312,7 +324,9 @@ impl CtrlGitApp {
             return;
         }
         let expectations = std::mem::take(&mut self.expectations);
-        let Some(repo) = self.repo_state.as_ref() else {
+        // Nothing is checked against a list from before the action.
+        let read = |repo: &&RepoState| repo.unread(RepoPart::Changes).is_none();
+        let Some(repo) = self.repo_state.as_ref().filter(read) else {
             return;
         };
         let submodules: HashSet<&str> = repo.submodules.iter().map(|s| s.path.as_str()).collect();
@@ -401,7 +415,8 @@ impl CtrlGitApp {
         let Some(half_done) = self.half_done.take() else {
             return;
         };
-        let Some(repo) = self.repo_state.as_ref() else {
+        let read = |repo: &&RepoState| repo.unread(RepoPart::Changes).is_none();
+        let Some(repo) = self.repo_state.as_ref().filter(read) else {
             return;
         };
         if half_done.root != self.repo_root {
@@ -533,6 +548,9 @@ impl CtrlGitApp {
     /// Stages (`staged` false) or unstages these files of the working changes, and selects the
     /// file after them in the list they leave.
     pub(super) fn move_working_files(&mut self, paths: Vec<String>, staged: bool) {
+        if self.refused_unread(super::unread::CHANGES) {
+            return;
+        }
         // Submodules listed for the work inside them stay listed: Stage says why, and the
         // selection stays where it is.
         if !staged && paths.iter().all(|path| self.is_work_inside_submodule(path)) {

@@ -1622,7 +1622,7 @@ fn a_worktree_list_git_cannot_read_comes_with_its_error() {
     };
     let read = state();
     assert_eq!(read.worktrees.len(), 2);
-    assert_eq!(read.worktrees_error, None);
+    assert_eq!(read.unread, []);
 
     let locked = repo
         .0
@@ -1633,9 +1633,10 @@ fn a_worktree_list_git_cannot_read_comes_with_its_error() {
     let broken = state();
     std::fs::remove_dir(&locked).unwrap();
     assert!(broken.worktrees.is_empty());
-    let error = broken
-        .worktrees_error
-        .expect("git's error reaches the caller");
+    let error = &broken
+        .unread(ctrlgit_core::RepoPart::Worktrees)
+        .expect("git's error reaches the caller")
+        .why;
     assert!(error.contains("failed to read"), "{error}");
     assert!(error.contains("locked"), "{error}");
     assert!(!error.starts_with("Git error"), "git's own words: {error}");
@@ -1643,7 +1644,7 @@ fn a_worktree_list_git_cannot_read_comes_with_its_error() {
     // Readable again, the next refresh lists them and the error is gone.
     let again = state();
     assert_eq!(again.worktrees.len(), 2);
-    assert_eq!(again.worktrees_error, None);
+    assert_eq!(again.unread, []);
 }
 
 /// A branch being rebased or bisected in another worktree: `git worktree list` says that

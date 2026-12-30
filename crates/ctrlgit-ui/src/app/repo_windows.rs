@@ -457,6 +457,7 @@ impl CtrlGitApp {
             trust_checked: _,
             nested_answers: _,
             git_view_note_dismissed: _,
+            unread_note_dismissed: _,
             stash_apply_root: _,
             picked_commits: _,
             expectations: _,

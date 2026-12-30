@@ -79,7 +79,9 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
   '<into>'**). On conflicts the merge is left in progress, the first conflicted file opens in the merge tool and the
   status message says *Stopped on 1 conflicted file: resolve them (Resolve Conflicts), then continue, or abort*; the
   operation banner and panel take over (`operation.panel`).
-- **Refuses**: while an operation is stopped, in the menus, the palette and the core (decision D32); as git would, before it starts, where its refusal would lose files: *Merge failed: Nothing was merged:
+- **Refuses**: the branch checked out can't be read (its file damaged or held): *Nothing was merged: branch 'main' can't be
+  read, …* with the way out, before git, which would write the files and then fail to move the branch; while an operation
+  is stopped, in the menus, the palette and the core (decision D32); as git would, before it starts, where its refusal would lose files: *Merge failed: Nothing was merged:
   '<path>' is staged, and git makes a merge commit only with nothing staged. Commit, stash or unstage it first.*, *…
   '<path>' is changed here, and the merge changes it too. Commit or stash the changes first.* (one marked *Assume
   Unchanged*: *… is changed here, which Assume Unchanged hides, and the merge changes it too. Turn Assume Unchanged off
@@ -96,7 +98,8 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
 - **Settings**: none of CtrlGit's; git's `merge.autoStash` and `branch.<name>.mergeOptions`.
 - **Uses**: `branch.checkout`, `merge.preview-conflicts`, `operation.panel`, `conflict.resolve`,
   `hooks.retry-without-hooks`, `app.status-message`.
-- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::merge_into_current__with_an_autostash_looks_at_a_submodule_whose_commit_is_staged`,
+- **Tested by**: `crates/ctrlgit-core/tests/unread_parts.rs::merge_into_current__a_damaged_branch_is_refused_before_git_writes`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::merge_into_current__with_an_autostash_looks_at_a_submodule_whose_commit_is_staged`,
   `crates/ctrlgit-core/tests/refused_merges.rs::merge_into_current__is_refused_only_where_git_refuses_it`,
   `refused_merges.rs::merge_into_current__starts_no_other_git_where_nothing_is_at_risk`,
   `refused_merges.rs::merge_into_current__a_refused_one_keeps_the_changes_of_an_assume_unchanged_file`,

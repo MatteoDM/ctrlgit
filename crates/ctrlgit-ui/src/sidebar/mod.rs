@@ -5,19 +5,38 @@ use crate::inspector::file_tree::{
 };
 use crate::theme::*;
 use ctrlgit_core::config::CtrlGitConfig;
-use ctrlgit_core::types::RepoState;
+use ctrlgit_core::types::{RepoPart, RepoState};
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::collections::HashSet;
 
-/// The WORKTREES row when `git worktree list` fails (`RepoState::worktrees_error`).
-pub(crate) const WORKTREES_UNREADABLE: &str = "  \u{E4E0} Can't read the worktree list";
+/// The row at the top of a section whose list could not be read (`RepoState::unread`), with git's words
+/// on hover; the rows under it are the ones last read. Whether it was drawn: the list is then not
+/// known to be empty.
+fn unread_row(ui: &mut Ui, repo: &RepoState, part: RepoPart) -> bool {
+    let Some(unread) = repo.unread(part) else {
+        return false;
+    };
+    ui.horizontal(|ui| {
+        ui.add_space(6.0);
+        ui_codicon(ui, Codicon::Warning, ui_px(13.0), warning());
+        let text = egui::RichText::new(crate::app::cannot_read(part))
+            .font(font_small())
+            .color(warning());
+        ui.add(egui::Label::new(text).truncate()).on_hover_ui(|ui| {
+            ui.label(format!(
+                "{}\n\nFix the cause and refresh ({}) to read the list again.",
+                unread.why,
+                crate::keys::Shortcut::Refresh.label()
+            ));
+        });
+    });
+    true
+}
 
-/// The tooltip of that row: git's own words, and that the next refresh reads the list again.
-pub(crate) fn worktrees_unreadable_tooltip(error: &str) -> String {
-    format!(
-        "`git worktree list` failed:\n{error}\n\nFix the cause and refresh ({}) to read the list again.",
-        crate::keys::Shortcut::Refresh.label()
-    )
+/// How many entries a section's header counts: none said for a list never read.
+fn listed(repo: &RepoState, part: RepoPart, count: usize) -> Option<usize> {
+    let never_read = repo.unread(part).is_some_and(|unread| !unread.kept);
+    (!never_read).then_some(count)
 }
 
 mod branch_tree;
@@ -2514,7 +2533,7 @@ pub fn render_sidebar(
                 ui,
                 Codicon::GitBranch,
                 "LOCAL",
-                Some(repo.branches.len()),
+                listed(repo, RepoPart::Branches, repo.branches.len()),
                 &[HeaderButton::add("Create branch...")],
                 eye_state,
             );
@@ -2549,6 +2568,7 @@ pub fn render_sidebar(
             branches_header.toggle();
         }
         let (arrow, _, body_opt) = branches_header.body(|ui| {
+            unread_row(ui, repo, RepoPart::Branches);
             let shown = repo.branches.iter().filter(|b| filter_lower.is_empty() || b.name.to_lowercase().contains(&filter_lower));
             let tree = branch_tree::build(shown, |b| b.name.as_str());
             let folder_eye = show_branch_tree(ui, &tree, 0, &repo.root, "local", toggle_all, &filter_lower, &state.muted_branches, &|b| b.name.clone(), &mut |ui, b, label, indent| {
@@ -2783,7 +2803,7 @@ pub fn render_sidebar(
                     ui,
                     Codicon::Cloud,
                     "REMOTE",
-                    Some(repo.remote_branches.len()),
+                    listed(repo, RepoPart::Branches, repo.remote_branches.len()),
                     &[HeaderButton::add("Add remote...")],
                     eye_state,
                 );
@@ -2797,6 +2817,8 @@ pub fn render_sidebar(
                 remotes_header.toggle();
             }
             let (arrow, _, body_opt) = remotes_header.body(|ui| {
+                let unread = unread_row(ui, repo, RepoPart::Remotes)
+                    || unread_row(ui, repo, RepoPart::Branches);
                 let mut remotes_list = repo.remotes.clone();
                 for rb in &repo.remote_branches {
                     if let Some(idx) = rb.name.find('/') {
@@ -2807,7 +2829,7 @@ pub fn render_sidebar(
                     }
                 }
 
-                if remotes_list.is_empty() {
+                if remotes_list.is_empty() && !unread {
                     ui.horizontal_wrapped(|ui| {
                         ui.add_space(8.0);
                         ui.label(egui::RichText::new("No remotes configured.").font(font_small()).color(text_dim()));
@@ -3628,7 +3650,7 @@ Right-click for options",
             }
             let mut submodules_title_clicked = false;
             let mut submodules_header = submodules_collapsing.show_header(ui, |ui| {
-                let header = render_collapsing_section_header(ui, Codicon::Stack, "SUBMODULES", Some(repo.submodules.len()), &[HeaderButton::add("Add submodule...")], None);
+                let header = render_collapsing_section_header(ui, Codicon::Stack, "SUBMODULES", listed(repo, RepoPart::Submodules, repo.submodules.len()), &[HeaderButton::add("Add submodule...")], None);
                 add_submodule_clicked |= header.add_clicked;
                 submodules_title_clicked = header.title_clicked;
             });
@@ -3639,7 +3661,7 @@ Right-click for options",
                 submodules_header.toggle();
             }
             let (arrow, _, body_opt) = submodules_header.body(|ui| {
-                if repo.submodules.is_empty() {
+                if !unread_row(ui, repo, RepoPart::Submodules) && repo.submodules.is_empty() {
                     ui.label(egui::RichText::new("  (No submodules)").font(font_small()).color(text_dim()));
                 }
                 for sub in &repo.submodules {
@@ -3785,7 +3807,7 @@ Right-click for options",
                     ui,
                     Codicon::Tag,
                     "TAGS",
-                    Some(repo.tags.len() + repo.remote_only_tags.len()),
+                    listed(repo, RepoPart::Branches, repo.tags.len() + repo.remote_only_tags.len()),
                     &[HeaderButton::add("Create tag...")],
                     eye_state,
                 );
@@ -3799,6 +3821,7 @@ Right-click for options",
                 tags_header.toggle();
             }
             let (arrow, _, body_opt) = tags_header.body(|ui| {
+                unread_row(ui, repo, RepoPart::Branches);
                 let draw_all = state.keys.needs_every_row();
                 for t in &repo.tags {
                     if !filter_lower.is_empty() && !t.name.to_lowercase().contains(&filter_lower) {
@@ -4113,8 +4136,7 @@ Right-click for options",
             }
             let mut worktrees_title_clicked = false;
             let mut worktrees_header = worktrees_collapsing.show_header(ui, |ui| {
-                // A list git could not read has no count: it is not empty.
-                let count = repo.worktrees_error.is_none().then_some(repo.worktrees.len());
+                let count = listed(repo, RepoPart::Worktrees, repo.worktrees.len());
                 let header = render_collapsing_section_header(ui, Codicon::Tree, "WORKTREES", count, &[HeaderButton::add("Add worktree...")], None);
                 add_wt_clicked |= header.add_clicked;
                 worktrees_title_clicked = header.title_clicked;
@@ -4138,13 +4160,7 @@ Right-click for options",
                 worktrees_header.toggle();
             }
             let (arrow, _, body_opt) = worktrees_header.body(|ui| {
-                if let Some(error) = &repo.worktrees_error {
-                    // Read again by the next refresh; what git said is in the tooltip.
-                    ui.label(egui::RichText::new(WORKTREES_UNREADABLE).font(font_small()).color(warning()))
-                        .on_hover_ui(|ui| {
-                            ui.label(worktrees_unreadable_tooltip(error));
-                        });
-                } else if repo.worktrees.is_empty() {
+                if !unread_row(ui, repo, RepoPart::Worktrees) && repo.worktrees.is_empty() {
                     ui.label(egui::RichText::new("  (No worktrees)").font(font_small()).color(text_dim()));
                 }
                 for wt in &repo.worktrees {
@@ -4318,7 +4334,7 @@ Right-click for options",
                 ui,
                 Codicon::Stash,
                 "STASHES",
-                Some(repo.stashes.len()),
+                listed(repo, RepoPart::Stashes, repo.stashes.len()),
                 &[HeaderButton {
                     disabled: no_stash.as_deref(),
                     ..HeaderButton::add("Stash changes...")
@@ -4335,8 +4351,11 @@ Right-click for options",
             stashes_header.toggle();
         }
         let (arrow, _, body_opt) = stashes_header.body(|ui| {
+            let unread = unread_row(ui, repo, RepoPart::Stashes);
             if repo.stashes.is_empty() {
-                ui.label(egui::RichText::new("No stashes").font(font_small()).color(text_muted()));
+                if !unread {
+                    ui.label(egui::RichText::new("No stashes").font(font_small()).color(text_muted()));
+                }
             } else {
                 // Two stashes with the same title (an autostash left in the list and a new one)
                 // show the short id of their commit, which the status names them by (code review

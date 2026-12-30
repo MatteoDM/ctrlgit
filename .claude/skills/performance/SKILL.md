@@ -339,6 +339,15 @@ reads `CTRLGIT_BENCH_REPO`):
 cargo test --release -p ctrlgit-core --test bench_worktrees -- --ignored --nocapture
 ```
 
+Opening a repository, a full refresh and the refresh every few seconds, with the git processes of each (any
+repository; `CTRLGIT_BENCH_REFTABLE=1` makes a small one with its references in a reftable in the empty folder given).
+Reference, `big-history` and `files100k`: 60 / 37 / 32 ms and 102 / 78 / 77 ms on Linux, 140 / 114 / 56 ms and 200 / 170 /
+147 ms on Windows, no git process but one inside another repository:
+
+```bash
+CTRLGIT_BENCH_REPO=<scratch>/big-history cargo test --release -p ctrlgit-core --test bench_refresh -- --ignored --nocapture
+```
+
 What watching a repository costs: how long the watch takes to start with thousands of loose refs, and
 how many refreshes and git processes the same bursts of changes cause (it builds its own repository,
 500 folders of ten branches, `CTRLGIT_BENCH_REF_FOLDERS` to change it). Reference: 6.7 ms on Linux

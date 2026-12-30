@@ -5,6 +5,12 @@ use super::git_autostash::{Autostashes, GitAutostashRun};
 use super::*;
 use ctrlgit_core::ops::AutostashSetting;
 
+fn unread_parts(repo: Option<&RepoState>) -> Vec<ctrlgit_core::types::RepoPart> {
+    let unread = repo.map_or(&[][..], |repo| &repo.unread);
+    let whole = unread.iter().filter(|unread| unread.only.is_empty());
+    whole.map(|unread| unread.part).collect()
+}
+
 impl CtrlGitApp {
     /// The stash the list on screen shows as `shown`, pinned by its commit: the action finds it
     /// again where it is when it runs (review of the 0.34, I3).
@@ -86,6 +92,9 @@ impl CtrlGitApp {
         action: SidebarAction,
         next_open_repo: &mut Option<String>,
     ) {
+        if self.refused_unread(super::unread::of_sidebar_action(&action)) {
+            return;
+        }
         match action {
             SidebarAction::SelectCommit(hash) => {
                 if self.merge_picks_stay() {
@@ -642,6 +651,9 @@ impl CtrlGitApp {
     }
 
     pub(super) fn handle_branch_action(&mut self, ctx: &egui::Context, action: BranchAction) {
+        if self.refused_unread(super::unread::of_branch_action(&action)) {
+            return;
+        }
         match action {
             BranchAction::Checkout(name) => self.checkout_branch(&name),
             BranchAction::Pull => {
@@ -1124,6 +1136,7 @@ impl CtrlGitApp {
                 .is_some_and(|r| r.branches.iter().any(|b| b.current && b.upstream.is_some())),
             redo_available: self.redo_available,
             operation: repo.and_then(|r| r.operation.clone()),
+            unread: unread_parts(repo),
             ..PaletteContext::default()
         }
     }
@@ -1185,7 +1198,7 @@ impl CtrlGitApp {
                     .iter()
                     .any(|w| !w.main && !w.current && !w.prunable)
             }),
-            worktrees_unreadable: repo.is_some_and(|r| r.worktrees_error.is_some()),
+            unread: unread_parts(repo),
             operation: repo.and_then(|r| r.operation.clone()),
             step_applied: repo
                 .and_then(|r| r.operation_detail.as_ref())
@@ -1410,13 +1423,15 @@ impl CtrlGitApp {
             return;
         };
         let state = &self.inspector_state;
-        let blocked = crate::inspector::commit_blocked(
-            &state.commit_message,
-            repo.working.staged.len(),
-            repo.working.unstaged.len(),
-            state.amend,
-            state.template_untouched(),
-        );
+        let blocked = crate::inspector::commit_unread(repo).or_else(|| {
+            crate::inspector::commit_blocked(
+                &state.commit_message,
+                repo.working.staged.len(),
+                repo.working.unstaged.len(),
+                state.amend,
+                state.template_untouched(),
+            )
+        });
         let push = push && crate::inspector::can_push_now(repo);
         match blocked {
             None => {
@@ -1521,6 +1536,9 @@ impl CtrlGitApp {
     }
 
     pub fn execute_palette_command(&mut self, cmd: PaletteCommand) {
+        if self.refused_unread(super::unread::of_command(cmd)) {
+            return;
+        }
         match cmd {
             PaletteCommand::Fetch => {
                 self.run_toolbar_fetch(ToolbarFetchMode::FetchAll);
@@ -1966,14 +1984,12 @@ impl CtrlGitApp {
                 );
             }
             PaletteCommand::StashPop => {
-                self.run_git_action_async("Pop stash", |root| {
-                    stash_pop(&root, "stash@{0}").map_err(|error| error.to_string())
-                });
+                self.pop_latest_stash();
             }
             PaletteCommand::StageAll => self.stage_all_changes(),
             PaletteCommand::UnstageAll => self.unstage_all_changes(),
             PaletteCommand::Refresh => {
-                self.refresh_state();
+                self.refresh_asked();
             }
             PaletteCommand::FindInFile => {
                 self.open_find_in_view();

@@ -580,6 +580,23 @@ Cost: stricter than git: a stash in the middle of a merge, or at a conflict of a
 branch: Matteo, 28/12/2026; refused until then, it left no way out in the window but a commit or a discard, as* Continue
 *does not go on over changed files.*
 
+## D35 — What can't be read stays as it was shown, and what goes by it refuses
+
+A part of the repository a refresh can't read (the changes, the branches, the history, the stashes, the operation in
+progress…) is named above the graph with git's words, stays on screen as it was last read, and the actions that go by it
+are off or refuse with the reason (`RepoState::unread`).
+
+Why: a failed read became an empty list, shown as a fact. *Working tree clean* over changes, a detached `HEAD` for a damaged
+branch, and, in a merge, a conflict taken for solved, whose picks not saved were dropped (STATUSREAD-2).
+
+Rejected: an error in place of the whole window (one damaged branch would hide everything that can be read); an empty list
+with a warning (what was hidden, picked or selected would be forgotten); the old list with its actions on (a stash popped by
+a number that may name another one).
+
+Cost: what is shown may be old, and says so. What acts on a commit by its id goes on, as it reads again by itself.
+
+*The plan by roots, phase 11, which Matteo put in the 0.37 on 29/12/2026.*
+
 ## Open questions
 
 - **Q1** — Why is every HTTP request a `curl` process rather than a Rust HTTP client in the process? Each request pays

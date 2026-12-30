@@ -186,7 +186,7 @@ fn a_folder_uses_lfs(root: &Path, top_on_disk: bool) -> bool {
 /// repository can't be read there.
 fn a_folder_uses_lfs_in_process(root: &str, top_on_disk: bool) -> Option<bool> {
     let repo = crate::git::inproc::open(root).ok()?;
-    let index = repo.index_or_empty().ok()?;
+    let index = crate::git::inproc::index_of(&repo).ok()?;
     let backing = index.path_backing();
     for entry in index.entries() {
         if entry.mode.is_sparse() {
@@ -295,7 +295,7 @@ pub fn lfs_tracked<'a>(state: &LfsState, paths: impl IntoIterator<Item = &'a str
 /// for the paths they were opened on).
 pub fn lfs_tracked_by_attributes(root: &str, paths: &[String]) -> Option<Vec<String>> {
     let repo = crate::git::inproc::open(root).ok()?;
-    let index = repo.index_or_empty().ok()?;
+    let index = crate::git::inproc::index_of(&repo).ok()?;
     let mut stack = repo
         .attributes_only(
             &index,

@@ -405,9 +405,15 @@ In the tree view (**Tree View** in the lists' header), right-click a folder of t
 
 ---
 
+### When Something Can't Be Read
+
+A damaged file of Git's, another program that holds one, or a missing program (Git LFS taken away, whose filter `git status` needs) can stop CtrlGit from reading a part of the repository: the changes, the branches and tags, the history, the stashes, the operation in progress, the worktrees, the submodules, the remotes. Then a note above the graph says **Can't read the changes** (or the part it is) with Git's own words, and the same is said in place of that part. What was on screen stays, marked as last read: never *Working tree clean* over changes that are there, nor a list that looks empty. The sides you picked in the merge tool, the branches you hid and the selection stay too.
+
+What acts on that part is off, or says *Not now: the changes can't be read* and why: you can't stage from a list that may be old, nor pop a stash by a number that may name another one. CtrlGit reads again by itself, the changes every few seconds and the rest after ten seconds, then less and less often; **Try Again** or `F5` does it at once, and **Dismiss** hides the note until something else can't be read. When a single branch is damaged, or its commit is missing, it is named and all the others are shown. When it is the index (`.git/index`) that is damaged, the note says which command makes it again: not `git reset` while a merge or a rebase is stopped, which would end it.
+
 ### When the Branch Can't Be Read
 
-A power cut can leave the file of the branch checked out (`.git/refs/heads/<branch>`) empty, and another program can hold it for a moment. The same can happen to `.git/HEAD` and `.git/packed-refs`, or the branch's file can be gone. Git then takes the branch for one with no commit yet, and every committed file for a new one: `git reset --hard` deletes them all. CtrlGit refuses *Discard*, *Discard all changes*, *Unstage* and *Hard Reset* there, before anything is touched. The message names the file and, when Git's log of the branch has it, the commit whose id to write in the branch's file; a damaged `packed-refs` is then to be moved away, and the other branches and tags only it had made or fetched again. If a program only held the file, trying again is enough.
+A power cut can leave the file of the branch checked out (`.git/refs/heads/<branch>`) empty, and another program can hold it for a moment. The same can happen to `.git/HEAD` and `.git/packed-refs`, or the branch's file can be gone. Git then takes the branch for one with no commit yet, and every committed file for a new one: `git reset --hard` deletes them all. CtrlGit says so above the graph and keeps the graph and the changes as they were, and refuses *Discard*, *Discard all changes*, *Unstage*, *Hard Reset*, *Merge* and *Pull* there, before anything is touched. The message names the file and, when Git's log of the branch has it, the commit whose id to write in the branch's file; a damaged `packed-refs` is then to be moved away, and the other branches and tags only it had made or fetched again. If a program only held the file, trying again is enough.
 
 ## 5. Stash Operations & Management
 

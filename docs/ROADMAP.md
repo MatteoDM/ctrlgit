@@ -485,10 +485,8 @@ Tra parentesi, i client che ce l'hanno.
     danneggiando a caso i file di git: 4 volte su 4 senza `logs`, nessuna con i log. **Fatto quando**, se l'indice ha file e il
     repository ha altri rami o commit, la domanda dice che il ramo può essere perso e che i file committati se ne andrebbero, senza
     rifiutare un ramo orfano vero. **S–M**;
-  - con il file del ramo rovinato *Merge* e *Pull* scrivono i file, poi git fallisce sul ramo e restano come modifiche: niente è
-    perso, ma il messaggio è quello di git. **Fatto quando** sono rifiutati prima, con la frase degli altri. **S**, con la fase 11;
-  - la finestra mostra un ramo rovinato come *detached*, con ogni file in stage, e non lo dice finché non si agisce. È la fase 11, che
-    riusa `git::head::commit_checked_out`. **Fatto quando** è detto sopra il grafo. **S**;
+  - ✅ *Merge* e *Pull* con il file del ramo rovinato sono rifiutati prima, con la frase degli altri, e un ramo rovinato è detto sopra
+    il grafo, non mostrato come *detached*: fatti il 29/12/2026 con la fase 11 del piano per radici, nella 0.37;
   - in un clone *shallow* un pull con rebase di un ramo il cui upstream è un altro ramo (`topic` su `origin/main`), con l'antenato
     comune oltre il taglio, riapplica il commit del taglio con tutti i suoi file, come git. Un file tolto dall'altro ramo torna, in silenzio. *Rebase* e l'editor lo rifiutano già. **Fatto quando** lo rifiuta
     anche il pull, dopo il fetch. **S**;
@@ -605,12 +603,28 @@ Tra parentesi, i client che ce l'hanno.
     sa toglierlo (provato con git da solo; c'era già). Niente è perso, e il messaggio lo dice. **Fatto quando** lo fa CtrlGit, o è rifiutato prima. **S**.
 - [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):
   A2, il resto di ciò che si perde (con i file ignorati: Matteo ha riaperto il 24/12/2026 la decisione del 05/12, si chiede
-  con i nomi e si mette nel Cestino, fase 9), e B, la finestra dice il vero. Prima delle quattro settimane d'uso; la fase 11
-  nella 0.37, prima dei passi 2–6 della storia lunga (confermato da Matteo il 29/12/2026). Restano fuori dal piano
+  con i nomi e si mette nel Cestino, fase 9), e B, la finestra dice il vero. Prima delle quattro settimane d'uso; ✅ la fase 11
+  è fatta il 29/12/2026, nella 0.37 ([studio](reviews/STUDIO_NON_LETTO_0.37.md)), prima dei passi 2–6 della storia lunga. Restano fuori dal piano
   quindici difetti, elencati lì, da correggere o accettare per iscritto prima della 1.0. **Fatto quando** ogni fase è unita o
   ha qui il motivo per cui non si fa. **L**.
+- [ ] **I resti della fase 11 del piano per radici** (0.37, trovati lavorando il 29/12/2026, nessuno corretto):
+  - la domanda *Trust This Repository?* può dire solo «settings (could not be read)», senza il perché: è una lettura a parte, prima
+    che il repository si apra. Così anche con `.git/HEAD` vuoto: si ferma a quella domanda, senza la nota sopra il grafo. **Fatto quando**
+    dice quale file e il motivo del sistema o di git. **S**;
+  - un commit che manca nella storia (un disco rovinato) ferma `git log`: il grafo resta com'era, ma aprendo il repository da zero è
+    vuoto, con il motivo. **Fatto quando** si vedono i commit fino al buco. **S–M**, con il passo 2 della storia lunga;
+  - con i rami che non si leggono, chi esce dalla ricerca a imbuto trova il grafo vuoto, con il motivo, finché non si leggono di nuovo.
+    **Fatto quando** torna la storia di prima. **S**, con il passo 2 della storia lunga;
+  - un sottomodulo il cui stato non si legge non ha segni nella barra laterale, come uno pulito. **Fatto quando** la sua riga lo dice.
+    **S**;
+  - con uno *sparse index*, quando CtrlGit ha scelto `git status` perché più veloce, un indice tagliato a metà può mostrare cancellazioni
+    false fino alla lettura di controllo dopo (letto nel codice, non provato); lo stesso con *Read backend: Git only*, dove si vede ciò che
+    dice git. **Fatto quando** la somma in fondo all'indice è guardata anche lì, misurandone il costo. **S**;
+  - i dettagli di un commit i cui file non si leggono lo mostrano senza file. **Fatto quando** lo dicono. **S**, con la fase 16;
+  - fuori da ciò che la finestra mostra, il guardiano `tests/unread_reads.rs` conta per ogni file le letture il cui errore è scartato, con
+    una ragione per file: non sono state guardate una per una. **Fatto quando** ognuna ha la sua ragione o passa l'errore. **M**.
 - [ ] **Il confine di sicurezza** (25/12/2026): cinque difetti della [caccia](reviews/CACCIA_PERDITE_DATI_0.35.md), EDITOR-2,
-  PICKAPPLY-5 e WINDOWS-1 (medi), ALTRUI-10 e RESTOREFILE-14 (bassi), con CINQUEB-5 (fase 5), WINDOWS-2 (fase 11) e le strade delicate dei casi 4 e 5 dei
+  PICKAPPLY-5 e WINDOWS-1 (medi), ALTRUI-10 e RESTOREFILE-14 (bassi), con CINQUEB-5 (fase 5), WINDOWS-2 (tolto dalla fase 11) e le strade delicate dei casi 4 e 5 dei
   [difetti di altri client](reviews/DIFETTI_DI_ALTRI_CLIENT_2026-12.md). Il repository è pubblico: qui ci sono solo i numeri, i
   dettagli e le correzioni proposte sono sul nodo Linux, fuori dal repository. Un lavoro suo, prima della 1.0. **Fatto
   quando** ognuno è corretto, con un test che entra nel repository dopo l'uscita della release che lo corregge, e la sua

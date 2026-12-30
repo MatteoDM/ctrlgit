@@ -590,7 +590,7 @@ impl CtrlGitApp {
             *next_open_repo = Some(parent.root.clone());
         }
         if !on_top && ui.input(|i| i.key_pressed(egui::Key::F5)) {
-            self.refresh_state();
+            self.refresh_asked();
         }
         // Esc with a menu or a list open closes just that (egui does it).
         let popup_open = egui::Popup::is_any_open(&ctx);

@@ -237,7 +237,7 @@ pub fn parse_status(output: &str) -> WorkingState {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ParsedRefs {
     pub branches: Vec<Branch>,
     pub remote_branches: Vec<NamedRef>,
@@ -1166,28 +1166,37 @@ fn apply_submodule_config(
 /// read (without a git process, for `in_process_only`). `-z`: a key and its value split by a
 /// newline, so a name with a space (`git submodule add <url> "Third Party/x"`) stays whole.
 pub(crate) fn gitmodules_listing(root: &str, in_process_only: bool) -> Option<String> {
-    let in_process = crate::git::inproc::enabled()
+    if in_process_only {
+        return gitmodules_in_process(root);
+    }
+    gitmodules_read(root).ok()
+}
+
+fn gitmodules_in_process(root: &str) -> Option<String> {
+    crate::git::inproc::enabled()
         .then(|| {
             crate::git::inproc_state::gitmodules_output(root)
                 .inspect_err(|e| log::debug!("in-process .gitmodules read fell back to git: {e}"))
                 .ok()
         })
-        .flatten();
-    if in_process.is_some() || in_process_only {
-        return in_process;
+        .flatten()
+}
+
+/// The `submodule.*` entries of `.gitmodules`, or what git says of a file it can't read (the marks of
+/// a conflict in it); a file with none of them is an answer.
+fn gitmodules_read(root: &str) -> crate::error::AppResult<String> {
+    if let Some(listing) = gitmodules_in_process(root) {
+        return Ok(listing);
     }
-    crate::git::exec::git_exec(
-        root,
-        &[
-            "config",
-            "-z",
-            "--file",
-            ".gitmodules",
-            "--get-regexp",
-            "^submodule\\.",
-        ],
-    )
-    .ok()
+    let args = [
+        "config",
+        "-z",
+        "--file",
+        ".gitmodules",
+        "--get-regexp",
+        "^submodule\\.",
+    ];
+    crate::git::exec::git_exec(root, &args).or_else(crate::unread::none_found)
 }
 
 /// The `(key, value)` entries of a `git config -z --get-regexp` listing; a key set without a
@@ -1467,7 +1476,13 @@ pub fn read_submodules(
     look_inside: bool,
     known: Option<&HashMap<String, String>>,
 ) -> Vec<Submodule> {
-    read_submodules_and_unlisted(root, working, look_inside, known).0
+    match read_submodules_and_unlisted(root, working, look_inside, known) {
+        Ok((submodules, _)) => submodules,
+        Err(error) => {
+            log::warn!("the submodules of {root} not read: {error}");
+            Vec::new()
+        }
+    }
 }
 
 /// [`read_submodules`], and the paths `.gitmodules` declares that it leaves out for having no
@@ -1479,20 +1494,20 @@ pub(crate) fn read_submodules_and_unlisted(
     working: &WorkingState,
     look_inside: bool,
     known: Option<&HashMap<String, String>>,
-) -> (Vec<Submodule>, Vec<String>) {
+) -> crate::error::AppResult<(Vec<Submodule>, Vec<String>)> {
     use std::path::Path;
     if !Path::new(root).join(".gitmodules").exists() {
-        return (Vec::new(), Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
 
     // Every full refresh reads these: in process when possible, a `git` process costs a
     // second on some Windows machines.
     let in_process = crate::git::inproc::enabled();
-    let config_out = gitmodules_listing(root, false).unwrap_or_default();
+    let config_out = gitmodules_read(root)?;
 
     let mut declared = parse_gitmodules_output(&config_out);
     if declared.is_empty() {
-        return (Vec::new(), Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     // What `git status` looks at: `submodule.<name>.ignore`, else `diff.ignoreSubmodules`, and
     // no untracked files when the parent hides them.
@@ -1728,7 +1743,7 @@ pub(crate) fn read_submodules_and_unlisted(
     });
 
     result.sort_by(|a, b| a.path.cmp(&b.path));
-    (result, unlisted)
+    Ok((result, unlisted))
 }
 
 /// Where a submodule is checked out, and how far from the commit its parent records.

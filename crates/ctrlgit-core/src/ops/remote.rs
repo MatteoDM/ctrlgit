@@ -894,6 +894,8 @@ fn run_pull(
     (pruning, auto_prune): (&Pruning, bool),
 ) -> AppResult<NotEntered> {
     refuse_during_an_operation(root, "pull")?;
+    // Before the fetch: with it damaged nothing can be merged into the branch.
+    commit_checked_out(root, "Nothing was pulled")?;
     let top = Path::new(root);
     // A pull that merges what git may refuse, at the cost of files here, is looked at too once
     // fetched (`ops::refused_merge`).

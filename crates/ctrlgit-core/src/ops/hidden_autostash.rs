@@ -135,6 +135,9 @@ pub(crate) fn with_the_changes_back<T>(
     target: &str,
     run: impl FnOnce() -> AppResult<T>,
 ) -> AppResult<T> {
+    // With the branch's file damaged git writes the files, then fails to move it, and they stay as
+    // changes. A new branch, with no commit, is merged into as git does.
+    crate::git::head::commit_checked_out(root, &format!("Nothing was {not_done}"))?;
     refuse_over_changes_set_aside(root, not_done)?;
     let was_at = super::checked_out(root).tip;
     run().map_err(|error| bring_back(root, error, Some((done, was_at)), Some(target)))

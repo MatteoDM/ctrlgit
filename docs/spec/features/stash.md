@@ -70,7 +70,8 @@ section of the sidebar, each with the menu of what can be done to it.
   of the sidebar (`stash.drop`); `Esc` drops the picks.
 - **Reads**: the stash list with the repository's state, on the refresh's thread: in-process from the reflog of
   `refs/stash` (`git::inproc_state::stash_output`), else `git stash list -z --format=<STASH_FORMAT>`, parsed by
-  `git::parse::parse_stashes`. Nothing is read per frame.
+  `git::parse::parse_stashes`. Nothing is read per frame. With the file of `refs/stash` damaged git lists nothing and says
+  nothing: *Can't read the stashes* (`repo.unread-part`).
 - **After**: opened with a checkout's autostash first in the list (CtrlGit was closed before it applied it again), the
   status bar names it once: *A stash CtrlGit made for a checkout is still in the list, …: if your changes of then are not
   in the files, apply it*.
@@ -195,7 +196,8 @@ or from the Stash Changes dialog with a message and the choice of including the 
 - **Settings**: `ctrlgit.scm.stashButtons` (*Show Stash and Pop*: the **Stash** and **Pop** buttons),
   `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.show`, `stash.save-staged`, `stash.save-files`, `stash.pop`.
-- **Tested by**: `crates/ctrlgit-core/tests/operation_in_progress.rs::stash_save__is_refused_at_a_reword_in_conflict_at_the_root`,
+- **Tested by**: `crates/ctrlgit-core/tests/reftable.rs::stash_save__in_a_reftable_repository_is_done_and_listed`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::stash_save__is_refused_at_a_reword_in_conflict_at_the_root`,
   `crates/ctrlgit-core/tests/operation_in_progress.rs::stash_save__runs_at_an_edit_stop_and_the_rebase_goes_on`,
   `crates/ctrlgit-core/tests/operation_in_progress.rs::stash_save__puts_the_rest_of_a_split_commit_aside_and_back`,
   `app/e2e_tests/stopped_operation.rs::stash_save__e2e_runs_at_an_edit_stop_and_continue_ends_the_rebase`,

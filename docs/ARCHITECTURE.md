@@ -63,6 +63,7 @@ ctrlgit/
     │   │   │   ├── extensions.rs # Repository extensions (`extensions.*`) CtrlGit does not know, read in process for the guard's question
     │   │   │   ├── gitdir.rs     # A repository's Git directories and the history fingerprint read from files
     │   │   │   ├── head.rs       # Whether the branch checked out has a commit: yes, no, or it could not be read
+    │   │   │   ├── reftable.rs   # The branch checked out and a stopped cherry-pick or revert where references are in tables
     │   │   │   ├── inproc.rs     # In-process reads (gix): status, commit details, file diffs
     │   │   │   ├── inproc_cache.rs # Results of in-process reads that cannot change (by full object id)
     │   │   │   ├── inproc_push.rs # In-process reads of the check before a push: gitlinks the pushed commits change, submodule commits no remote has
@@ -172,6 +173,7 @@ ctrlgit/
         │   │   ├── git_view.rs   # The note on git's out-of-date view and Repair Git's File Status
         │   │   ├── graph_search.rs # Graph search (Ctrl+F) and the path filter
         │   │   ├── graph_tab.rs  # The Graph tab: the inspector and the central view
+        │   │   ├── unread.rs     # The note on what could not be read, and the parts each action goes by
         │   │   ├── hidden_autostash.rs # The note about changes a stopped pull left aside: Put Them in the Stash List
         │   │   ├── half_done.rs  # A checkout stopped halfway by Cancel: Put Back, or Finish Checking Out
         │   │   ├── hooks.rs      # A hook that stopped an operation: its note in line and the retry without it, per repository
@@ -372,6 +374,14 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
   ahead/behind, `stash list`, remotes, identity, bisect refs, and
   `worktree list` when there are no linked worktrees. A refresh after an operation in an ordinary
   repository starts no `git` process (`refresh_ops.rs` checks it).
+- Never, though gitoxide opens the repository (`inproc::only_git_reads`): the references, and what depends on them, where
+  they are in a reftable (`extensions.refStorage`), as it finds none and says there is none; the configuration and the
+  index are still read in process there. And everything in a linked worktree whose `includeIf "gitdir:…"` it takes
+  otherwise than git. The index gitoxide keeps is used only while its file is the same (`inproc::index_of`).
+- **A read that fails is not an empty answer.** Each part of a full refresh gives what it read or why it could not
+  (`src/unread.rs`), listed in `RepoState::unread`; the window puts back what it showed of it
+  (`RepoState::keep_what_was_read`) before it decides anything on the new state. A tick that can't read the status leaves the
+  list as it was (`WorkingSnapshot::unread`). `tests/unread_reads.rs` counts the reads whose failure is dropped.
 - Where each submodule is (`inproc_state::submodule_position`, for the sidebar's `1↑ 2↓`): its HEAD and the commits
   ahead and behind the one recorded, `git -C <path> rev-parse --verify HEAD` and `git rev-list --left-right --count`,
   read only for a submodule that moved or is in conflict, a few at a time (`worker_pool::map`, 8 threads). Left to
@@ -1070,6 +1080,7 @@ per `LatestReader`, a fixed number of Compare readers, one Git action per reposi
 | What happens when a thread answers | `app/messages.rs` |
 | Anything that deletes or rewrites working-tree files | `ops/working_tree_guard.rs`, and only there (`tests/working_tree_rewrites.rs`); the commands that write by another road (`reset --keep`, `apply --3way`, a prune) and the files CtrlGit deletes itself are counted, with what keeps the user's work, in `tests/other_ways_to_lose.rs` |
 | Whether there is a commit yet | `git/head.rs`, and only there (`tests/head_reads.rs`) |
+| What a refresh could not read | `unread.rs` in ctrlgit-core (`RepoState::unread`), said by `app/unread.rs` |
 | Undo and Redo | `ops/undo.rs` (`git-semantics` skill) |
 | A setting | `config.rs` (`AppConfig`), `settings/<section>.rs` (`add-setting` skill) |
 | A file CtrlGit keeps between runs | `config.rs`, `commit_message.rs`, `window_state.rs`, `avatars.rs`, `remote_tags.rs` ([stored data](spec/data.md)) |

@@ -836,15 +836,10 @@ pub struct RepoState {
     pub remote_tag_lists_read: Vec<String>,
     pub stashes: Vec<Stash>,
     pub worktrees: Vec<Worktree>,
-    /// What git said when `git worktree list` failed twice (an unreadable `locked` in
-    /// `.git/worktrees/<name>`): `worktrees` is then empty because it could not be read, not
-    /// because there are none, and the sidebar says so. Read with the state, by the same refresh.
-    #[serde(
-        rename = "worktreesError",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub worktrees_error: Option<String>,
+    /// The parts of this state that could not be read ([`UnreadPart`]), in the order of
+    /// [`RepoPart`]: what they hold is what was shown before, or nothing, never a fact.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<UnreadPart>,
     pub submodules: Vec<Submodule>,
     pub remotes: Vec<String>,
     #[serde(rename = "remoteDetails", default)]
@@ -907,6 +902,60 @@ pub struct RepoState {
     /// The hooks git runs here, read with the state (`hooks::active_hooks_with`).
     #[serde(default)]
     pub hooks: crate::hooks::RepoHooks,
+}
+
+/// A part of the repository the window shows, read by itself by a refresh: when it can't be read, the
+/// others still are ([`RepoState::unread`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum RepoPart {
+    /// The commit checked out, and the branch.
+    Commit,
+    /// The branches, the remote branches and the tags.
+    Branches,
+    History,
+    /// The working tree's status: staged, unstaged, in conflict.
+    Changes,
+    /// The merge, rebase or bisect in progress.
+    Operation,
+    Stashes,
+    Worktrees,
+    Submodules,
+    Remotes,
+    /// What the window shows of git's settings: the name and email, the signature, the hooks.
+    Settings,
+}
+
+impl RepoPart {
+    /// The part in a sentence: "the stashes".
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Commit => "the commit checked out",
+            Self::Branches => "the branches and tags",
+            Self::History => "the history",
+            Self::Changes => "the changes",
+            Self::Operation => "the operation in progress",
+            Self::Stashes => "the stashes",
+            Self::Worktrees => "the worktrees",
+            Self::Submodules => "the submodules",
+            Self::Remotes => "the remotes",
+            Self::Settings => "Git's settings",
+        }
+    }
+}
+
+/// A part of the repository that could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnreadPart {
+    pub part: RepoPart,
+    /// Why, in git's words or CtrlGit's.
+    pub why: String,
+    /// The branches git leaves out of the list because it can't read them, by full name: the others
+    /// were read. Empty when the whole part could not be.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only: Vec<String>,
+    /// The part is shown as it was when it was last read ([`RepoState::keep_what_was_read`]).
+    #[serde(default)]
+    pub kept: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

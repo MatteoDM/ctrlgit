@@ -17,7 +17,7 @@ use ctrlgit_core::repo::{
     load_more_history, refresh_repo_state_until,
 };
 use ctrlgit_core::types::{
-    CommitDetail, DiffSource, FileChange, FileHistoryStart, Filter, RepoState, Row, Scope,
+    CommitDetail, DiffSource, FileChange, FileHistoryStart, Filter, RepoPart, RepoState, Row, Scope,
 };
 use ctrlgit_core::watcher::{WatcherHandle, start_watcher};
 use std::collections::{HashMap, HashSet};
@@ -1164,6 +1164,8 @@ pub struct CtrlGitApp {
     /// The repository whose note on git's out-of-date view was dismissed, until it is found
     /// out of date again (`git_view.rs`).
     git_view_note_dismissed: Option<String>,
+    /// The note on the parts that can't be read, dismissed: its repository, and what it said.
+    unread_note_dismissed: Option<(String, Vec<ctrlgit_core::types::UnreadPart>)>,
     /// Receives what git and ssh ask (credentials, passphrases, unknown hosts).
     askpass: Option<ctrlgit_core::askpass::AskpassServer>,
     /// The question on screen.
@@ -1892,6 +1894,7 @@ impl CtrlGitApp {
             git_check: git_check::GitCheck::default(),
             large_repo: large_repo::LargeRepo::default(),
             git_view_note_dismissed: None,
+            unread_note_dismissed: None,
             graph_columns_unsaved: false,
             diff_collapse_unchanged,
             window_focused: true,
@@ -3021,6 +3024,9 @@ impl CtrlGitApp {
 
     /// Runs an irreversible action, asking first unless its confirmation is turned off in Settings.
     fn request_destructive(&mut self, action: DestructiveAction) {
+        if self.refused_unread(unread::of_destructive_action(&action)) {
+            return;
+        }
         // A submodule listed only for the work inside it: discarding it is discarding that
         // work, which *Discard Submodule Changes* shows before it goes. So is one at another
         // commit that a discard of files would leave there (moving it would cost its work), as
@@ -3629,10 +3635,12 @@ impl CtrlGitApp {
                         .repo_state
                         .as_ref()
                         .is_some_and(|repo| repo.own_changes() > 0);
-                    let no_stash = self
-                        .repo_state
-                        .as_ref()
-                        .and_then(crate::branch_menu::stash_off);
+                    let unread = why(PaletteCommand::StashSave)
+                        .filter(|_| !sync.unread.is_empty())
+                        .map(str::to_string);
+                    let no_stash = unread.or_else(|| {
+                        (self.repo_state.as_ref()).and_then(crate::branch_menu::stash_off)
+                    });
                     let can_stash = changes_exist && no_stash.is_none();
                     let stash_button = toolbar_button(ui, Codicon::Stash, "Stash", can_stash, compact)
                         .on_hover_text(match no_stash {
@@ -3674,12 +3682,15 @@ impl CtrlGitApp {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    let has_stashes = !stashes.is_empty();
+                    let pop_off = why(PaletteCommand::StashPop).filter(|_| !sync.unread.is_empty());
+                    let has_stashes = !stashes.is_empty() && pop_off.is_none();
                     let pop_button = toolbar_button(ui, Codicon::StashPop, "Pop", has_stashes, compact)
-                        .on_hover_text(if has_stashes {
-                            "Apply and remove the latest stash (right-click to pick one)"
-                        } else {
-                            "No stashes saved"
+                        .on_hover_text(match pop_off {
+                            Some(why) => why,
+                            None if has_stashes => {
+                                "Apply and remove the latest stash (right-click to pick one)"
+                            }
+                            None => "No stashes saved",
                         });
                     crate::popup::window_sized_context_menu(&pop_button, "toolbar-pop", |ui| {
                         ui.label(
@@ -3695,9 +3706,7 @@ impl CtrlGitApp {
                         }
                     });
                     if pop_button.clicked() {
-                        self.run_git_action_async("Pop stash", |root| {
-                            stash_pop(&root, "stash@{0}").map_err(|error| error.to_string())
-                        });
+                        self.pop_latest_stash();
                     }
                 }
 
@@ -3791,12 +3800,18 @@ impl CtrlGitApp {
     }
 
     fn run_undo(&mut self) {
+        if self.refused_unread(unread::of_command(PaletteCommand::Undo)) {
+            return;
+        }
         self.queue_local_job("Undoing", Some(JobFollowUp::Undone), |root| {
             undo(root).map_err(|error| failed("Undo failed", error))
         });
     }
 
     fn run_redo(&mut self) {
+        if self.refused_unread(unread::of_command(PaletteCommand::Redo)) {
+            return;
+        }
         self.queue_local_job("Redoing", None, |root| {
             redo(root).map_err(|error| failed("Redo failed", error))
         });
@@ -8423,6 +8438,10 @@ mod shortcuts;
 mod status_bar;
 mod tabs;
 mod top_bar;
+mod unread;
+pub(crate) use unread::{
+    MOVES, cannot_read, of_command as unread_parts_of_command, off_for as off_for_unread,
+};
 mod update_check;
 mod working_changes;
 pub use prompt_modal::*;

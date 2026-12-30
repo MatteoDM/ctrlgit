@@ -365,6 +365,9 @@ impl CtrlGitApp {
         first: SubmodulesFirst,
         on_branch: Option<String>,
     ) -> bool {
+        if self.refused_unread(super::unread::of_command(PaletteCommand::Push)) {
+            return false;
+        }
         let off = self.push_without_hooks_next.take();
         let on_branch = off
             .as_ref()

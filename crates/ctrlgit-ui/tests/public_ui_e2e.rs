@@ -363,6 +363,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
                 ui,
                 node,
                 None,
+                None,
                 &mut selected_files,
                 &mut last_clicked,
                 std::slice::from_ref(&file),
