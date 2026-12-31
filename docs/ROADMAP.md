@@ -658,7 +658,7 @@ Tra parentesi, i client che ce l'hanno.
   - *Accettato com'è*: le righe caricate restano finché la scheda è aperta, e tornando su una scheda scorsa in basso si
     rileggono (circa 3 s, come oggi); un autore molto frequente si cerca più lentamente di oggi, perché si contano tutti i
     trovati (stimato); i repository che legge git (*shallow*, grafts, replace, SHA-256, *reftable*) non guadagnano velocità
-    nella ricerca; il kernel intero resta lento, circa 140 s per arrivare in fondo: è l'opzione 4 dell'analisi, dopo la 1.0.
+    nella ricerca; il kernel intero resta lento, circa 140 s per arrivare in fondo dopo i sei passi (oggi 314, misurato il 31/12/2026): è l'opzione 4 dell'analisi, dopo la 1.0.
 
   1. ✅ **La ricerca corretta**: fatta il 28/12/2026 ([studio](reviews/STUDIO_RICERCA_0.36.md), con *com'è andata*). La regola è
      nelle schede `graph.find` e `graph.filter-search` e in un posto solo del nucleo (`commit_search.rs`), che il passo 2 riusa.
@@ -684,6 +684,11 @@ Tra parentesi, i client che ce l'hanno.
      - su Linux il processo tiene per sé parte della memoria usata cercando (circa 100–170 MB in più a 300 000 commit), anche se l'app l'ha
        liberata. **Fatto quando** dopo la ricerca torna al sistema, o una misura su Windows dice che lì non succede e resta così. **S**;
      - `↑` dal primo trovato va all'ultimo **elencato**, non all'ultimo trovato. **Fatto quando** ci va, o lo dice. **S**;
+     - **nella 0.37, con il passo 4** (Matteo, 31/12/2026): un commit cercato dal suo **codice** nell'imbuto arriva quando la ricerca passa da lì: 9 s sul kernel (31/12/2026), mentre git lo
+       trova subito. **Fatto quando** il commit che il codice nomina, se è nel grafo, è il primo trovato entro 0,1 s, e il conteggio è lo
+       stesso. **S**;
+     - **nella 0.37, con il passo 4** (Matteo, 31/12/2026): il menu di un commit trovato, vecchio e non caricato, offre *Fast-forward '<ramo>' to this commit* anche quando il ramo lo ha già
+       (`GraphState::is_ancestor` non lo sa): non farebbe niente. **Fatto quando** non lo offre. **S**;
      - un salto vicino (fino a 50 000 righe) carica le righe sopra, e da lì ogni azione costa di più (0,4 s a 50 000, misura
        dell'analisi). **Fatto quando**, dopo il passo 4, la soglia è rivista con la misura nuova. **S**.
   3. ✅ **La prova sul grafo mostrato** (condizione obbligatoria, decisa da Matteo il 23/12/2026: i passi 4, 5 e 6 non si uniscono
@@ -723,6 +728,9 @@ Tra parentesi, i client che ce l'hanno.
        puntatori;
      - *File precedente / seguente* non copia più tutte le righe sul thread della finestra (`app.rs` clona tutto `RepoState`:
        basta `working`);
+     - **la vista non scivola**: con il grafo scorso in basso, i commit nuovi che arrivano in cima non spostano le righe che si guardano
+       (oggi scendono di altrettante righe; l'elenco dell'imbuto resta già fermo). Visto nella finestra vera il
+       31/12/2026; Matteo lo vuole nella 0.37;
      - *misura*, con 300 359 commit caricati: dal secondo stage entro 0,15 s su Linux e 0,25 su Windows; la prima azione dopo
        aver scorso e un commit entro 1,8 e 2,1 s; memoria dopo un commit entro 350 MB. Con la sola prima pagina uno stage e un
        commit non superano di oltre il 20 % i tempi di oggi (8 e 11–23 ms).

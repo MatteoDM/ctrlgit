@@ -26,6 +26,8 @@ fn few(repo: &Path) -> Driver {
         ..test_config()
     };
     let mut d = Driver::open_with_config(repo, config);
+    // One the watcher asks for late has the pages of a jump read with it, not on their own.
+    d.only_refreshes_asked_for();
     d.settle();
     assert_eq!(rows(&d), 50);
     d
@@ -485,11 +487,18 @@ fn graph_load_more__a_stash_dropped_during_the_jump_to_it_is_let_go() {
             fs::write(repo.join("new.txt"), "x\n").expect("write");
             let stash = hash_of(&repo, "stash@{0}");
             let mut d = few(&repo);
+            // Held until the stash is seen gone: they end the jump.
+            let pages = std::mem::replace(&mut d.app.more_commits_rx, crossbeam_channel::never());
             d.app.show_in_graph(stash.clone());
             assert!(d.app.graph_jump.is_some(), "its base is not loaded");
             d.run_until("the pages up to it", |app| app.more_commits_epoch.is_some());
             git(&repo, &["stash", "drop", "-q"]);
-            refresh(&mut d);
+            d.app.refresh_state();
+            d.run_until("the stash gone", |app| {
+                let repo = app.repo_state.as_ref();
+                !app.is_refreshing && repo.is_some_and(|repo| repo.stashes.is_empty())
+            });
+            d.app.more_commits_rx = pages;
             d.run_until("the end of the jump", |app| app.graph_jump.is_none());
             all_read(&mut d);
             assert!(!d.app.selected_hashes.contains(&stash));
@@ -505,6 +514,8 @@ fn history_moves_under_a_jump(area: &Path, asked: bool, meanwhile: fn(&mut Drive
     fs::create_dir_all(&area).expect("create");
     let (repo, mut d) = opened(&area);
     let near = hash_of(&repo, "main~150");
+    // Before they are asked for: they can come in the frame that asks.
+    let pages = std::mem::replace(&mut d.app.more_commits_rx, crossbeam_channel::never());
     match asked {
         true => d.app.show_in_graph(near),
         false => d.app.select_commit(near),
@@ -513,7 +524,6 @@ fn history_moves_under_a_jump(area: &Path, asked: bool, meanwhile: fn(&mut Drive
         app.more_commits_epoch.is_some()
     });
     assert!(d.app.graph_jump.is_some(), "it is not loaded");
-    let pages = std::mem::replace(&mut d.app.more_commits_rx, crossbeam_channel::never());
     meanwhile(&mut d);
     let new = ["commit", "-q", "--allow-empty", "-m", "in a terminal"];
     git(&repo, &new);
