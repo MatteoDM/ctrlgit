@@ -262,7 +262,7 @@ per iscritto.
 
 ## Che cosa resta fuori
 
-- **Confine di sicurezza** (3 medi, più le voci dell'altra lettura): un lavoro suo, da fare prima della 1.0. Un altro è
+- **Confine di sicurezza** (3 medi, più le voci dell'altra lettura): un lavoro suo, dopo le fasi 12–16 ([`docs/ROADMAP.md`](../ROADMAP.md), *L'ordine del lavoro*). Un altro è
   già corretto nella 0.35. I dettagli non sono nel repository.
 - **Riscritture che toccano altri rami** (3): prima la regola, con la skill `git-semantics`.
 - **Codifica dei messaggi di commit** (4): messaggi in vecchie codifiche, e le righe che iniziano con `#` nelle note di un tag.

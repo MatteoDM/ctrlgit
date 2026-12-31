@@ -92,6 +92,27 @@ di commit, file, branch e sidebar, le impostazioni di `AppConfig`) è stato conf
 Client H e Client I. Ogni voce qui sotto è stata cercata nel codice e nel `CHANGELOG.md` e non c'è.
 Tra parentesi, i client che ce l'hanno.
 
+### L'ordine del lavoro
+
+Deciso il 31/12/2026: Matteo vuole **chiudere tutte le voci aperte, una dopo l'altra**, senza più un traguardo chiamato «1.0»; l'ordine
+l'ha lasciato alla regia. Più persone usano CtrlGit ogni giorno per lavoro dalla 0.34: per questo ciò che può perdere lavoro viene prima della
+velocità, e un aggiornamento dalla 0.34 deve tenere le impostazioni. Ogni fase è su `main` prima che cominci la seguente. Dove questo documento o
+un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la voce ha qui.
+
+1. **La 0.37**: il passo 5 della storia lunga (la finestra ferma alla prima modifica), poi la rilettura mirata, l'aggiornamento provato
+   dalla 0.34 con le impostazioni di allora, e la release. Il passo 6 non si fa (il motivo è nella sua voce).
+2. **Ciò che si può ancora perdere**: le fasi 6–10 del [piano per radici](reviews/PIANO_PER_RADICI.md). In parallelo, in un ramo che si
+   butta: la prova che un solo elenco leggero regga tutte le viste del grafo, e una prova automatica contro l'azione sul commit sbagliato.
+3. **Il grafo rifatto con il modello a indice** (*Media priorità*), una versione sua, se la prova del punto 2 dice che regge.
+4. **La finestra dice il vero**: le fasi 12–16 del piano per radici.
+5. *Il confine di sicurezza*, *I casi trovati leggendo i difetti di altri client*, e i difetti della caccia rimasti fuori dal piano.
+6. Le milestone M4 e M5: la palette.
+7. Il confronto di tutte le schede con il codice.
+8. Il resto di questo documento: *Media*, poi *Bassa priorità*. Le poche funzioni nuove si chiedono a Matteo una per una.
+9. Le verifiche dal vivo: Windows 10 e 11, gli account veri.
+10. La documentazione e la revisione completa.
+11. In fondo, quattro settimane d'uso senza funzioni nuove.
+
 ### Alta priorità
 
 - [ ] **La 0.35: dipendenze, I6 e I7, release da GitHub Actions** (decisa da Matteo il 21/12/2026; le prove sono in
@@ -603,9 +624,9 @@ Tra parentesi, i client che ce l'hanno.
     sa toglierlo (provato con git da solo; c'era già). Niente è perso, e il messaggio lo dice. **Fatto quando** lo fa CtrlGit, o è rifiutato prima. **S**.
 - [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):
   A2, il resto di ciò che si perde (con i file ignorati: Matteo ha riaperto il 24/12/2026 la decisione del 05/12, si chiede
-  con i nomi e si mette nel Cestino, fase 9), e B, la finestra dice il vero. Prima delle quattro settimane d'uso; ✅ la fase 11
+  con i nomi e si mette nel Cestino, fase 9), e B, la finestra dice il vero. Quando: *L'ordine del lavoro*, punti 2 e 4; ✅ la fase 11
   è fatta il 29/12/2026, nella 0.37 ([studio](reviews/STUDIO_NON_LETTO_0.37.md)), prima dei passi 2–6 della storia lunga. Restano fuori dal piano
-  quindici difetti, elencati lì, da correggere o accettare per iscritto prima della 1.0. **Fatto quando** ogni fase è unita o
+  quindici difetti, elencati lì, da correggere o accettare per iscritto (punto 5). **Fatto quando** ogni fase è unita o
   ha qui il motivo per cui non si fa. **L**.
 - [ ] **I resti della fase 11 del piano per radici** (0.37, trovati lavorando il 29/12/2026, nessuno corretto):
   - la domanda *Trust This Repository?* può dire solo «settings (could not be read)», senza il perché: è una lettura a parte, prima
@@ -625,12 +646,12 @@ Tra parentesi, i client che ce l'hanno.
 - [ ] **Il confine di sicurezza** (25/12/2026): cinque difetti della [caccia](reviews/CACCIA_PERDITE_DATI_0.35.md), EDITOR-2,
   PICKAPPLY-5 e WINDOWS-1 (medi), ALTRUI-10 e RESTOREFILE-14 (bassi), con CINQUEB-5 (fase 5), WINDOWS-2 (tolto dalla fase 11) e le strade delicate dei casi 4 e 5 dei
   [difetti di altri client](reviews/DIFETTI_DI_ALTRI_CLIENT_2026-12.md). Il repository è pubblico: qui ci sono solo i numeri, i
-  dettagli e le correzioni proposte sono sul nodo Linux, fuori dal repository. Un lavoro suo, prima della 1.0. **Fatto
+  dettagli e le correzioni proposte sono sul nodo Linux, fuori dal repository. Un lavoro suo (*L'ordine del lavoro*, punto 5). **Fatto
   quando** ognuno è corretto, con un test che entra nel repository dopo l'uscita della release che lo corregge, e la sua
   scheda torna nel documento della caccia. **M**.
 - [ ] **I casi trovati leggendo i difetti di altri client**
   ([`reviews/DIFETTI_DI_ALTRI_CLIENT_2026-12.md`](reviews/DIFETTI_DI_ALTRI_CLIENT_2026-12.md), 24/12/2026; letti nel codice,
-  non provati). Prima della 1.0, se una fase del piano per radici non li ha già chiusi: 2, 4, 6, 7, 8, 9, 10, 12, 13, 14, 15,
+  non provati). Al punto 5 dell'ordine del lavoro, se una fase del piano per radici non li ha già chiusi: 2, 4, 6, 7, 8, 9, 10, 12, 13, 14, 15,
   il resto del 3 e del 5, e l'**11**, i segreti (il controllo prima dell'AI che con certe impostazioni non vede niente, e il
   token di un clone mostrato in *Messages*; S, proposto per la 0.35 e non scelto). Con loro tre cose piccole e frequenti: i
   pulsanti di *Reword Commit* fuori dallo schermo con un messaggio lungo, il *Pull* proposto dopo un primo push rifiutato che
@@ -644,7 +665,7 @@ Tra parentesi, i client che ce l'hanno.
   prove in [`reviews/ANALISI_F1_F6.md`](reviews/ANALISI_F1_F6.md), sezioni 2.4, 3 e 8). Sei passi, in quest'ordine; ognuno sta in piedi da solo, e si tolgono dall'ultimo. Se il tempo non basta, si rimanda per primo
   il 6. I codici D1–D33 sono i difetti dell'[inventario](reviews/ANALISI_F1_F6_dati/inventario.md), parte (e). Le soglie le
   propone questa voce, con un margine sulle misure dell'analisi; il limite di 50 ms per fotogramma è quello dell'analisi.
-  Prototipi e benchmark sono in `~/.cache/ctrlgit-review/storia-f1f6/`: restano finché il passo 6 non è fatto.
+  Prototipi e benchmark sono in `~/.cache/ctrlgit-review/storia-f1f6/`: restano finché il modello a indice non è fatto o scartato.
 
   **Che cosa si accetta che peggiori, e che cosa no** (Matteo, 29/12/2026; numeri del prototipo, a 300 000 commit caricati).
   Se il codice vero supera uno di questi limiti ci si ferma e si chiede a lui, non si sposta il limite.
@@ -658,7 +679,7 @@ Tra parentesi, i client che ce l'hanno.
   - *Accettato com'è*: le righe caricate restano finché la scheda è aperta, e tornando su una scheda scorsa in basso si
     rileggono (circa 3 s, come oggi); un autore molto frequente si cerca più lentamente di oggi, perché si contano tutti i
     trovati (stimato); i repository che legge git (*shallow*, grafts, replace, SHA-256, *reftable*) non guadagnano velocità
-    nella ricerca; il kernel intero resta lento, circa 140 s per arrivare in fondo dopo i sei passi (oggi 314, misurato il 31/12/2026): è l'opzione 4 dell'analisi, dopo la 1.0.
+    nella ricerca; il kernel intero resta lento, 314 s per arrivare in fondo (misurato il 31/12/2026; circa 140 stimati con il passo 6): lo risolve il modello a indice, opzione 4 dell'analisi (*L'ordine del lavoro*, punto 3).
 
   1. ✅ **La ricerca corretta**: fatta il 28/12/2026 ([studio](reviews/STUDIO_RICERCA_0.36.md), con *com'è andata*). La regola è
      nelle schede `graph.find` e `graph.filter-search` e in un posto solo del nucleo (`commit_search.rs`), che il passo 2 riusa.
@@ -722,7 +743,7 @@ Tra parentesi, i client che ce l'hanno.
      Resta:
      - sul **kernel intero** (1 510 634 commit caricati) un commit costa ancora 18 s, da 36: quasi tutto è disporre le linee, su un thread a
        parte. **Fatto quando** le linee si rifanno solo dove cambiano, o è scritto qui che arriva con l'ordine calcolato (opzione 4 dell'analisi,
-       dopo la 1.0). **M**;
+       punto 3 dell'ordine del lavoro). **M**;
      - un commit **rovinato sul disco** dopo che le sue righe sono state lette si vede solo con *F5*: accettato nello studio, *F5* lo dice.
   5. **La finestra ferma alla prima modifica** (S; dopo il passo 4). Oggi, quando la riga delle modifiche compare o sparisce
      in un aggiornamento leggero, `update_cache` (`graph/canvas.rs`) rifà tutte le linee sul thread della finestra: 64 ms a
@@ -738,10 +759,11 @@ Tra parentesi, i client che ce l'hanno.
        1,4 s su Linux e 1,6 su Windows (oggi 1,1 e 1,2–1,3, a finestra bloccata), subito se l'alternativa regge;
      - un test controlla che le linee non si rifacciano sul thread della finestra, e uno che il menu di un commit guardi solo i
        suoi genitori (D18).
-  6. **Le pagine che crescono** (S; dopo il passo 4; **la prima da rimandare**). Una pagina raddoppia, da 500 a 16 000
+  6. **Le pagine che crescono**: **tolto dalla 0.37** (31/12/2026). Il modello a indice, che ora viene subito dopo ciò che si può perdere, toglie
+     le pagine: questo lavoro si butterebbe. Torna solo se la prova dice che un elenco solo non regge tutte le viste. Com'era (S). Una pagina raddoppia, da 500 a 16 000
      righe, solo mentre si scorre di continuo, e chi la legge sveglia la finestra. *Fine* premuto a 300 000 commit: 21,6 →
      3,6–3,9 s su Linux, 25,8–26,0 → 4,5 su Windows. Difetto: D23, le riletture intere per le date invertite: con pagine più
-     grandi sono meno, a toglierle è l'ordine calcolato, dopo la 1.0. **Rischi**: più righe caricate, e da lì ogni commit
+     grandi sono meno, a toglierle è l'ordine calcolato (opzione 4). **Rischi**: più righe caricate, e da lì ogni commit
      costa di più; 12 punti in silenzio; il fotogramma di una pagina su Windows passa da 32 a 38 ms, 43 con *Find* aperto;
      una pagina dura di più di oggi, e un clic nel mezzo aspetta. **Fatto quando**:
      - la prova intera non trova grafi sbagliati su Linux e su Windows, e fallisce se si aggiunge una pagina arrivata tardi;
@@ -755,7 +777,7 @@ Tra parentesi, i client che ce l'hanno.
        ritrova quello di prima.
 
   **Non misurato** in tutti i passi: Windows con un antivirus acceso, macOS, Chromium. **Fatto quando** i passi 1–5 sono uniti
-  con i loro «Fatto quando», e il 6 è unito o rimandato qui con il motivo. **L**.
+  con i loro «Fatto quando» (il 6 è rimandato, con il motivo). **L**.
 
 - [ ] **Le firme del grafo lette con `git` sul runner Windows di GitHub** (21/12/2026, trovato correggendo il test
   instabile `e2e_a_repository_that_no_longer_exists_is_forgotten` per la 0.34.1): lì `inproc::signed_commits` ha
@@ -1716,7 +1738,7 @@ Repository enormi (dal piano Bitbucket, PR e repository enormi):
     *La storia lunga*).
     Insieme fanno il kernel in 46 s nel benchmark, non nei 25–35 stimati, ma a 300 000 commit nella finestra vera si sentono
     poco (dal 6 al 21 % secondo il gesto).
-  - **Dopo la 1.0, il modello a indice: F1 e F3–F6 insieme, al posto del modello di oggi e non accanto.** In memoria resta
+  - **Il modello a indice: F1 e F3–F6 insieme, al posto del modello di oggi e non accanto** (*L'ordine del lavoro*, punto 3). In memoria resta
     l'ossatura della storia (codice, genitori, data) e il testo si legge per le righe in vista. Stime dai pezzi misurati, sul
     kernel: *Fine* in circa 2 s e circa 0,2 GB; senza il commit-graph 18–19 s in più a ogni apertura. Costo: 138 punti del
     codice su 152 (F3 da sola 117, non i circa 60 di prima), 97 dei quali possono sbagliare senza dare errore. L'ordine delle

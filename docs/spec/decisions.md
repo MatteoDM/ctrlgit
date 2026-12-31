@@ -667,6 +667,23 @@ Cost: on the kernel the whole answer takes as long as git's. Two engines are kep
 
 *Step 2 of the long history (0.37), 30/12/2026; the prototype's numbers are in `docs/reviews/ANALISI_F1_F6.md`, 3.3.*
 
+## D37 — No version called 1.0: every open item is closed, in one order, and losses come before speed
+
+The work no longer aims at a 1.0 with ten criteria. Every open item of `docs/ROADMAP.md` is closed one after the other, in the order
+of its section *L'ordine del lavoro*: what can still lose work, then the graph with an index of the whole history, then the rest;
+four weeks of use with no new feature come at the very end.
+
+Why: people use CtrlGit every day at work already (since 0.34), so a number promises them nothing, and a loss costs them more than a
+slow scroll through a million commits.
+
+Rejected: stopping at the ten criteria and leaving the lower priorities for later; pages that grow (step 6 of the long history) before the
+index, which removes the pages.
+
+Cost: no date. Until the index, reaching the last commit of the Linux kernel takes 314 s (measured on 31/12/2026). Where a document says
+*criterion N of the 1.0*, the criterion holds as a measure of quality; what D19 says of macOS and of signing holds.
+
+*Matteo, 31/12/2026; the order was left to the session that directs the work.*
+
 ## Open questions
 
 - **Q1** — Why is every HTTP request a `curl` process rather than a Rust HTTP client in the process? Each request pays

@@ -1,5 +1,8 @@
 # Proposta: i criteri della 1.0
 
+**Superata il 31/12/2026 come traguardo** (decisione D37): Matteo non vuole più un «1.0», ma chiudere tutte le voci aperte, una dopo l'altra; l'ordine è in
+[`docs/ROADMAP.md`](../ROADMAP.md), *L'ordine del lavoro*. I criteri restano la misura della qualità, dove altri documenti li citano.
+
 Proposta del 07/12/2026, dopo la v0.30.0; decisa con Matteo il 07 e l'08/12/2026 (le due sezioni delle
 decisioni in fondo). Oggi la roadmap ha 122 voci aperte (2 di
 *Alta priorità*, 31 di *Media*, 46 di *Bassa*, 29 verifiche dal vivo, 14 di test e infrastruttura) e nessun
