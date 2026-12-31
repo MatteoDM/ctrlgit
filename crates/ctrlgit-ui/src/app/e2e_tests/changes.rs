@@ -1011,6 +1011,7 @@ fn commit_create__a_refresh_in_the_middle_still_selects_the_new_commit() {
                     operation_detail: None,
                     stash_applied: None,
                     submodules: None,
+                    worktrees: None,
                     unread: Vec::new(),
                 };
                 ctrlgit_core::repo::RefreshOutcome::Working(snapshot)

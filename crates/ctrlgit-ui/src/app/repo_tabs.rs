@@ -1259,6 +1259,7 @@ impl CtrlGitApp {
         } else {
             let root = path.clone();
             let limit = self.commit_limit;
+            self.refresh_limit = limit;
             let config = self.config.clone();
             let refresh_tx = self.refresh_tx.clone();
             let filter = self.history_filter();

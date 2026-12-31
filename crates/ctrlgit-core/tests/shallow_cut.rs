@@ -393,3 +393,26 @@ fn rebase_interactive__onto_another_branch_the_commit_at_the_cut_can_only_be_dro
     assert!(!clone.0.join("f1.txt").exists());
     assert_eq!(clone.subjects()[..2], ["mine", "without f1"]);
 }
+
+/// A shallow clone completed in a terminal, with no reference moved: the refresh sees it by itself,
+/// and a page asked meanwhile reads the history again. It went on counting from the rows of the
+/// clone in a history with others among them: some commits came twice, and as many never.
+#[test]
+fn graph_load_more__a_clone_completed_in_a_terminal_is_read_again() {
+    use ctrlgit_core::repo::{HistoryPage, RefreshOutcome, load_more_history, refresh_repo_state};
+    let area = Area::new();
+    let clone = area.clone(12, 8);
+    let config = ctrlgit_core::config::CtrlGitConfig::default();
+    let read = |cursor| refresh_repo_state(clone.root(), 4, None, None, &config, cursor);
+    let (RefreshOutcome::Full(mut state), cursor) = read(None).expect("read the clone") else {
+        panic!("the first read is of everything");
+    };
+    let page = state.history.take().expect("more rows to load");
+    git(&clone.0, &["fetch", "-q", "--unshallow", "--no-tags"]);
+    assert!(matches!(
+        load_more_history(clone.root(), page, 4),
+        HistoryPage::Reload
+    ));
+    let (again, _) = read(Some(&cursor)).expect("read again");
+    assert!(matches!(again, RefreshOutcome::Full(_)), "{again:?}");
+}

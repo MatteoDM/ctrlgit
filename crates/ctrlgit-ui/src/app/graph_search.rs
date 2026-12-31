@@ -332,6 +332,8 @@ impl CtrlGitApp {
             if search.is_some_and(|search| search.is_for(wanted.as_ref()) && !search.failed()) {
                 return;
             }
+            // Nor on its way to a commit, from the search before: none moves the graph later.
+            self.forget_the_jump();
             self.graph_funnel.reach = None;
             self.graph_funnel.listed_before = 0;
             self.graph_funnel.pick = Some(PickFound {

@@ -649,7 +649,8 @@ Tra parentesi, i client che ce l'hanno.
   **Che cosa si accetta che peggiori, e che cosa no** (Matteo, 29/12/2026; numeri del prototipo, a 300 000 commit caricati).
   Se il codice vero supera uno di questi limiti ci si ferma e si chiede a lui, non si sposta il limite.
   - *Mai*: un grafo sbagliato (passo 3), una ricerca che trova commit diversi da git o non li conta tutti, la selezione che
-    salta dopo uno stage, F5 che non rilegge, un ordine diverso da quello di oggi (tranne le date prima del 1970, D26).
+    salta dopo uno stage, F5 che non rilegge, un ordine diverso da quello di oggi (tranne le date prima del 1970, D26, e i commit
+    dello stesso secondo con rami nascosti dove legge git: accettati da Matteo il 30/12/2026).
   - *Accettato, entro il limite*: la prima modifica di un file e l'elenco dei file appaiono dopo 1,2 s senza blocco (oggi 1,1
     a finestra bloccata), limite 1,4 s su Linux e 1,6 su Windows; il fotogramma di una pagina su Windows passa da 32 a 38 ms,
     43 con *Find* aperto, limite 50; con la sola prima pagina uno stage e un commit costano al più il 20 % in più; dopo un
@@ -684,43 +685,42 @@ Tra parentesi, i client che ce l'hanno.
        liberata. **Fatto quando** dopo la ricerca torna al sistema, o una misura su Windows dice che lì non succede e resta così. **S**;
      - `↑` dal primo trovato va all'ultimo **elencato**, non all'ultimo trovato. **Fatto quando** ci va, o lo dice. **S**;
      - un salto vicino (fino a 50 000 righe) carica le righe sopra, e da lì ogni azione costa di più (0,4 s a 50 000, misura
-       dell'analisi). **Fatto quando**, dopo il passo 4, la soglia è rivista con la misura nuova. **S**;
-     - un **salto perso** (provato il 30/12/2026 rallentando la pagina): se la storia si muove, per esempio con un commit fatto nel
-       terminale, mentre arrivano le pagine fino al commit scelto, la pagina si scarta. Il commit scelto si deseleziona e il
-       grafo non ci va, senza dirlo; con *Show in Graph* il grafo si apre da quel commit, anche se è vicino. Scegliendolo di
-       nuovo funziona. **Fatto quando**, nel passo 4, il salto riparte dalla storia nuova, con un test per i due casi. **S**.
-  3. **La prova sul grafo mostrato** (S–M; condizione obbligatoria, decisa da Matteo il 23/12/2026: i passi 4, 5 e 6 non si
-     uniscono se trova anche un solo grafo sbagliato, su Linux o su Windows, e ognuno mostra che la prova si accorge del suo
-     guasto tipico). Azioni a caso su storie generate, e il grafo mostrato confrontato con uno riletto da git e ridisegnato da
-     capo, più un controllo che segue le linee da ogni commit ai genitori. Il codice di partenza è in
-     [`prova_grafo.rs`](reviews/ANALISI_F1_F6_dati/prova_grafo.rs) e [`storie.py`](reviews/ANALISI_F1_F6_dati/storie.py), da
-     adattare; copre in parte la voce *Storia a pagine, casi non provati* (sezione 4). **Rischio**: una prova che passa senza
-     guardare. **Fatto quando** una versione ridotta, con semi fissi, gira nella suite su Linux e Windows, e quella intera
-     (almeno 120 storie da 60 azioni, circa 3 minuti in release) si lancia con un comando scritto in `docs/DEVELOPMENT.md`;
-     passano sul codice di allora; coprono anche worktree collegati, cloni *shallow* poi completati, filtro per cartella e una
-     storia di almeno 5 000 commit; e falliscono con i guasti che si possono fare su quel codice: una pagina arrivata tardi
-     aggiunta lo stesso, una riga tolta, un genitore cambiato, le linee di prima tenute. I guasti del riuso si provano nel
-     passo 4.
+       dell'analisi). **Fatto quando**, dopo il passo 4, la soglia è rivista con la misura nuova. **S**.
+  3. ✅ **La prova sul grafo mostrato** (condizione obbligatoria, decisa da Matteo il 23/12/2026: i passi 4, 5 e 6 non si uniscono
+     se trova anche un solo grafo sbagliato, su Linux o su Windows, e ognuno mostra che la prova si accorge del suo guasto tipico):
+     fatta il 31/12/2026 ([studio](reviews/STUDIO_PROVA_GRAFO_0.37.md), con i numeri e che cosa non copre). È in
+     `e2e_tests/graph_shown.rs`; il comando della prova intera è in [`DEVELOPMENT.md`](DEVELOPMENT.md), *The proof of the
+     graph*. I difetti che ha trovato sono **corretti tutti** (scelta di Matteo, 30/12/2026), anche quelli che erano dei passi 4 e 6: D21,
+     D26, il nome di un worktree che si muove, le pagine contate dalle righe, la pagina incrociata con un aggiornamento. La prova non ha
+     più eccezioni per un difetto. Che cosa serve ai passi dopo:
+     - **i guasti nuovi** vanno in `graph_faults.rs`, e il test `graph_lanes__the_proof_sees_every_fault` li prova. Il nucleo non si
+       compila in modalità di test quando si prova l'interfaccia: un guasto nella lettura (le righe di git riusate) va messo dove
+       l'interfaccia la riceve, come `spoil_the_rows`, o con un interruttore nascosto nel nucleo come `set_history_lookahead`;
+     - la prova **conta le linee rifatte sul thread della finestra**: con il passo 5 il numero deve scendere a zero. Il secondo
+       controllo del disegno nasconde ancora quasi tutte le linee vecchie (i numeri sono nello studio);
+     - oltre alle 120 storie si lanciano **almeno 480 storie con semi mai usati**: i casi rari sono usciti solo da lì.
+     Resta:
+     - la prova non copre *reftable*, SHA-256, grafts e `git replace`. **Fatto quando** una parte delle storie li ha, o è scritto qui
+       perché non serve. **S**;
+     - la cartella di un altro worktree cancellata a mano si vede (`missing`) solo alla prima lettura intera o con F5, come prima. **Fatto
+       quando** l'aggiornamento periodico la nota senza guardare la cartella sul thread di ogni giro: su un disco staccato quello
+       sguardo può restare fermo. **S**.
   4. **L'aggiornamento che riusa le righe** (M + M; dopo il passo 3; in più commit: il tipo delle righe, la storia ferma, il
      riuso). Un aggiornamento completo non rilegge i commit che ha già e non ne tiene due copie; quando la storia non si è
      mossa tiene righe e linee come sono. Nel prototipo, a 300 000 righe: dopo un commit e alla prima azione dopo aver
-     scorso 3,1 → 1,5 s, dal secondo stage in poi 3,1 → 0,06 s, memoria 560–610 → 283–332 MB. Difetti: D21 (l'impronta non
-     vede `shallow`) e D26 (un commit datato prima del 1970 è fuori posto: provato). **Rischi**: si riusano righe date da
+     scorso 3,1 → 1,5 s, dal secondo stage in poi 3,1 → 0,06 s, memoria 560–610 → 283–332 MB. D21 e D26 sono
+     già corretti (passo 3). **Rischi**: si riusano righe date da
      git, che ne riscrive i genitori, e mancano commit (senza la protezione la prova dà 456 grafi sbagliati su 1 084); dopo
      uno stage la selezione salta; 25 punti in silenzio. **Fatto quando** la prova intera non trova grafi sbagliati su Linux
      e su Windows, e fallisce se si riusano le righe di git o se si tengono linee vecchie; e, con un test ciascuno:
      - uno stage, anche durante un rebase fermo, tiene la selezione, e dopo *Continue* la selezione segue il commit;
      - **F5** (*Refresh Repository*) rilegge tutto anche a storia ferma;
-     - un **worktree staccato** che cambia commit sposta la sua etichetta;
      - in un repository ***reftable*** un commit fatto da CtrlGit e uno fatto nel terminale compaiono senza F5 (l'impronta di
        oggi non guarda `reftable/`);
      - il ***Performance Report*** misura un'apertura letta davvero, non le righe tenute;
      - **lasciata una scheda** oltre la prima pagina, anche con una lettura in corso, le sue righe non restano in memoria
        (quella ferma alla prima pagina resta pronta, come oggi), e il tetto di ciò che si tiene conta i testi e non solo i
        puntatori;
-     - dopo un `git fetch --unshallow` nel terminale la storia si completa senza F5 (D21);
-     - le storie generate hanno anche date prima del 1970: quei commit stanno dove li mette `git log`, in cima, e per il resto
-       l'ordine è quello di oggi (D26);
      - *File precedente / seguente* non copia più tutte le righe sul thread della finestra (`app.rs` clona tutto `RepoState`:
        basta `working`);
      - *misura*, con 300 359 commit caricati: dal secondo stage entro 0,15 s su Linux e 0,25 su Windows; la prima azione dopo
@@ -751,10 +751,10 @@ Tra parentesi, i client che ce l'hanno.
        due nodi, anche con *Find* aperto;
      - la rotella è provata nella finestra vera, 10 000 righe di seguito: la somma delle soste non è più lunga di oggi e
        nessuna supera 0,5 s;
-     - con un test ciascuno: una pagina e un aggiornamento che si incrociano non tolgono righe; un clic su un commit lontano
-       con una pagina in arrivo non rilegge tutto; un commit fra le righe caricate e il limite si carica (il conto parte dalle
-       righe, non da `commit_limit`); tornando su una scheda la pagina è di 500 righe; una rilettura lunga non azzera la
-       crescita; entrando in un filtro per cartella il limite torna quello iniziale, e uscendo si ritrova quello di prima.
+     - con un test ciascuno (la pagina incrociata con un aggiornamento e il conto che parte dalle righe sono già fatti nel passo 3): un
+       clic su un commit lontano con una pagina in arrivo non rilegge tutto; tornando su una scheda la pagina è di 500 righe; una
+       rilettura lunga non azzera la crescita; entrando in un filtro per cartella il limite torna quello iniziale, e uscendo si
+       ritrova quello di prima.
 
   **Non misurato** in tutti i passi: Windows con un antivirus acceso, macOS, Chromium. **Fatto quando** i passi 1–5 sono uniti
   con i loro «Fatto quando», e il 6 è unito o rimandato qui con il motivo. **L**.
@@ -2970,12 +2970,14 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   (`layout_problems`) confronta solo testo con testo, e `IconHit` ha solo il centro; la
   versione nel piede delle Impostazioni coperta dal bottone della cartella e il nome di una scheda
   tema sotto i pallini (tutti e due corretti) sono stati visti solo negli screenshot.
-- [ ] **Storia a pagine, casi non provati** (review 2026-11-18, sezione 11; era nella sezione 2: sono
-  test da scrivere su Linux): `Reachable` e `Ancestry`
-  contro `git merge-base --is-ancestor` su storie lette a pagine; cloni shallow o con
-  graft con il lookahead (ogni pagina legge 2 000–10 000 commit in più via `git log`); il
-  trascinamento della barra di scorrimento del grafo; reword e rebase di un commit fuori dal
-  branch di HEAD (B16) rifiutati in modo pulito.
+- [ ] **Storia a pagine, casi non provati** (review 2026-11-18, sezione 11; era nella sezione 2: test da scrivere su Linux). La
+  prova sul grafo mostrato (passo 3 di *La storia lunga*) copre i **cloni shallow** letti a pagine, anche completati a metà,
+  confrontati con git riga per riga. Restano:
+  - `Reachable` e `Ancestry` contro `git merge-base --is-ancestor` su storie lette a pagine;
+  - le storie con **graft**, e quanto costa la lettura in anticipo dove legge git (ogni pagina legge 2 000–10 000 commit in più via
+    `git log`): la prova controlla il risultato, non il tempo;
+  - il **trascinamento della barra di scorrimento** del grafo (la prova sposta la vista, non trascina la barra);
+  - reword e rebase di un commit fuori dal branch di HEAD (B16) rifiutati in modo pulito.
 - [ ] **Altri casi non provati** (review 2026-11-18, sezione 11; era nella sezione 2: test da scrivere
   su Linux, la bomba in un container con un limite di memoria): una bomba di decodifica vera
   nell'anteprima Markdown (M21); i menu dei file su un submodule e su una selezione multipla.

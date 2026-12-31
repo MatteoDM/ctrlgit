@@ -66,7 +66,14 @@ branch at once and picks a commit to look at.
   `history_pages.rs::graph_show__rows_are_utf8_whatever_i18n_log_output_encoding_says`,
   `history_pages.rs::graph_show__the_graph_of_a_sha256_repository_is_what_git_log_gives`,
   `crates/ctrlgit-core/src/git/commit_text.rs::graph_show__latin1_bytes_0x80_to_0x9f_are_the_c1_controls_as_iconv_gives_them`,
-  `commit_text.rs::graph_show__the_encoding_header_is_found_as_git_finds_it`.
+  `commit_text.rs::graph_show__the_encoding_header_is_found_as_git_finds_it`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/graph_shown.rs::graph_show__the_graph_drawn_is_the_one_git_gives`,
+  `graph_shown.rs::graph_show__a_clone_completed_and_dates_before_1970_are_drawn_as_git_gives_them`,
+  `graph_shown.rs::graph_show__the_whole_proof_of_the_graph` (by hand),
+  `history_pages.rs::graph_show__a_commit_dated_before_1970_is_where_git_log_puts_it`,
+  `e2e_tests/scrolling.rs::graph_show__a_shorter_list_is_in_view_from_its_first_frame`,
+  `e2e_tests/scrolling.rs::graph_show__commits_stay_where_they_are_as_the_changes_go_near_the_end`,
+  `e2e_tests/scrolling.rs::graph_show__a_tab_is_not_drawn_where_another_was_scrolled`.
 
 Acceptance:
 
@@ -77,6 +84,8 @@ Acceptance:
 - [ ] A commit signed with a trusted key shows the lock with *Verified*.
 - [ ] Opening a repository runs no `git log` when in-process reads are on and no filter is set.
 - [ ] The rows of the graph are the same whether read in-process or with `git log` (same hashes, same order).
+- [ ] A commit dated before 1970 is above all the others, as in `git log`, whoever reads.
+- [ ] Scrolled down 300 rows, one branch shown alone with 12 commits has them in view in the first frame.
 - [ ] A commit with `encoding ISO-8859-1` (or `latin-1` after another header) reads in process as `git log` shows it:
       *Cafè crème* and the C1 controls of 0x80, 0x92, 0x9F; no git runs.
 - [ ] Commits in Shift_JIS, ISO-8859-2, cp1252, an unknown or empty encoding, or Latin-1 with a NUL read as `git log`
@@ -107,7 +116,9 @@ that the graph can be drawn and extended page by page.
   `graph/lanes.rs::the_commits_a_search_found_are_dots_in_one_lane_without_lines`,
   `graph/lanes.rs::the_working_tree_line_is_dashed_down_to_head_in_its_lane_colour`,
   `graph/lanes.rs::rows_appended_in_pages_get_the_layouts_of_laying_out_all_at_once`,
-  `graph/lane_store.rs::every_row_is_rebuilt_as_laid_out_whatever_the_history_and_options`.
+  `graph/lane_store.rs::every_row_is_rebuilt_as_laid_out_whatever_the_history_and_options`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/graph_shown.rs::graph_lanes__a_line_lost_or_led_elsewhere_is_seen`,
+  `graph_shown.rs::graph_lanes__the_proof_sees_every_fault`.
 
 Rules of its result:
 
@@ -382,7 +393,8 @@ hundreds of thousands of commits opens at once.
   *Finish and Show in Graph*).
 - **Offered when**: the history has more commits than loaded (`has_more`).
 - **Plan**: in-process, the walk continues where it stopped; with git, the same `git log` as `graph.show` with
-  `--skip=<rows walked>`. A commit in an encoding git must convert does not stop the walk: git reads those commits of the
+  `--skip=<rows walked>`; a reference that moves between two of git's reads makes it read again from the start (three times
+  at most, then the next refresh does). A commit in an encoding git must convert does not stop the walk: git reads those commits of the
   page alone (`graph.show`, *Encodings*). A commit not loaded: how many come before it in the graph shown (solo, hidden
   branches, path and first parents included), by `git rev-list [--first-parent] --stdin [-- <path>]` from its own tips,
   read until it names the commit or 50 000 others (`GraphView::commit_down`, on a thread), then the pages up to it plus
@@ -396,7 +408,7 @@ hundreds of thousands of commits opens at once.
   it: *1a2b3c4 is more than 50000 commits down the graph, too far to load*; *1a2b3c4 is not in the graph: some branches,
   tags or stashes are hidden* (or *only 'x' is shown*, *it follows first parents only*, *it is filtered by a path*, *the graph is
   shown from … down*, *no branch, tag or stash has it*); *Where 1a2b3c4 is in the graph can't be read: <error>*. A stash with
-  no row is reached by the commit it was made on. Another commit chosen, or the wheel, ends a jump: none stays on to
+  no row is reached by the commit it was made on. Another commit chosen, a search of the whole history or the wheel ends a jump: none stays on to
   move the view later. The arrows in the Reflog start none: the graph goes to the last entry once it is shown. A commit
   missing from the repository (a damaged disk) ends the history of its branch: the commits after it are shown, and a
   note names it (*Part of the history can't be read*).
@@ -421,9 +433,20 @@ hundreds of thousands of commits opens at once.
   `graph_jump.rs::graph_load_more__a_reflog_entry_brings_the_graph_to_its_commit`,
   `graph_jump.rs::graph_load_more__the_arrows_in_the_reflog_count_nothing`,
   `graph_jump.rs::graph_load_more__a_place_that_cannot_be_counted_is_said`,
+  `graph_jump.rs::graph_load_more__a_page_that_lacks_the_commit_gone_to_does_not_end_the_jump`,
+  `graph_jump.rs::graph_load_more__a_stash_dropped_during_the_jump_to_it_is_let_go`,
+  `graph_jump.rs::graph_load_more__a_jump_goes_on_when_the_history_moves_under_it`,
+  `graph_jump.rs::graph_load_more__a_jump_the_user_scrolled_away_from_does_not_start_again`,
+  `graph_jump.rs::graph_load_more__a_commit_rewritten_during_the_jump_is_followed`,
   `graph_jump.rs::graph_load_more__scrolling_by_hand_ends_a_jump`,
   `crates/ctrlgit-core/tests/commit_search.rs::graph_show__a_commit_missing_leaves_the_commits_above_it_and_is_named`,
-  `tests/commit_search.rs::graph_show__a_missing_commit_back_shows_what_comes_before_it`.
+  `tests/commit_search.rs::graph_show__a_missing_commit_back_shows_what_comes_before_it`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/graph_shown.rs::graph_load_more__a_long_history_is_drawn_as_git_gives_it`,
+  `history_pages.rs::graph_load_more__a_commit_made_while_git_reads_the_history_shows_none_twice`,
+  `shallow_cut.rs::graph_load_more__a_clone_completed_in_a_terminal_is_read_again`,
+  `e2e_tests/graph.rs::graph_load_more__a_refresh_that_crosses_a_page_takes_no_rows_away`,
+  `e2e_tests/graph.rs::graph_load_more__a_page_read_again_adds_to_the_rows_there_are`,
+  `e2e_tests/commit_search.rs::graph_load_more__a_search_opened_again_ends_the_jump_to_the_commit_chosen`.
 
 Acceptance:
 
@@ -444,6 +467,10 @@ Acceptance:
       `--skip`.
 - [ ] The Linux kernel scrolls to its last row (1 510 633 with every ref; `quality.md`, QA12).
 - [ ] A page asked after the history moved reads it again whole.
+- [ ] A commit made between two of git's reads of the history (a shallow clone, a path) shows no commit twice.
+- [ ] A page that a refresh crosses keeps its rows, and one read again whole adds to the rows there are, also when they are more
+      than the limit (commits dated long before their parents).
+- [ ] After `git fetch --unshallow` in a terminal the next refresh, or the next page, reads the history again.
 - [ ] The setting is clamped to 50 to 50 000.
 
 ### `graph.find` — Find commits in the graph
@@ -566,6 +593,7 @@ them, as dots in one column.
   `tests/commit_search.rs::graph_filter_search__a_search_starts_no_git_and_one_where_git_reads_the_history`,
   `tests/commit_search.rs::graph_filter_search__in_process_and_git_find_the_same_commits`,
   `tests/commit_search.rs::graph_filter_search__catching_up_finds_what_a_whole_search_finds`,
+  `tests/history_pages.rs::graph_filter_search__commits_of_one_second_are_listed_as_the_graph_has_them`,
   `tests/commit_search.rs::graph_filter_search__a_clock_behind_loses_no_commit_found`,
   `tests/commit_search.rs::graph_filter_search__a_name_put_on_a_commit_found_keeps_it`,
   `tests/commit_search.rs::graph_filter_search__a_query_that_matches_everything_counts_all_and_lists_a_page`,
@@ -763,6 +791,7 @@ branch's history without the others.
   `e2e_tests/branches.rs::e2e_solo_mode_ends_when_the_branch_is_deleted`,
   `e2e_tests/remotes.rs::e2e_solo_mode_on_a_remote_branch_shows_its_history`,
   `crates/ctrlgit-core/tests/test_stash_ops.rs::solo_mode_shows_the_stashes_made_on_its_history`,
+  `crates/ctrlgit-core/tests/history_pages.rs::graph_solo__a_stash_on_a_commit_that_another_stash_brings_up_is_shown`,
   `e2e_tests/branches.rs::graph_hide_ref__a_branchs_menu_names_it_to_hide_show_or_solo`.
 - **Differs**: no palette command solos the branch checked out or leaves solo, though both have a target without the
   mouse (`feature-completeness` skill; `modals/command_palette.rs` has none).
@@ -773,7 +802,7 @@ Acceptance:
 - [ ] Solo on `main` with a side branch lays out one lane.
 - [ ] **Show All Branches** in the banner leaves solo and every branch is drawn again.
 - [ ] Deleting the soloed branch leaves solo with *'topic' no longer exists; showing every branch*.
-- [ ] A stash made on a commit of the soloed branch is drawn.
+- [ ] A stash made on a commit of the soloed branch is drawn, also where a clock behind puts that commit above its children.
 
 ### `graph.hide-ref` — Hide a branch, tag or stash
 
@@ -817,10 +846,14 @@ what it hides.
   `e2e_tests/stash.rs::e2e_single_tags_and_stashes_show_again_after_hide_all`,
   `crates/ctrlgit-core/tests/history_pages.rs::a_muted_scope_walks_the_branches_there_are_now_not_the_ones_it_was_chosen_on`,
   `e2e_tests/branches.rs::graph_hide_ref__e2e_the_hidden_bar_fits_700_px_with_one_eye`,
-  `e2e_tests/branches.rs::graph_hide_ref__a_branchs_menu_names_it_to_hide_show_or_solo`.
+  `e2e_tests/branches.rs::graph_hide_ref__a_branchs_menu_names_it_to_hide_show_or_solo`,
+  `crates/ctrlgit-core/tests/history_pages.rs::graph_hide_ref__commits_of_one_second_come_in_one_order_whoever_reads`,
+  `…/history_pages.rs::graph_hide_ref__a_tag_whose_name_is_not_utf8_keeps_its_commits`,
+  `crates/ctrlgit-core/src/repo.rs::tests::graph_hide_ref__a_branch_that_goes_or_cannot_be_read_meanwhile_is_still_shown`.
 
 Acceptance:
 
+- [ ] With a branch hidden, commits of one second are in the same order read in process and by git (a path, a shallow clone).
 - [ ] The eye of `hidden` writes `{"branches":["hidden"]}` under the repository's folder in `ctrlgit.graph.hiddenRefs`;
       `hidden` stays hidden in another tab and after a restart.
 - [ ] A hidden branch checked out keeps its chip.

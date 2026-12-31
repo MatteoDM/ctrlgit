@@ -61,10 +61,20 @@ macro_rules! run_isolated {
 }
 
 fn run_isolated_in(module: &str, test_name: &str, body: impl FnOnce(&Path)) {
+    run_isolated_with(module, test_name, &[], body);
+}
+
+/// [`run_isolated_in`], with `variables` for the child: what the child wrote, and `None` in it.
+fn run_isolated_with(
+    module: &str,
+    test_name: &str,
+    variables: &[(&str, String)],
+    body: impl FnOnce(&Path),
+) -> Option<String> {
     if std::env::var(CHILD_TEST_ENV).as_deref() == Ok(test_name) {
         let area = PathBuf::from(std::env::var_os(CHILD_AREA_ENV).expect("isolated test area"));
         body(&area);
-        return;
+        return None;
     }
 
     let nonce = SystemTime::now()
@@ -103,6 +113,11 @@ fn run_isolated_in(module: &str, test_name: &str, body: impl FnOnce(&Path)) {
     ] {
         child.env_remove(key);
     }
+    // Nor the repository of whoever runs the tests: git sets `GIT_DIR` for a hook and for `rebase
+    // --exec` in a linked worktree, and every git of the test, the app's too, would write there.
+    for name in ctrlgit_core::launch_env::REPOSITORY_VARIABLES {
+        child.env_remove(name);
+    }
     // No git configuration of the machine or of whoever runs the tests: the area's `.gitconfig`
     // is the global one even when `GIT_CONFIG_GLOBAL` names another file, and the system's is not
     // read. The runners of GitHub Actions install Git LFS with `git lfs install --system`, and its
@@ -115,7 +130,8 @@ fn run_isolated_in(module: &str, test_name: &str, body: impl FnOnce(&Path)) {
         .env_remove("GIT_CONFIG_COUNT")
         .env_remove("GIT_CONFIG_SYSTEM");
     let output = child
-        .args(["--exact", &test_path, "--nocapture"])
+        // An ignored test that was asked for is the child's to run too.
+        .args(["--exact", &test_path, "--nocapture", "--include-ignored"])
         .env("XDG_CONFIG_HOME", &area)
         .env("HOME", &area)
         .env("GIT_CONFIG_GLOBAL", area.join(".gitconfig"))
@@ -127,6 +143,7 @@ fn run_isolated_in(module: &str, test_name: &str, body: impl FnOnce(&Path)) {
         .env(ctrlgit_core::trash::STAND_IN_DIR_ENV, area.join("trash"))
         .env(CHILD_AREA_ENV, &area)
         .env(CHILD_TEST_ENV, test_name)
+        .envs(variables.iter().map(|(name, value)| (name, value)))
         .output()
         .expect("run isolated app test");
     let cleanup = remove_area(&area);
@@ -150,6 +167,10 @@ fn run_isolated_in(module: &str, test_name: &str, body: impl FnOnce(&Path)) {
             files_left(&area)
         );
     }
+    Some(format!(
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    ))
 }
 
 /// Deletes the area of a test that has ended. On Windows the folder a shell of the terminal drawer
@@ -502,6 +523,8 @@ struct Driver {
     scroll_bars: Vec<Rect>,
     /// Window size; the layout audit varies it.
     viewport: Vec2,
+    /// The shapes of the last frame, kept where a test looks at more than its texts (`Some`).
+    shapes: Option<Vec<egui::epaint::ClippedShape>>,
     /// Also turn each frame into triangles, as the window does before drawing (benchmarks).
     tessellate: bool,
     /// The time egui is given, in seconds: a frame is 1/60 s and every click starts a second
@@ -639,6 +662,7 @@ impl Driver {
             inputs: Vec::new(),
             scroll_bars: Vec::new(),
             viewport: VIEWPORT,
+            shapes: None,
             tessellate: false,
             clock: 0.0,
             copied: None,
@@ -778,6 +802,9 @@ impl Driver {
         }
         self.texts = texts;
         self.icons = icons;
+        if let Some(shapes) = &mut self.shapes {
+            *shapes = output.shapes;
+        }
     }
 
     fn settle(&mut self) {
@@ -2439,6 +2466,7 @@ mod external_tools;
 mod file_views;
 mod graph;
 mod graph_jump;
+mod graph_shown;
 mod half_done;
 mod hidden_autostash;
 mod hooks;

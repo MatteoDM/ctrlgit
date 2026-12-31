@@ -213,10 +213,18 @@ impl CtrlGitApp {
                     None => old_state.head != new_state.head,
                 }
         };
+        // The graph is on its way to it: a page can come first, and lack it. One it had is followed.
+        let gone_to = |hash: &str| {
+            let jump = self.graph_jump.as_ref();
+            known_gone.is_none()
+                && jump.is_some_and(|jump| jump.selected == hash)
+                && !old_state.rows.iter().any(|row| row.hash == hash)
+        };
+        let not_there = |hash: &str| was_stash(hash) || !gone_to(hash) && gone_from_history(hash);
         let mut gone: Vec<String> = self
             .selected_hashes
             .iter()
-            .filter(|hash| !listed(hash) && (was_stash(hash) || gone_from_history(hash)))
+            .filter(|hash| !listed(hash) && not_there(hash))
             .filter(|hash| !self.is_held_elsewhere(hash))
             .cloned()
             .collect();
@@ -232,12 +240,18 @@ impl CtrlGitApp {
         if gone.is_empty() {
             return;
         }
+        let gone_to_it = |jump: &super::graph_jump::Jump| gone.contains(&jump.selected);
+        let ends = self.graph_jump.as_ref().is_some_and(gone_to_it);
         // A selection made since, as a rebase can stay stopped for hours, is followed from the
         // rows it was made in. Only its new version may be there already, replayed before the
         // stop: the rows of before, which have the commit and not that one, tell it.
         let made_since =
             !std::ptr::eq(old_state, shown) && self.selected_hashes != self.follow_from.selected;
         self.selected_hashes.retain(|hash| !gone.contains(hash));
+        if ends {
+            self.graph_jump = None;
+            self.graph_state.scroll_to_hash = None;
+        }
         let others = !self.selected_hashes.is_empty();
         let both = [(old_state, true), (shown, false)];
         let (olds, rows) = if made_since {
@@ -435,6 +449,7 @@ impl CtrlGitApp {
         let epoch = self.refresh_epoch;
         let root = self.repo_root.clone();
         let limit = self.commit_limit;
+        self.refresh_limit = limit;
         let config = self.config.clone();
         let tx = self.refresh_tx.clone();
         let mut cursor = if full {
@@ -517,7 +532,9 @@ impl CtrlGitApp {
             ),
         );
         let Some(cursor) = cursor else {
-            self.commit_limit += count;
+            // From the rows there are: they can be more than the limit, when a commit dated long
+            // before its parent brought others with it.
+            self.commit_limit = self.commit_limit.max(repo.rows.len()) + count;
             self.refresh_state();
             return;
         };
@@ -551,7 +568,10 @@ impl CtrlGitApp {
             if self.more_commits_epoch == Some(epoch) {
                 self.more_commits_epoch = None;
             }
-            if root != self.repo_root || epoch != self.graph_rows_epoch {
+            let late = root != self.repo_root || epoch != self.graph_rows_epoch;
+            #[cfg(test)]
+            let late = late && !crate::graph_faults::has(crate::graph_faults::Fault::LatePage);
+            if late {
                 #[cfg(test)]
                 crate::test_trace::note(
                     "graph",
@@ -616,7 +636,7 @@ impl CtrlGitApp {
                             failed.as_deref().unwrap_or("the rows cannot be continued")
                         ),
                     );
-                    self.commit_limit += count;
+                    self.commit_limit = self.commit_limit.max(repo.rows.len()) + count;
                     self.refresh_state();
                     if let Some(error) = failed {
                         // Said once the rows are read again, instead of *Repository refreshed*.
@@ -927,6 +947,12 @@ impl AskedOfTheRefresh {
                 None
             }
         });
+        #[cfg(test)]
+        let res = {
+            let mut res = res;
+            crate::graph_faults::spoil_the_rows(&mut res);
+            res
+        };
         let mut ahead = read_ahead(&res, self.shown.as_deref(), self.search.as_deref());
         ahead.refused = refused;
         (res, ahead)

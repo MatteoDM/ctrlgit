@@ -555,7 +555,7 @@ pub(crate) fn cuts_of(root: &str) -> u64 {
 }
 
 /// Hashes everything that changes when history or refs change: `HEAD`, every loose ref,
-/// `packed-refs`, the stash reflog, the repository config and the cached remote tag list. Loose refs and the other
+/// `packed-refs`, the stash reflog, the repository config, where a shallow clone stops and the cached remote tag list. Loose refs and the other
 /// files contribute their size and modification time, so no file is read except `HEAD`.
 pub fn history_fingerprint(root: &Path) -> Option<u64> {
     history_fingerprint_in(&resolve_git_dirs(root)?)
@@ -611,12 +611,83 @@ fn history_stamps(dirs: &GitDirs, now: SystemTime) -> Option<Stamps> {
         "logs/refs/stash",
         "config",
         "ctrlgit/remote-tags",
+        // Where a shallow clone stops: completed, no reference moves.
+        "shallow",
     ] {
         file.hash(&mut stamps.hasher);
         stamps.add_file(&dirs.common_dir.join(file));
     }
     stamps.add_tree(&dirs.common_dir.join("refs"));
     Some(stamps)
+}
+
+/// What the list of worktrees shows of one besides where it is: a lock, an operation in progress.
+/// git moves `HEAD` first and takes these away after (the lock of a worktree being made, a rebase
+/// whose hook still runs): `HEAD` alone would leave them shown.
+const SHOWN_OF_A_WORKTREE: [&str; 9] = [
+    "locked",
+    "rebase-merge",
+    "rebase-apply",
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "sequencer",
+    "BISECT_START",
+    "BISECT_LOG",
+];
+
+/// Of those, the files that change with no name coming or going: why it is locked, and the branches a
+/// rebase holds. Looked at only when the first part is there.
+const CHANGES_IN_A_WORKTREE: [(&str, &str); 6] = [
+    ("locked", ""),
+    ("rebase-merge", "head-name"),
+    ("rebase-merge", "update-refs"),
+    ("rebase-apply", "head-name"),
+    ("rebase-apply", "rebasing"),
+    ("rebase-apply", "applying"),
+];
+
+/// What changes when another worktree of the repository at `root` goes to another commit with no
+/// branch moving, moves to another folder, is locked, begins or ends an operation, or when one comes
+/// or goes: for each, the size and time of `HEAD` and `gitdir` and the names in its Git directory,
+/// listed once. The one at `root` is in [`history_fingerprint`].
+pub(crate) fn other_worktrees_stamp(root: &Path) -> Option<u64> {
+    let dirs = resolve_git_dirs(root)?;
+    let mut stamps = Stamps {
+        hasher: DefaultHasher::new(),
+        now: SystemTime::now(),
+        recent: false,
+        in_tables: false,
+    };
+    let entries = fs::read_dir(dirs.common_dir.join("worktrees"));
+    let entries = entries.into_iter().flatten().flatten();
+    let mut others: Vec<PathBuf> = entries.map(|entry| entry.path()).collect();
+    others.sort();
+    others.push(dirs.common_dir);
+    for other in others.iter().filter(|other| **other != dirs.git_dir) {
+        other.file_name().hash(&mut stamps.hasher);
+        stamps.add_file(&other.join("HEAD"));
+        stamps.add_file(&other.join("gitdir"));
+        let names = fs::read_dir(other).into_iter().flatten().flatten();
+        let names: Vec<_> = names.map(|entry| entry.file_name()).collect();
+        let there = |shown: &str| names.iter().any(|name| name == shown);
+        SHOWN_OF_A_WORKTREE.map(there).hash(&mut stamps.hasher);
+        for (name, file) in CHANGES_IN_A_WORKTREE {
+            if there(name) {
+                let path = other.join(name);
+                stamps.add_file(&if file.is_empty() {
+                    path
+                } else {
+                    path.join(file)
+                });
+            }
+        }
+        // There `HEAD` is a file that never changes.
+        if there("reftable") {
+            super::reftable::tables(other).hash(&mut stamps.hasher);
+        }
+    }
+    Some(stamps.hasher.finish())
 }
 
 /// Whether `head`, what a `HEAD` file holds, is that of a repository with its references in a reftable.

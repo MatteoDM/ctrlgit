@@ -162,6 +162,42 @@ the test; `CTRLGIT_INVARIANT_KNOWN=fail` counts them too. The generator's own te
 and a third replays the seeds of the classes already fixed, building only those cases; all three
 stay in the normal run.
 
+**The proof of the graph.** `crates/ctrlgit-ui/src/app/e2e_tests/graph_shown.rs` makes histories from a seed (dates
+behind, ahead and equal, merges of up to six parents, several roots, stashes; with linked worktrees, shallow and then
+completed, with commits dated before 1970, of more than 5 000 commits), does random actions on them in the headless app,
+often before the one before was read, and holds the graph the window draws to git: every row to a `git log` of the test's
+own, every line laid out again from nothing and followed from each commit down to its parents, the shapes painted for the
+rows in view, the names beside the commits. The usual suite runs a few fixed seeds and every fault of
+`crates/ctrlgit-ui/src/graph_faults.rs`. Run the whole proof by hand, in release, on Linux and on Windows, **after any
+change to how the history is read, kept, paged or laid out**: such a change does not go in when it finds one graph wrong.
+
+```bash
+cargo test -p ctrlgit-ui --lib --locked --release graph_show__the_whole_proof -- --ignored --nocapture 2>&1 | grep -v '^\[git\]'
+```
+
+It runs 120 histories of 60 actions, in as many processes as there are cores, six at most (under 2 minutes on the Linux node, 15 on the Windows one), and prints how many
+graphs it compared, in which views, and how many differ. `CTRLGIT_GRAPH_HISTORIES`, `CTRLGIT_GRAPH_ACTIONS` and
+`CTRLGIT_GRAPH_PROCESSES` change how much, `CTRLGIT_GRAPH_SEED` the first seed (1). A wrong graph prints its seed, the
+action and what differs; that history alone:
+
+```bash
+CTRLGIT_GRAPH_SEED=10197 CTRLGIT_GRAPH_HISTORIES=1 cargo test -p ctrlgit-ui --lib --locked graph_show__the_whole_proof -- --ignored --nocapture 2>&1 | grep -v '^\[git\]'
+```
+
+**New seeds find what the first 120 do not**, one or two rare cases in every 480 histories while there were some: before a change
+to the history goes in, run 480 of them too (8 minutes), with `CTRLGIT_GRAPH_SEED` at a number not used before and
+`CTRLGIT_GRAPH_HISTORIES=480`.
+
+The seed gives the same history and the same actions; what is still being read when the next one comes depends on the
+machine. On Windows from the Linux node: `scripts/win.sh test -p ctrlgit-ui --lib --release graph_show__the_whole_proof --
+--ignored --nocapture`.
+
+It accepts no defect: what it prints as *known* is right and not whole yet (a stash or a commit past the rows loaded) or
+in an order the cards leave open (commits of one date). *Faults*: `CTRLGIT_GRAPH_FAULT=late-page` (or another name of
+`Fault::ALL`) puts a defect in the product, in the test build only, and the proof must fail: it says how many graphs that
+fault makes wrong. A new way of reading or drawing the graph adds the fault it could have to `graph_faults.rs`, and
+`graph_lanes__the_proof_sees_every_fault` runs it.
+
 **Testing with other git versions.** The working tree's guard (the confirmations of the
 discards, *Discard All*, the Hard Reset, the autostash and the stash, and the rebase that sets
 files aside) foresees by itself what git throws away, copying rules of git. So its tests, and

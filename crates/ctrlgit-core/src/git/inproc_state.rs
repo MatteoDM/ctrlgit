@@ -8,7 +8,7 @@
 
 use super::commit_text::{CommitText, texts_from_git};
 use super::inproc::{InprocResult, err, lossy, open, require_enabled};
-use super::inproc_walk::{Between, Skews};
+use super::inproc_walk::{Between, Skews, sorted_as};
 use crate::types::Commit;
 use gix::bstr::{BStr, ByteSlice};
 use std::borrow::Cow;
@@ -285,7 +285,7 @@ impl LogWalk {
         if !new && self.queued.contains(&commit.id) {
             return Ok(());
         }
-        let date = commit.committer().map_err(err)?.seconds();
+        let date = sorted_as(commit.committer().map_err(err)?.seconds());
         if let Some(child) = child {
             self.skews.note(child, date);
         }

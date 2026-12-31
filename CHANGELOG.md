@@ -41,6 +41,20 @@ and stops if the section is missing.
   They wrote the files, then failed to move the branch, and the files stayed as changes.
 
 ### Fixed
+- **With one branch shown alone, a stash made on a commit in the graph could be missing**, also with the whole history loaded, where
+  commits are dated before their parents (a computer's clock behind).
+- **A commit could appear twice in the graph, or be missing**, where Git reads the history (a shallow clone, a path filter, in-process
+  reads off): when another commit was made during the read, and when more rows were loaded after `git fetch --unshallow` in a
+  terminal. A clone completed in a terminal now shows its whole history without `F5`.
+- **Loading more commits could take rows away**, when a refresh crossed it or when commits are dated long before their parents.
+- **The name of another worktree stayed beside the commit it had left** (a detached one that moved in a terminal, one added or removed), until
+  `F5` or a commit here. It follows by itself, without reading the history again, as do its lock and the badge of an
+  operation in progress there.
+- **A commit dated before 1970 is at the top of the graph**, where `git log` puts it; it was under all the others.
+- **With a branch or a tag hidden, commits made in the same second** came in another order with a path filter or in a shallow clone.
+- **The graph could be empty, with nothing said, when a branch was deleted while it was being read**, with one branch shown alone or
+  some hidden. A branch whose file could not be opened just then was left out, unsaid too.
+- **The graph was blank for a moment** when it became shorter than where it was scrolled to (a search, one branch alone).
 - **Show in Graph from a file's history and from Range-Diff, and the parent clicked in a commit's details, did not move the graph**
   to a commit not loaded yet; nor did *Finish and Show in Graph* when the graph was scrolled elsewhere.
 - **Choosing a commit could load the whole history for nothing**: with one branch shown alone, with branches hidden, or for a lost

@@ -400,6 +400,10 @@ impl RepoState {
         if let Some(submodules) = snapshot.submodules {
             self.submodules = submodules;
         }
+        let worktrees = snapshot.worktrees.is_some();
+        if let Some(worktrees) = snapshot.worktrees {
+            self.worktrees = worktrees;
+        }
         self.changes_set_aside = snapshot.changes_set_aside;
         for mut unread in snapshot.unread {
             // Never read since the repository was opened: there is nothing to keep.
@@ -411,6 +415,7 @@ impl RepoState {
             RepoPart::Changes => !changes,
             RepoPart::Operation => !operation,
             RepoPart::Submodules => !submodules,
+            RepoPart::Worktrees => !worktrees,
             _ => true,
         });
         self.unread.sort_by_key(|unread| unread.part);

@@ -4134,3 +4134,100 @@ fn graph_commit_menu__e2e_several_commits_selected_offer_only_what_acts_on_them_
         }
     );
 }
+
+/// More rows than the limit can be loaded: a commit dated long before its parent brings the ones
+/// between. A page that reads the history again counted from the limit, and took rows away.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_load_more__a_page_read_again_adds_to_the_rows_there_are() {
+    run_isolated!(
+        "graph_load_more__a_page_read_again_adds_to_the_rows_there_are",
+        |area| {
+            let repo = area.join("history");
+            fs::create_dir_all(&repo).expect("create repository");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            let mut stream = String::new();
+            let mut commit = |branch: &str, mark: usize, date: usize, from: &str| {
+                stream.push_str(&format!(
+                    "commit refs/heads/{branch}\nmark :{mark}\n\
+                     committer E2E <e2e@example.invalid> {date} +0000\ndata 1\nx\n{from}\n"
+                ));
+            };
+            for at in 1..=400 {
+                commit("main", at, 1_700_000_000 + 60 * at, "");
+            }
+            // On the last commit, and dated as the 250th before it.
+            commit("late", 401, 1_700_000_000 + 60 * 150 + 30, "from :400\n");
+            let mut import = Command::new("git")
+                .args(["fast-import", "--quiet"])
+                .current_dir(&repo)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .expect("start git fast-import");
+            use std::io::Write;
+            let mut stdin = import.stdin.take().expect("its input");
+            stdin
+                .write_all(stream.as_bytes())
+                .expect("write the history");
+            drop(stdin);
+            assert!(import.wait().expect("git fast-import").success());
+            fs::write(repo.join("a.txt"), "changed\n").expect("a change");
+            let config = CtrlGitConfig {
+                initial_load_commits: 50,
+                repository_refresh_interval_seconds: 3600,
+                ..test_config()
+            };
+            let mut d = Driver::open_with_config(&repo, config);
+            d.only_refreshes_asked_for();
+            d.settle();
+            let loaded = graph_hashes(&d.app).len();
+            assert_eq!((loaded, d.app.commit_limit), (251, 50));
+            // The rows cannot be gone on from: they are read again.
+            d.app.repo_state.as_mut().expect("read").history = None;
+            d.app.load_more_commits(20);
+            d.run_until("the rows read again", |app| {
+                !app.is_refreshing && !app.pending_full_refresh
+            });
+            assert_eq!(graph_hashes(&d.app).len(), loaded + 20);
+        }
+    );
+}
+
+/// A page of commits comes while the repository is being read again, for as many rows as there were
+/// before it: the rows it brought stay.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_load_more__a_refresh_that_crosses_a_page_takes_no_rows_away() {
+    run_isolated!(
+        "graph_load_more__a_refresh_that_crosses_a_page_takes_no_rows_away",
+        |area| {
+            let repo = long_history_repo(area);
+            let config = CtrlGitConfig {
+                initial_load_commits: 50,
+                repository_refresh_interval_seconds: 3600,
+                ..test_config()
+            };
+            // Few commits read ahead, for a page to be one.
+            ctrlgit_core::repo::set_history_lookahead(2);
+            let mut d = Driver::open_with_config(&repo, config);
+            d.only_refreshes_asked_for();
+            d.settle();
+            assert_eq!(graph_hashes(&d.app).len(), 50);
+            d.app.load_more_commits(60);
+            let answers =
+                std::mem::replace(&mut d.app.refresh_rx, crossbeam_channel::unbounded().1);
+            d.app.refresh_state();
+            d.run_until("the page", |app| graph_hashes(app).len() == 110);
+            d.app.refresh_rx = answers;
+            let mut fewest = usize::MAX;
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while d.app.is_refreshing || d.app.pending_full_refresh {
+                assert!(std::time::Instant::now() < deadline, "never read");
+                d.step(Vec::new());
+                fewest = fewest.min(graph_hashes(&d.app).len());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!((fewest, graph_hashes(&d.app).len()), (110, 110));
+        }
+    );
+}

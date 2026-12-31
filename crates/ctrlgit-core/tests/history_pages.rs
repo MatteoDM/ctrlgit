@@ -1703,3 +1703,267 @@ fn graph_show__rows_are_utf8_whatever_i18n_log_output_encoding_says() {
         "{authors:?}"
     );
 }
+
+/// Under *solo* the stashes made on the commits shown are shown. One of them can bring up a commit
+/// that was further down (a clock behind: `main` is dated 400, 300, 200 over 500, 450), with a stash
+/// of its own: it was left out though its commit was among the rows, until the rows were read again
+/// with more of them. Found by the proof of the graph (`graph_shown.rs`, 0.37).
+#[test]
+fn graph_solo__a_stash_on_a_commit_that_another_stash_brings_up_is_shown() {
+    let _turn = turn();
+    let repo = TestRepo::new("solo_stash_brought_up");
+    for (at, date) in [450, 500, 200, 300, 400].into_iter().enumerate() {
+        repo.commit("f.txt", &format!("c{at}"), 1_700_000_000 + date);
+    }
+    let made = |message: &str, parents: &[&str], date: i64| {
+        let mut args = vec!["commit-tree", "HEAD^{tree}", "-m", message];
+        for parent in parents {
+            args.extend(["-p", parent]);
+        }
+        git(&repo.0, &args, Some(1_700_000_000 + date))
+            .trim()
+            .to_string()
+    };
+    for (name, base, date) in [("first", "HEAD~3", 1_000), ("second", "HEAD~4", 900)] {
+        let index = made(&format!("index on {name}"), &[base], date);
+        let stash = made(&format!("WIP on {name}"), &[base, &index], date);
+        repo.git(&["stash", "store", "-q", "-m", name, &stash]);
+    }
+    let solo = Scope::Refs {
+        refs: vec!["refs/heads/main".into()],
+    };
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        for limit in 1..=7 {
+            let state = assemble_repo_state(
+                repo.root(),
+                limit,
+                None,
+                Some(&solo),
+                &CtrlGitConfig::default(),
+            )
+            .expect("read the graph");
+            let shown = |hash: &str| state.rows.iter().any(|row| row.hash == hash);
+            for stash in &state.stashes {
+                let base = stash.parent_hash.as_deref().expect("its commit");
+                assert!(
+                    !shown(base) || shown(&stash.hash),
+                    "in process {in_process}, limit {limit}: {} is left out: {:?}",
+                    stash.message,
+                    rows(&state)
+                );
+            }
+        }
+    }
+    inproc::set_enabled(true);
+}
+
+/// Where git reads the history (a shallow clone, a path, in-process reads off) it does it in more
+/// than one command, each going on where the one before stopped (`--skip`). A commit made between
+/// two of them pushed the others down by one, and the last one read came twice. Found by the proof
+/// of the graph (`graph_shown.rs`, 0.37).
+#[cfg(unix)]
+#[test]
+fn graph_load_more__a_commit_made_while_git_reads_the_history_shows_none_twice() {
+    use std::os::unix::fs::PermissionsExt;
+    let _turn = turn();
+    let repo = TestRepo::new("moved_while_read");
+    for at in 0..40 {
+        repo.commit("f.txt", &format!("c{at}"), 1_700_000_960 + at);
+    }
+    // A child dated seven commits after its parent, the last of those read at once: the page goes
+    // on to it, and one more read tells whether there are others.
+    let old = |parent: &str, date: i64| {
+        let args = ["commit-tree", "HEAD^{tree}", "-p", parent, "-m", "side"];
+        git(&repo.0, &args, Some(1_700_000_000 + date))
+    };
+    let parent = old("HEAD~39", 1_000);
+    let child = old(&parent, 993);
+    repo.git(&["tag", "parent", &parent]);
+    repo.git(&["branch", "child", &child]);
+    let made = [
+        "commit-tree",
+        "HEAD^{tree}",
+        "-p",
+        "HEAD",
+        "-m",
+        "meanwhile",
+    ];
+    let made = repo.git(&made);
+    let program = common::git().get_program().to_string_lossy().to_string();
+    let once = repo.0.join(".git").join("moved");
+    let wrapper = repo.0.join(".git").join("git-that-moves");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *--skip=*) [ -e '{once}' ] || {{ : > '{once}'; \
+             {program} -C '{root}' update-ref refs/heads/main {made}; }};; esac\nexec {program} \"$@\"\n",
+            once = once.display(),
+            root = repo.root(),
+        ),
+    )
+    .expect("write the wrapper");
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    inproc::set_enabled(false);
+    ctrlgit_core::git::exec::set_git_executable(Some(&wrapper));
+    let read = assemble_repo_state(repo.root(), 5, None, None, &CtrlGitConfig::default());
+    ctrlgit_core::git::exec::set_git_executable(None);
+    inproc::set_enabled(true);
+    let state = read.expect("read the graph");
+    assert!(once.exists(), "the history was read in one command");
+    let mut ids: Vec<&str> = state.rows.iter().map(|row| row.hash.as_str()).collect();
+    let shown = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(
+        ids.len(),
+        shown,
+        "a commit is shown twice: {:?}",
+        rows(&state).0
+    );
+    assert!(
+        ids.contains(&made.as_str()),
+        "the commit made meanwhile is there"
+    );
+}
+
+/// With a branch hidden, commits of one second came in one order read in process and in another read
+/// by git (a path, a shallow clone), which was given the tags and `HEAD` before the branches.
+#[test]
+fn graph_hide_ref__commits_of_one_second_come_in_one_order_whoever_reads() {
+    let _turn = turn();
+    let repo = TestRepo::new("one_second");
+    repo.commit("f.txt", "base", 1_700_000_000);
+    for branch in ["a", "b", "c", "hidden"] {
+        repo.git(&["checkout", "-q", "-b", branch, "main"]);
+        repo.commit("f.txt", branch, 1_700_000_060);
+        repo.git(&["tag", &format!("on-{branch}"), "main"]);
+    }
+    let lone = ["commit-tree", "HEAD^{tree}", "-p", "main", "-m", "tagged"];
+    let lone = git(&repo.0, &lone, Some(1_700_000_060));
+    repo.git(&["tag", "lone", &lone]);
+    repo.git(&["checkout", "-q", "b"]);
+    for muted_tags in [vec![], vec!["on-a".to_string()]] {
+        let muted = Scope::Muted {
+            visible_refs: Vec::new(),
+            muted_branches: vec!["hidden".to_string()],
+            muted_tags,
+            muted_stashes: Vec::new(),
+            hide_tags: false,
+            hide_stashes: false,
+        };
+        let subjects = |in_process: bool| -> Vec<String> {
+            inproc::set_enabled(in_process);
+            let state = full_read(&repo, 50, None, Some(&muted));
+            state.rows.iter().map(|row| row.subject.clone()).collect()
+        };
+        let here = subjects(true);
+        assert_eq!(here, ["a", "b", "c", "tagged", "base"]);
+        assert_eq!(subjects(false), here, "read by git");
+    }
+    inproc::set_enabled(true);
+}
+
+/// A commit dated before 1970 is at the top for `git log`, which reads the date as an enormous one,
+/// and was under all the others in the graph read in process.
+#[test]
+fn graph_show__a_commit_dated_before_1970_is_where_git_log_puts_it() {
+    let _turn = turn();
+    let repo = TestRepo::new("before_1970");
+    repo.commit("f.txt", "first", 1_700_000_000);
+    let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
+    let first = repo.git(&["rev-parse", "HEAD"]);
+    for (branch, date) in [("older", -90_000), ("old", -5_000)] {
+        let commit = repo.0.join(".git").join("old-commit");
+        std::fs::write(
+            &commit,
+            format!(
+                "tree {tree}\nparent {first}\nauthor A <a@example.invalid> 1700000000 +0000\n\
+                 committer A <a@example.invalid> {date} +0000\n\n{branch}\n"
+            ),
+        )
+        .expect("write the commit");
+        let file = commit.to_str().expect("UTF-8 path");
+        let args = ["hash-object", "-t", "commit", "--literally", "-w", file];
+        let id = repo.git(&args);
+        repo.git(&["branch", branch, &id]);
+    }
+    repo.commit("f.txt", "second", 1_700_000_060);
+    let log = repo.git(&["log", "--branches", "--format=%s"]);
+    let log: Vec<&str> = log.lines().collect();
+    assert_eq!(log, ["old", "older", "second", "first"], "git log");
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        let state = full_read(&repo, 50, None, None);
+        let shown: Vec<&str> = state.rows.iter().map(|row| row.subject.as_str()).collect();
+        assert_eq!(shown, log, "in process {in_process}");
+    }
+    inproc::set_enabled(true);
+}
+
+/// With a branch hidden the tags were given to git by name: one whose name is not UTF-8 was not
+/// found, and the commits only it has were missing with nothing said.
+#[cfg(target_os = "linux")]
+#[test]
+fn graph_hide_ref__a_tag_whose_name_is_not_utf8_keeps_its_commits() {
+    use std::os::unix::ffi::OsStrExt;
+    let _turn = turn();
+    let repo = TestRepo::new("latin1_tag");
+    repo.commit("a.txt", "one", 1_700_000_000);
+    repo.git(&["branch", "hidden"]);
+    repo.git(&["checkout", "-q", "--detach"]);
+    repo.commit("a.txt", "only the tag has it", 1_700_000_100);
+    let only = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["checkout", "-q", "main"]);
+    let mut update = common::git();
+    let name = std::ffi::OsStr::from_bytes(b"refs/tags/caf\xe9");
+    update.current_dir(&repo.0).arg("update-ref").arg(name);
+    assert!(update.arg(&only).status().expect("git").success());
+    let muted = Scope::Muted {
+        visible_refs: Vec::new(),
+        muted_branches: vec!["hidden".to_string()],
+        muted_tags: Vec::new(),
+        muted_stashes: Vec::new(),
+        hide_tags: false,
+        hide_stashes: false,
+    };
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        let state = full_read(&repo, 50, None, Some(&muted));
+        let shown: Vec<&str> = state.rows.iter().map(|row| row.subject.as_str()).collect();
+        assert_eq!(shown, ["only the tag has it", "one"], "{in_process}");
+    }
+    inproc::set_enabled(true);
+}
+
+/// The branch a remote names its own (`origin/HEAD`) is in no list, and git starts from it in its place
+/// among the remote branches: the search started from it last, and listed commits of one second in
+/// another order than the graph.
+#[test]
+fn graph_filter_search__commits_of_one_second_are_listed_as_the_graph_has_them() {
+    let _turn = turn();
+    let repo = TestRepo::new("origin_head");
+    repo.commit("f.txt", "base", 1_700_000_000);
+    for branch in ["a", "z"] {
+        repo.git(&["checkout", "-q", "--detach", "main"]);
+        repo.commit("f.txt", &format!("found {branch}"), 1_700_000_060);
+        repo.git(&[
+            "update-ref",
+            &format!("refs/remotes/origin/{branch}"),
+            "HEAD",
+        ]);
+    }
+    repo.git(&["checkout", "-q", "main"]);
+    let head = "refs/remotes/origin/HEAD";
+    repo.git(&["symbolic-ref", head, "refs/remotes/origin/z"]);
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        let state = full_read(&repo, 50, None, None);
+        let graph: Vec<&str> = state.rows.iter().map(|row| row.subject.as_str()).collect();
+        assert_eq!(graph, ["found z", "found a", "base"], "{in_process}");
+        let (found, _) = common::found(repo.root(), "found", None);
+        let found: Vec<&str> = found.iter().map(|row| row.subject.as_str()).collect();
+        assert_eq!(found, graph[..2], "{in_process}");
+    }
+    inproc::set_enabled(true);
+}

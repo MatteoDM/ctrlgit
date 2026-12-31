@@ -414,6 +414,20 @@ fn graph_load_more__a_place_that_cannot_be_counted_is_said() {
     );
 }
 
+fn scroll_a_little(d: &mut Driver) {
+    let center = Pos2::new(600.0, 500.0);
+    d.step(vec![
+        Event::PointerMoved(center),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -60.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        },
+    ]);
+}
+
 /// The view moved by hand while a jump loads: it stays where the user put it.
 #[test]
 fn graph_load_more__scrolling_by_hand_ends_a_jump() {
@@ -422,23 +436,155 @@ fn graph_load_more__scrolling_by_hand_ends_a_jump() {
         let near = hash_of(&repo, "main~200");
         d.app.select_commit(near);
         assert!(d.app.graph_jump.is_some());
-        let center = Pos2::new(600.0, 500.0);
-        d.step(vec![
-            Event::PointerMoved(center),
-            Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: Vec2::new(0.0, -60.0),
-                phase: egui::TouchPhase::Move,
-                modifiers: Modifiers::NONE,
-                source: egui::MouseWheelSource::Wheel,
-            },
-        ]);
+        scroll_a_little(&mut d);
         d.run_until("the pages", |app| {
             app.graph_jump.is_none() && app.reads_pending == 0
         });
         all_read(&mut d);
         assert!(d.app.graph_state.current_scroll_y < 1_000.0);
     });
+}
+
+/// *Show in Graph* on a commit of a hidden branch, and the last page of the graph comes before git says
+/// where the commit is: the page has not got it, and took it for gone. Nothing was selected any more,
+/// and the graph stayed where it was.
+#[test]
+fn graph_load_more__a_page_that_lacks_the_commit_gone_to_does_not_end_the_jump() {
+    run_isolated!(
+        "graph_load_more__a_page_that_lacks_the_commit_gone_to_does_not_end_the_jump",
+        |area| {
+            let (repo, mut d) = opened(area);
+            let hidden = hash_of(&repo, "side");
+            d.app.set_solo(Some("refs/heads/main".into()));
+            all_read(&mut d);
+            d.app.show_in_graph(hidden.clone());
+            assert!(d.app.graph_jump.is_some(), "git is asked where it is");
+            let mut page = d.app.repo_state.clone().expect("a repository");
+            page.has_more = false;
+            d.app.follow_commits_gone(&page, None);
+            arrived(&mut d, &hidden, "from it down");
+            assert_eq!(from(&d), Some(hidden.as_str()));
+        }
+    );
+}
+
+/// A stash dropped while the graph goes to it is let go, as at any other time.
+#[test]
+fn graph_load_more__a_stash_dropped_during_the_jump_to_it_is_let_go() {
+    run_isolated!(
+        "graph_load_more__a_stash_dropped_during_the_jump_to_it_is_let_go",
+        |area| {
+            let repo = long_history_repo(area);
+            git(&repo, &["reset", "-q", "--hard"]);
+            git(&repo, &["clean", "-fdq"]);
+            git(&repo, &["checkout", "-q", "--detach", "main~200"]);
+            fs::write(repo.join("a.txt"), "stashed\n").expect("write");
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["stash", "push", "-q", "-m", "deep"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            fs::write(repo.join("new.txt"), "x\n").expect("write");
+            let stash = hash_of(&repo, "stash@{0}");
+            let mut d = few(&repo);
+            d.app.show_in_graph(stash.clone());
+            assert!(d.app.graph_jump.is_some(), "its base is not loaded");
+            d.run_until("the pages up to it", |app| app.more_commits_epoch.is_some());
+            git(&repo, &["stash", "drop", "-q"]);
+            refresh(&mut d);
+            d.run_until("the end of the jump", |app| app.graph_jump.is_none());
+            all_read(&mut d);
+            assert!(!d.app.selected_hashes.contains(&stash));
+            assert_eq!(from(&d), None);
+        }
+    );
+}
+
+/// The jump to `near` with its pages held back until the history moved, by a commit made in a terminal;
+/// `meanwhile` comes before that.
+fn history_moves_under_a_jump(area: &Path, asked: bool, meanwhile: fn(&mut Driver)) -> Driver {
+    let area = area.join(format!("asked-{asked}"));
+    fs::create_dir_all(&area).expect("create");
+    let (repo, mut d) = opened(&area);
+    let near = hash_of(&repo, "main~150");
+    match asked {
+        true => d.app.show_in_graph(near),
+        false => d.app.select_commit(near),
+    }
+    d.run_until("its pages asked for", |app| {
+        app.more_commits_epoch.is_some()
+    });
+    assert!(d.app.graph_jump.is_some(), "it is not loaded");
+    let pages = std::mem::replace(&mut d.app.more_commits_rx, crossbeam_channel::never());
+    meanwhile(&mut d);
+    let new = ["commit", "-q", "--allow-empty", "-m", "in a terminal"];
+    git(&repo, &new);
+    d.app.refresh_state();
+    d.run_until("the new commit", |app| {
+        !app.is_refreshing && subjects(app).iter().any(|subject| subject == new[4])
+    });
+    d.app.more_commits_rx = pages;
+    d
+}
+
+/// The history moves while the pages up to the commit gone to are read: they are of the one before,
+/// and are thrown away. The jump starts again from the new one; it ended there, with a reason that
+/// was not so, or with the graph from the commit though it is near.
+#[test]
+fn graph_load_more__a_jump_goes_on_when_the_history_moves_under_it() {
+    run_isolated!(
+        "graph_load_more__a_jump_goes_on_when_the_history_moves_under_it",
+        |area| {
+            for asked in [false, true] {
+                let mut d = history_moves_under_a_jump(area, asked, |_| {});
+                let near = selected(&d.app).expect("still selected");
+                arrived(&mut d, &near, "the commit gone to");
+                assert_eq!(from(&d), None, "asked {asked}");
+                assert_eq!(missed(&d), "", "asked {asked}");
+            }
+        }
+    );
+}
+
+/// Scrolled by hand meanwhile, the view stays where it was put: the jump does not start again.
+#[test]
+fn graph_load_more__a_jump_the_user_scrolled_away_from_does_not_start_again() {
+    run_isolated!(
+        "graph_load_more__a_jump_the_user_scrolled_away_from_does_not_start_again",
+        |area| {
+            for asked in [false, true] {
+                let mut d = history_moves_under_a_jump(area, asked, |d| {
+                    scroll_a_little(d);
+                });
+                all_read(&mut d);
+                d.settle();
+                assert!(d.app.graph_jump.is_none(), "asked {asked}");
+                assert!(
+                    d.app.graph_state.current_scroll_y < 1_000.0,
+                    "asked {asked}"
+                );
+                assert_eq!(from(&d), None, "asked {asked}");
+            }
+        }
+    );
+}
+
+/// A commit in the graph and rewritten while the graph goes to it is followed to its new version.
+#[test]
+fn graph_load_more__a_commit_rewritten_during_the_jump_is_followed() {
+    run_isolated!(
+        "graph_load_more__a_commit_rewritten_during_the_jump_is_followed",
+        |area| {
+            let (repo, mut d) = opened(area);
+            let old = hash_of(&repo, "main");
+            d.app.show_in_graph(hash_of(&repo, "main~200"));
+            // The answer of the count is still to come.
+            d.app.selected_hashes = [old.clone()].into();
+            d.app.graph_jump.as_mut().expect("a jump").selected = old.clone();
+            git(&repo, &["commit", "-q", "--amend", "-m", "written again"]);
+            refresh(&mut d);
+            let new = hash_of(&repo, "main");
+            assert_eq!(selected(&d.app).as_deref(), Some(new.as_str()));
+        }
+    );
 }
 
 /// *Show Graph From Here*, on a commit, a branch and in the palette: the commit and what comes before
@@ -704,6 +850,11 @@ fn graph_from_commit__from_a_commit_found_it_goes_back_where_the_graph_was() {
             d.app.show_whole_graph();
             d.app.open_repository(repo.to_string_lossy().into_owned());
             all_read(&mut d);
+            // It opens with the first commits: the place comes with the page that has it.
+            d.run_until("the page with the place", |app| {
+                app.graph_state.pending_top.is_none() && app.more_commits_epoch.is_none()
+            });
+            d.settle();
             assert_eq!(d.app.graph_state.current_scroll_y, at, "opened again");
             // From the top, with the row of the changes there, it is the top.
             fs::write(repo.join("new.txt"), "x\n").expect("a change");

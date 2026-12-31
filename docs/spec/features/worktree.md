@@ -35,7 +35,10 @@ one, the one open, locked, in the middle of an operation or gone.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_a_worktree_list_git_cannot_read_says_so_in_the_sidebar`,
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::rebase_abort_continue_and_worktree_lifecycle_are_end_to_end`,
   `crates/ctrlgit-core/tests/worktree_list.rs::worktree_list__a_folder_with_spaces_at_its_ends_is_read_as_it_is_with_each_git`,
-  `…/worktree_list.rs::worktree_list__the_format_of_a_git_before_2_36_keeps_the_spaces_of_a_path`.
+  `…/worktree_list.rs::worktree_list__the_format_of_a_git_before_2_36_keeps_the_spaces_of_a_path`,
+  `…/test_worktree_ops.rs::worktree_list__a_lock_and_an_operation_that_end_are_seen_to_end`,
+  `…/test_worktree_ops.rs::worktree_list__what_another_worktree_does_is_seen_at_each_step`,
+  `…/test_worktree_ops.rs::worktree_list__what_it_holds_and_why_it_is_locked_are_followed`.
 
 Acceptance:
 
@@ -311,14 +314,19 @@ Marks in the graph the commit each other worktree has checked out (the main one 
 - **Reads**: the worktree list the refresh read; nothing per frame.
 - **Thread**: window (drawing only).
 - **After**: a badge `wt: <branch>` in the info colour; its click selects the commit.
+- **When a worktree moves** with no branch moving (a detached one, a rebase over there), or one comes or goes: the periodic
+  refresh looks at the Git directory of each (its `HEAD`, its `gitdir`, and the names of a lock and of an operation in
+  progress: one listing and two `stat` a worktree, the list of tables with a reftable, and up to six more `stat` for one locked or in a rebase) and reads their list alone, never the history.
 - **Uses**: `graph.show`, `graph.select-commit`, `worktree.list`.
-- **Tested by**: none.
+- **Tested by**: `crates/ctrlgit-core/tests/test_worktree_ops.rs::worktree_graph_badge__a_worktree_that_moves_is_seen_without_reading_the_history`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/graph_shown.rs` (the names in the graph after random moves).
 
 Acceptance:
 
 - [ ] A commit checked out in a linked worktree on branch `topic` shows `wt: topic` in its row.
 - [ ] A click on the badge selects that commit.
 - [ ] The commit of the worktree open in the window has no `wt:` badge.
+- [ ] A detached worktree that goes to another commit in a terminal takes its badge along at the next refresh, which walks no commit.
 
 ### `worktree.branch-held` — A branch held by another worktree
 

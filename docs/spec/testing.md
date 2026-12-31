@@ -21,6 +21,7 @@ program installed).
 | UI components | One widget drawn with `egui::Context::run_ui` and synthetic input, its painted text and shapes inspected; shape counts that keep a long document O(visible) | `crates/ctrlgit-ui/tests/conflict_editor_e2e.rs`, `public_ui_e2e.rs`; `diff_view.rs` and other modules' tests | `cargo test -p ctrlgit-ui --test conflict_editor_e2e` |
 | Headless end-to-end | The whole `CtrlGitApp` driven by synthetic clicks and keys through the same `logic` + `ui` path eframe uses, widgets found by their accessible names and painted text, the repository checked afterwards | `crates/ctrlgit-ui/src/app/e2e_tests/`, one file per topic (`branches.rs`, `changes.rs`, `stash.rs`, `palette.rs`, …), the harness in `mod.rs` | `cargo test -p ctrlgit-ui --lib app::e2e_tests` |
 | Generated invariants | Random repositories from a seed; every discard, restore, *Put Back*, autostash, submodule action and Hard Reset held to its preview and to `git status` | `crates/ctrlgit-core/tests/discard_invariants_generated.rs`, `tests/common/random_repos.rs` | by hand, `#[ignore]`d (below) |
+| The proof of the graph | Random actions on histories made from a seed; the graph the window draws (rows, lines, shapes painted, names) held to `git log`, its lines followed one by one, and faults put in the product that it must see | `crates/ctrlgit-ui/src/app/e2e_tests/graph_shown.rs` and its folder, `crates/ctrlgit-ui/src/graph_faults.rs` | a few seeds and every fault with the suite; whole by hand, `#[ignore]`d (below) |
 | Older and newer git | The core suite and the generated invariants with git 2.39.5, 2.43.7 and the newest release, each built from source | `scripts/test-guard-with-git.sh` | by hand, Linux and macOS |
 | Benchmarks | Frame times, clicks, git processes and heap on large repositories, in release | `crates/ctrlgit-core/tests/bench_*.rs`, `crates/ctrlgit-ui/src/app/e2e_tests/bench.rs`, `crates/ctrlgit-ui/examples/bench_syntax.rs`; repositories from `scripts/bench_repos.py` | by hand, `#[ignore]`d (below) |
 | Windows suite | The whole suite on Windows 11 with Git for Windows and its antivirus, including the `cfg(windows)` tests (`e2e_tests/windows_pass.rs`, `tests/contained_windows.rs`, `tests/file_in_use.rs`) | the Windows node | `scripts/win.sh test [filter]` from the Linux node |
@@ -103,6 +104,8 @@ machine has (`NO_EDITOR`), so the toolbar is the same everywhere.
 - **Seeds.** The generated invariants use SplitMix64 with a fixed seed by default; a failure prints its seed and its
   smallest case, and `CTRLGIT_INVARIANT_SEED`, `CTRLGIT_INVARIANT_CASES`, `CTRLGIT_INVARIANT_ONLY` run it again. The
   same seed gives the same case on every platform (a link is built differently where links need a privilege).
+  The proof of the graph uses the same generator: `CTRLGIT_GRAPH_SEED`, `CTRLGIT_GRAPH_HISTORIES`,
+  `CTRLGIT_GRAPH_ACTIONS`; its seed gives the history and the actions, not how far the reads are when the next one comes.
 - **Time.** Fixtures that depend on dates set `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE`; the others depend on the
   order of commits, not their time.
 - **Nothing from the network.** Tests that need it are `#[ignore]`d with the reason (`avatars.rs`: "needs the
@@ -117,6 +120,13 @@ the discards, and before a release:
 ```bash
 cargo test -p ctrlgit-core --test discard_invariants_generated -- --ignored
 CTRLGIT_INVARIANT_CASES=2000 CTRLGIT_INVARIANT_SEED=0x1234 cargo test -p ctrlgit-core --test discard_invariants_generated -- --ignored --nocapture 2>&1 | grep -v '^\[git\]'
+```
+
+**The proof of the graph**, after any change to how the history is read, kept, paged or laid out, on Linux and on Windows;
+it must print no wrong graph ([DEVELOPMENT.md](../DEVELOPMENT.md), *The proof of the graph*):
+
+```bash
+cargo test -p ctrlgit-ui --lib --locked --release graph_show__the_whole_proof -- --ignored --nocapture 2>&1 | grep -v '^\[git\]'
 ```
 
 **Older and newer git**, before a release and when a git is released (a failure is a defect, never a test to skip):
@@ -156,7 +166,8 @@ The `verify` skill, which mirrors the CI's Test and Lint jobs:
 4. A change that can behave differently on Windows (paths, processes, line endings, file locking, the antivirus'
    slowness, `cfg(windows)`): `scripts/win.sh test` and `scripts/win.sh clippy`.
 5. Dependencies changed: `cargo deny check`. The guard or a discard changed: the generated invariants. A hot path
-   changed: its benchmarks before and after.
+   changed: its benchmarks before and after. The reading, the pages or the lines of the graph changed: the proof of
+   the graph, whole, on both systems.
 6. A visible change: its card, the user guide and `CHANGELOG.md` in the same commit (R2.7), and
    `docs/spec/check.sh` (step 6 of the verify skill; see the [code rules' table](code-rules.md#what-the-tools-check)).
 

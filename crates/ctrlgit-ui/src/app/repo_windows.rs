@@ -282,6 +282,7 @@ impl CtrlGitApp {
             // reset by `open_repository_now` (the selection given back by `restore_selection`, the graph's
             // caches, the inspector's file, diff and merge tool).
             commit_limit: _,
+            refresh_limit: _,
             selected_hashes: _,
             reflog_state: _,
             graph_state: _,

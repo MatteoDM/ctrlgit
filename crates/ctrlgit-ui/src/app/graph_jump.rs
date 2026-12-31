@@ -41,7 +41,7 @@ pub(crate) struct GraphPlace {
 pub(super) struct Jump {
     /// The commit selected, and the row to show: a stash without one is on the commit it was made
     /// on.
-    selected: String,
+    pub(super) selected: String,
     row: String,
     /// The user asked for the graph there: from it down, when it is far or not shown.
     asked: bool,
@@ -49,7 +49,15 @@ pub(super) struct Jump {
     counting: Option<Arc<AtomicBool>>,
     /// Its place is the one a search went by, and commits can have come since.
     by_the_search: bool,
+    /// How many times its place was counted, and the pages up to it did not bring it.
+    missed: u8,
+    /// The user scrolled elsewhere while the pages up to it were read.
+    left_by_hand: bool,
 }
+
+/// Pages are thrown away when the history moves while they are read: how many times a jump starts again
+/// from the new one, where commits come one after the other.
+const JUMPS_AGAIN: u8 = 5;
 
 impl Drop for Jump {
     fn drop(&mut self) {
@@ -129,6 +137,8 @@ impl CtrlGitApp {
             asked,
             counting,
             by_the_search: place.is_some(),
+            missed: 0,
+            left_by_hand: false,
         };
         if let Some(before) = place.filter(|before| *before <= reached_rows()) {
             self.graph_jump = Some(jump(None));
@@ -201,6 +211,9 @@ impl CtrlGitApp {
             let wanted = (before + 150).saturating_sub(repo.rows.len());
             self.load_more_commits(wanted.max(1));
         }
+        if let Some(jump) = &mut self.graph_jump {
+            jump.left_by_hand = false;
+        }
         self.graph_state.scroll_to_hash = Some(row);
         self.graph_state.scrolled_by_hand = false;
         self.settle_the_jump();
@@ -220,11 +233,20 @@ impl CtrlGitApp {
         if repo.rows.iter().any(|row| is_row(row, &jump.row)) {
             // The graph scrolls to it as it is drawn, unless the user scrolled elsewhere since.
             self.graph_jump = None;
+        } else if !reading && jump.left_by_hand {
+            // Its pages did not bring it: the view is not taken back there.
+            self.graph_jump = None;
         } else if !reading && jump.by_the_search {
             let (selected, asked) = (jump.selected.clone(), jump.asked);
             self.jump_to(selected, asked, None);
+        } else if !reading && jump.missed < JUMPS_AGAIN {
+            let (selected, asked, missed) = (jump.selected.clone(), jump.asked, jump.missed + 1);
+            self.jump_to(selected, asked, None);
+            if let Some(jump) = &mut self.graph_jump {
+                jump.missed = missed;
+            }
         } else if !reading {
-            self.not_reached(Ok(CommitDown::NotShown));
+            self.not_reached(Err("the history keeps changing".to_string()));
         }
     }
 
@@ -277,9 +299,12 @@ impl CtrlGitApp {
     /// The user scrolls the graph: it goes nowhere by itself, but where it was asked to.
     pub(super) fn leave_the_view_scrolled(&mut self) {
         if std::mem::take(&mut self.graph_state.scrolled_by_hand)
-            && self.graph_jump.as_ref().is_some_and(|jump| !jump.asked)
+            && let Some(jump) = &mut self.graph_jump
         {
-            self.graph_jump = None;
+            jump.left_by_hand = true;
+            if !jump.asked {
+                self.graph_jump = None;
+            }
         }
     }
 

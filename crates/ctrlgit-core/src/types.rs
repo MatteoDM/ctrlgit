@@ -879,10 +879,9 @@ pub struct RepoState {
     /// The other names of the authors, for a search among `rows`.
     #[serde(skip)]
     pub mailmap: crate::git::mailmap::Mailmap,
-    /// The commits of the references git walks with the remote branches and no list shows (a
-    /// remote's `HEAD`).
+    /// The references git walks with the remote branches and no list shows (a remote's `HEAD`).
     #[serde(skip)]
-    pub unlisted_tips: Vec<String>,
+    pub unlisted_tips: Vec<NamedRef>,
     /// What makes git see another history than the commits record (a shallow clone, grafts,
     /// replaced objects), in a number.
     #[serde(skip)]

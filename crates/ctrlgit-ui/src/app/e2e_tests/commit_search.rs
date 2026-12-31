@@ -159,6 +159,7 @@ fn refresh_all(d: &mut Driver) {
 
 pub(super) fn all_read(d: &mut Driver) {
     d.run_until("every read", |app| {
+        // A page of commits too: on a loaded machine it comes after the rest.
         !app.is_refreshing
             && !app.pending_full_refresh
             && app.reads_pending == 0
@@ -1858,6 +1859,35 @@ fn graph_filter_search__two_commits_first_parents_pass_by_stay_over_a_refresh() 
             git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
             refresh_all(&mut d);
             assert_eq!(selected(&d.app).as_ref(), Some(&one));
+        }
+    );
+}
+
+/// The search is closed on a commit far down, and opened again while the graph is still on its way to
+/// it: it goes there no more. The jump waited under the search, to move the graph later.
+#[test]
+fn graph_load_more__a_search_opened_again_ends_the_jump_to_the_commit_chosen() {
+    run_isolated!(
+        "graph_load_more__a_search_opened_again_ends_the_jump_to_the_commit_chosen",
+        |area| {
+            let repo = a_hundred_commits(area);
+            let mut d = few_loaded(&repo);
+            d.only_refreshes_asked_for();
+            filter_by(&mut d, "okapi");
+            assert_eq!(subjects(&d.app), ["giraffe"]);
+            assert!(selected(&d.app).is_some(), "the one found is chosen");
+            // The page that brings it is held.
+            let none = crossbeam_channel::unbounded().1;
+            let pages = std::mem::replace(&mut d.app.more_commits_rx, none);
+            d.app.close_graph_search();
+            d.run_until("the way to the commit", |app| app.graph_jump.is_some());
+            d.app.graph_search_open = true;
+            d.app.search_query = "work 7".into();
+            d.app.graph_search_filter = false;
+            d.app.set_graph_search_filter(true);
+            assert!(d.app.graph_jump.is_none(), "still on its way");
+            d.app.more_commits_rx = pages;
+            d.run_until("the commits found", |app| found_all(app, "work 7"));
         }
     );
 }

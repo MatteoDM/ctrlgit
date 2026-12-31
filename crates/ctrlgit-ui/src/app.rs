@@ -718,6 +718,8 @@ pub struct CtrlGitApp {
     pub repo_root: String,
     pub repo_state: Option<RepoState>,
     pub commit_limit: usize,
+    /// [`Self::commit_limit`] as the refresh under way was asked for it.
+    refresh_limit: usize,
     pub config: CtrlGitConfig,
     pub selected_hashes: HashSet<String>,
     /// The selection a repository had when it was left, given back on the return: its
@@ -1677,6 +1679,7 @@ impl CtrlGitApp {
             repo_root: root_str.clone(),
             repo_state: None,
             commit_limit: limit,
+            refresh_limit: limit,
             config,
             selected_hashes: HashSet::new(),
             restored_selection_pending: false,

@@ -101,6 +101,12 @@ impl HistorySearch {
         self.going == Going::Done
     }
 
+    /// Done, and no page of the commits found on its way.
+    #[cfg(test)]
+    pub fn is_still(&self) -> bool {
+        self.is_done() && !matches!(self.page, Page::Read(_))
+    }
+
     pub fn is_shown(&self) -> bool {
         self.shown
     }

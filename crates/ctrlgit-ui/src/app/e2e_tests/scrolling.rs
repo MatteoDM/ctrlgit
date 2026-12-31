@@ -90,6 +90,177 @@ fn branch_in_the_middle(d: &Driver) -> String {
         .expect("branches in the sidebar")
 }
 
+/// Scrolled far down, the graph becomes a short list (a branch alone, the commits a search found): it
+/// was blank for some frames, as the view slid back to the end of the rows.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_show__a_shorter_list_is_in_view_from_its_first_frame() {
+    run_isolated!(
+        "graph_show__a_shorter_list_is_in_view_from_its_first_frame",
+        |area| {
+            let repo = long_history_repo(area);
+            git(&repo, &["branch", "short", "main~690"]);
+            let short: usize = git_stdout(&repo, &["rev-list", "--count", "short"])
+                .trim()
+                .parse()
+                .expect("a count");
+            let mut d = Driver::open(&repo);
+            d.run_until("the history", |app| {
+                (app.repo_state.as_ref()).is_some_and(|repo| repo.rows.len() > 400)
+            });
+            // No row of the changes: as it comes and goes it moves the view, which hid this.
+            git(&repo, &["reset", "-q", "--hard"]);
+            git(&repo, &["clean", "-fdq"]);
+            d.app.refresh_state();
+            d.run_until("no changes", |app| {
+                (app.repo_state.as_ref())
+                    .is_some_and(|repo| !crate::graph::full_layout::has_wip(repo))
+            });
+            // The second time from the graph of a commit: the row that was at the top before it is
+            // looked for as the branch comes, and is not in it.
+            for from_a_commit in [false, true] {
+                let far = Some(300.0 * crate::graph::canvas::ROW_HEIGHT);
+                d.app.graph_state.pending_scroll_y = far;
+                d.settle();
+                if from_a_commit {
+                    let from = git_stdout(&repo, &["rev-parse", "main~2"]);
+                    d.app.show_graph_from(from.trim().to_string());
+                    d.run_until("the graph from the commit", |app| {
+                        (app.repo_state.as_ref())
+                            .is_some_and(|repo| crate::branch_menu::shown_from(repo).is_some())
+                    });
+                    d.settle();
+                    d.app.graph_state.pending_scroll_y = far;
+                    d.settle();
+                }
+                assert!(d.app.graph_state.current_scroll_y > 5_000.0);
+                d.app.set_solo(Some("refs/heads/short".into()));
+                // The very frame that has the new rows.
+                d.run_until("the branch alone", |app| {
+                    (app.repo_state.as_ref()).is_some_and(|repo| repo.rows.len() <= short + 1)
+                });
+                let first = graph_hashes(&d.app)[0][..7].to_string();
+                assert!(
+                    d.has(&first),
+                    "blank, {from_a_commit}: {:?}",
+                    d.visible_labels()
+                );
+                d.app.set_solo(None);
+                d.run_until("the history again", |app| {
+                    (app.repo_state.as_ref()).is_some_and(|repo| repo.rows.len() > 400)
+                });
+            }
+        }
+    );
+}
+
+/// The repositories share one scroll area: back on a tab and at once on one branch alone, the graph
+/// was drawn where the other tab had been left, past its own end.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_show__a_tab_is_not_drawn_where_another_was_scrolled() {
+    run_isolated!(
+        "graph_show__a_tab_is_not_drawn_where_another_was_scrolled",
+        |area| {
+            let [one, other] = ["one", "other"].map(|name| {
+                let area = area.join(name);
+                std::fs::create_dir_all(&area).expect("create");
+                let repo = long_history_repo(&area);
+                git(&repo, &["branch", "short", "main~690"]);
+                repo
+            });
+            let mut d = Driver::open(&one);
+            let far = Some(300.0 * crate::graph::canvas::ROW_HEIGHT);
+            d.app.graph_state.pending_scroll_y = far;
+            d.settle();
+            let from = git_stdout(&one, &["rev-parse", "main~2"]);
+            d.app.show_graph_from(from.trim().to_string());
+            let read = |app: &CtrlGitApp| app.repo_state.is_some() && !app.is_refreshing;
+            d.run_until("the graph from the commit", read);
+            d.settle();
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            d.run_until("the other repository", |app| {
+                std::path::Path::new(&app.repo_root) == other && read(app)
+            });
+            d.app.graph_state.pending_scroll_y = far;
+            d.settle();
+            assert!(d.app.graph_state.current_scroll_y > 5_000.0);
+            d.app.open_repository(one.to_string_lossy().into_owned());
+            d.app.set_solo(Some("refs/heads/short".into()));
+            d.run_until("the branch alone", |app| {
+                (app.repo_state.as_ref()).is_some_and(|repo| !repo.rows.is_empty())
+            });
+            let first = graph_hashes(&d.app)[0][..7].to_string();
+            assert!(d.has(&first), "blank: {:?}", d.visible_labels());
+
+            // The same with a list of no rows between the two, which draws nothing.
+            d.app.set_solo(None);
+            d.run_until("the history", |app| {
+                (app.repo_state.as_ref()).is_some_and(|repo| repo.rows.len() > 400)
+            });
+            d.app.graph_state.pending_scroll_y = far;
+            d.settle();
+            let first = graph_hashes(&d.app)[0][..7].to_string();
+            assert!(!d.has(&first));
+            d.app.graph_state.current_scroll_y = 0.0;
+            d.step(Vec::new());
+            assert!(d.has(&first), "blank: {:?}", d.visible_labels());
+        }
+    );
+}
+
+/// Near the end of the rows, the row of the changes goes as they are committed or discarded: the
+/// commits stay where they are on screen.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_show__commits_stay_where_they_are_as_the_changes_go_near_the_end() {
+    run_isolated!(
+        "graph_show__commits_stay_where_they_are_as_the_changes_go_near_the_end",
+        |area| {
+            let repo = long_history_repo(area);
+            git(&repo, &["reset", "-q", "--hard"]);
+            git(&repo, &["clean", "-fdq"]);
+            let changes = repo.join("changes.txt");
+            let has_wip = |app: &CtrlGitApp| {
+                let repo = app.repo_state.as_ref()?;
+                (!app.is_refreshing).then(|| crate::graph::full_layout::has_wip(repo))
+            };
+            std::fs::write(&changes, "x\n").expect("write");
+            let mut d = Driver::open(&repo);
+            d.run_until("the history", |app| {
+                (app.repo_state.as_ref()).is_some_and(|repo| repo.rows.len() > 400)
+            });
+            // From whole rows above the end, too.
+            for above in [2.0, 20.0, 40.0] {
+                std::fs::write(&changes, "x\n").expect("write");
+                d.app.refresh_state();
+                d.run_until("the changes", |app| has_wip(app) == Some(true));
+                d.settle();
+                d.app.graph_state.pending_scroll_y = Some(f32::MAX);
+                d.settle();
+                let end = d.app.graph_state.scroll_end;
+                d.app.graph_state.pending_scroll_y = Some(end - above);
+                d.settle();
+                let top = |d: &Driver| {
+                    let repo = d.app.repo_state.as_ref().expect("a repository");
+                    d.app.graph_state.top_row(repo).expect("a row at the top")
+                };
+                let before = top(&d);
+                std::fs::remove_file(&changes).expect("remove");
+                d.app.refresh_state();
+                d.run_until("no changes", |app| has_wip(app) == Some(false));
+                d.settle();
+                let after = top(&d);
+                assert_eq!(before.0, after.0, "{above} above the end");
+                assert!(
+                    (before.1 - after.1).abs() < 0.5,
+                    "{above}: {before:?} {after:?}"
+                );
+            }
+        }
+    );
+}
+
 /// Matteo, 08/12/2026: scrolling was short with the wheel and with the trackpad, in every view.
 /// A notch scrolls 100 points (a browser's), a trackpad's pixel `PIXEL_POINTS` points as at 100%
 /// zoom, at every interface zoom, in the graph and in a list of the sidebar; *Scroll Speed*

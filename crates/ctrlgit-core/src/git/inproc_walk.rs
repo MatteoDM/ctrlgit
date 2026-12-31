@@ -23,6 +23,15 @@ use gix::ObjectId;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
+/// The date git sorts a commit by, of its committer's `seconds`: git reads one before 1970 as an
+/// enormous number, so that commit comes before all the others, and of two the later one first.
+pub(crate) fn sorted_as(seconds: i64) -> i64 {
+    match seconds < 0 {
+        true => i64::MAX + (seconds + 1),
+        false => seconds,
+    }
+}
+
 /// git's `SLOP`: how many commits the walk still takes once only uninteresting ones are queued.
 const SLOP: u32 = 5;
 
@@ -362,7 +371,7 @@ impl<'repo, 'cache> Walk<'repo, 'cache> {
             .ok_or_else(|| format!("commit {id} is missing"))?
             .to_owned(|| ())
             .map_err(err)?;
-        let date = commit.commit_time;
+        let date = sorted_as(commit.commit_time);
         self.node(id).parsed = Some((date, commit.parents.into_iter().collect()));
         Ok(date)
     }

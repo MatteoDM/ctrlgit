@@ -15,7 +15,7 @@ use crate::git::commit_text::CommitText;
 use crate::git::exec::{GIT_CANCELLED, git_exec, git_exec_stream_until};
 use crate::git::inproc::lossy;
 use crate::git::inproc_state::{LogWalk, body_without_leading_blank_lines, subject};
-use crate::git::inproc_walk::{Between, Skews};
+use crate::git::inproc_walk::{Between, Skews, sorted_as};
 use crate::git::parse::{FIELD_SEP, description_preview};
 use crate::repo::{GraphView, Names};
 use crate::types::{Commit, Row, Scope};
@@ -1152,7 +1152,7 @@ impl<'a> Look<'a> {
                     email: &email,
                     mapped: mapped.as_ref().map(|(name, email)| (&**name, &**email)),
                     date: author.seconds(),
-                    committed: committer.seconds(),
+                    committed: sorted_as(committer.seconds()),
                     subject: &subject(message.as_ref()),
                     body: &message_body(message.as_ref()),
                 },
@@ -1292,7 +1292,8 @@ fn fields_of(record: &str) -> Option<Fields<'_>> {
         email,
         mapped: ((name, address) != (author, email)).then_some((name, address)),
         date: date.parse().unwrap_or(0),
-        committed: committed.parse().unwrap_or(0),
+        // git writes none for a date before 1970, which it sorts first.
+        committed: committed.parse().unwrap_or(sorted_as(-1)),
         subject,
         body,
     })

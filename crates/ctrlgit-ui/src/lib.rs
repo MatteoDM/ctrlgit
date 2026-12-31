@@ -15,6 +15,8 @@ pub mod external_editor;
 pub mod file_icons;
 pub mod fit;
 pub mod graph;
+#[cfg(test)]
+mod graph_faults;
 pub mod icons;
 pub mod inspector;
 pub mod keys;

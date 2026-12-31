@@ -41,6 +41,8 @@ pub struct RefreshCursor {
     /// The commit checked out could not be read, so no tick says what changed since it: whether the
     /// repository's files say why, and so when it is back.
     commit_unread: Option<bool>,
+    /// Where the other worktrees are ([`crate::git::gitdir::other_worktrees_stamp`]).
+    worktrees: Option<u64>,
     /// A part a tick does not read could not be: when all is read again.
     try_again: TryAgain,
 }
@@ -120,6 +122,8 @@ pub struct WorkingSnapshot {
     pub stash_applied: Option<crate::ops::StashApplied>,
     /// `None` when no submodule moved, so the previous list is still valid.
     pub submodules: Option<Vec<Submodule>>,
+    /// `None` when no other worktree moved.
+    pub worktrees: Option<Vec<Worktree>>,
     /// The changes or the operation in progress, when they could not be read: what this holds of them
     /// is nothing, and [`RepoState::apply_working`] leaves what was shown.
     pub unread: Vec<UnreadPart>,
@@ -202,6 +206,7 @@ fn read(
     let root_path = Path::new(root);
     // Taken before reading anything, so a change made during the refresh is seen next time.
     let history = crate::git::gitdir::history_fingerprint(root_path);
+    let worktrees_at = crate::git::gitdir::other_worktrees_stamp(root_path);
 
     let tried = cursor
         .map(|c| c.try_again)
@@ -276,6 +281,7 @@ fn read(
             submodule_look_inside: config.submodules_show_status_badges,
             submodules_read_at: ReadAt(Some(std::time::Instant::now())),
             operation_unread: why_not_read(&state.unread, RepoPart::Operation),
+            worktrees: worktrees_at,
             commit_unread: state
                 .unread(RepoPart::Commit)
                 .map(|_| crate::git::head::unread_in_files(root)),
@@ -331,6 +337,7 @@ fn read(
                 changes_set_aside: crate::ops::left_by_a_merge(root),
                 operation,
                 submodules: None,
+                worktrees: None,
                 unread,
             };
             return Ok((RefreshOutcome::Working(snapshot), next));
@@ -392,12 +399,26 @@ fn read(
         },
         operation_unread,
         commit_unread: None,
+        worktrees: worktrees_at,
         try_again: previous.try_again,
     };
     if &next == previous {
         return Ok((RefreshOutcome::Unchanged, next));
     }
 
+    // Their names in the graph and in the sidebar, never the history: a rebase in another worktree
+    // moves its `HEAD` at each step.
+    let worktrees = (next.worktrees != previous.worktrees)
+        .then(|| match read_worktrees(root) {
+            Ok(worktrees) => Some(worktrees),
+            Err(error) => {
+                let why = unread::why_of(error);
+                unread.push(UnreadPart::whole(RepoPart::Worktrees, why));
+                next.try_again = TryAgain::default().next();
+                None
+            }
+        })
+        .flatten();
     let submodules = (next.submodules != previous.submodules
         || next.submodule_dirt != previous.submodule_dirt
         || next.submodule_look_inside != previous.submodule_look_inside)
@@ -473,6 +494,7 @@ fn read(
         operation,
         operation_detail,
         submodules,
+        worktrees,
         unread,
     };
     Ok((RefreshOutcome::Working(snapshot), next))
@@ -997,6 +1019,8 @@ fn assemble_repo_state_with_status(
             (Vec::new(), false, None)
         } else {
             let start = |scope: Option<&Scope>| -> HistoryWalk {
+                let scope = scope.cloned().map(|scope| by_commit(scope, &parsed_refs));
+                let scope = scope.as_ref();
                 let mut log_args: Vec<String> = Vec::new();
                 if first_parent {
                     log_args.push("--first-parent".to_string());
@@ -1080,14 +1104,27 @@ fn assemble_repo_state_with_status(
             let mut walk = start(scope);
             let mut parsed = walk.first_page_kept(root, limit);
             // Solo mode walks only the soloed refs; a stash made on a commit of that history is
-            // part of it too, so the walk is repeated with it as one more tip.
+            // part of it too, so the walk is repeated with it as one more tip. With a clock behind
+            // it can bring up a commit that was further down, with a stash of its own: again,
+            // until none is left out.
             if let Some(Scope::Refs { refs }) = scope
                 && !matches!(filter, Some(Filter::Ref { .. }))
             {
-                let based = walk.stashes_based_on(&stashes, &parsed);
-                if !based.is_empty() {
-                    let refs = refs.iter().cloned().chain(based.iter().cloned()).collect();
-                    walk = start(Some(&Scope::Refs { refs }));
+                let mut based: HashSet<String> = HashSet::new();
+                loop {
+                    let known = based.len();
+                    based.extend(walk.stashes_based_on(&stashes, &parsed));
+                    if based.len() == known {
+                        break;
+                    }
+                    let with = stashes.iter().map(|stash| &stash.hash);
+                    let with = with.filter(|hash| based.contains(*hash));
+                    let refs = refs.iter().chain(with).cloned().collect();
+                    walk = HistoryWalk {
+                        // Read again meanwhile, where the history moved.
+                        fingerprint: walk.fingerprint,
+                        ..start(Some(&Scope::Refs { refs }))
+                    };
                     parsed = walk.first_page_kept(root, limit);
                 }
                 walk.solo_stashes = stashes
@@ -1348,6 +1385,10 @@ pub fn load_more_history(root: &str, cursor: HistoryCursor, count: usize) -> His
         }
     })
 }
+
+/// Why [`HistoryWalk::advance`] gives nothing: a reference moved while git read the history in more
+/// than one command.
+const HISTORY_MOVED: &str = "the history moved while it was read";
 
 /// The most commits the walk reads past the page it gives, to see whether one of them has a parent
 /// in the page ([`HistoryWalk::page_len`]). The kernel's history has 396 such pairs in 800 000
@@ -1610,10 +1651,34 @@ impl HistoryWalk {
         })
     }
 
+    /// [`Self::advance`] from the start, again where a reference moved while git read in more than
+    /// one command.
+    fn settled_page(&mut self, root: &str, limit: usize) -> Result<Vec<Commit>, String> {
+        /// Where something keeps writing to the repository, the last read is shown as it comes: the
+        /// next refresh sees that the history moved.
+        const TRIES: usize = 3;
+        let from_the_start = self.clone();
+        let mut tries = 1;
+        loop {
+            match self.advance(root, limit) {
+                Err(why) if why == HISTORY_MOVED && tries < TRIES => {}
+                page => return page,
+            }
+            tries += 1;
+            let now = crate::git::gitdir::history_fingerprint(Path::new(root));
+            *self = HistoryWalk {
+                // Without one nothing is compared, and no page is appended to these rows.
+                fingerprint: now.filter(|_| tries < TRIES),
+                ..from_the_start.clone()
+            };
+        }
+    }
+
     /// The first `limit` commits shown: what one `git log --max-count=<limit + snapshots + 1>`
     /// gives, without the stash snapshots. An in-process walk that fails hands it to git.
     fn first_page(&mut self, root: &str, limit: usize) -> Vec<Commit> {
-        let page = match self.advance(root, limit) {
+        let page = self.settled_page(root, limit);
+        let page = match page {
             Ok(page) => page,
             Err(e) if matches!(self.source, WalkSource::Git { .. }) => {
                 self.failed = Some(e);
@@ -1631,7 +1696,7 @@ impl HistoryWalk {
                     shown: 0,
                     ..self.clone()
                 };
-                self.advance(root, limit).unwrap_or_else(|e| {
+                self.settled_page(root, limit).unwrap_or_else(|e| {
                     self.failed = Some(e);
                     Vec::new()
                 })
@@ -1683,11 +1748,33 @@ impl HistoryWalk {
                             }
                             self.git_stopped = Some(why);
                         }
+                        // `--skip` counts from the references as they are now: after one moved, a
+                        // commit would come twice, or not at all.
+                        if self.walked > 0
+                            && self.fingerprint.is_some()
+                            && crate::git::gitdir::history_fingerprint(Path::new(root))
+                                != self.fingerprint
+                        {
+                            return Err(HISTORY_MOVED.to_string());
+                        }
                         commits
                     }
                 };
                 self.exhausted = commits.len() < want;
                 self.walked += commits.len();
+                // The last try of [`Self::settled_page`], that nothing compares: what a reference
+                // that moved brings again is left out, and a read of nothing else ends it.
+                let commits = match self.source {
+                    WalkSource::Git { .. } if self.fingerprint.is_none() => {
+                        let read: HashSet<&str> =
+                            self.pending.iter().map(|c| c.hash.as_str()).collect();
+                        let new = |c: &Commit| !read.contains(c.hash.as_str());
+                        let new: Vec<Commit> = commits.into_iter().filter(new).collect();
+                        self.exhausted |= new.is_empty();
+                        new
+                    }
+                    _ => commits,
+                };
                 COMMITS_WALKED.with(|n| n.set(n.get() + commits.len()));
                 self.pending.extend(commits);
             }
@@ -1935,6 +2022,44 @@ fn scope_on_current_refs(scope: Option<&Scope>, refs: &ParsedRefs) -> Option<Sco
     }
 }
 
+/// `scope` ([`scope_on_current_refs`]) with the branches by the commit `refs` has them on: a name is
+/// not looked for again. One deleted meanwhile, or whose file can't be opened just then, would be left
+/// out of the graph with nothing said (`--ignore-missing`).
+fn by_commit(scope: Scope, refs: &ParsedRefs) -> Scope {
+    let local = refs
+        .branches
+        .iter()
+        .map(|b| (format!("refs/heads/{}", b.name), &b.hash));
+    let remote = refs
+        .remote_branches
+        .iter()
+        .map(|b| (format!("refs/remotes/{}", b.name), &b.hash));
+    let commits: HashMap<String, &String> = local.chain(remote).collect();
+    let on = |names: Vec<String>| -> Vec<String> {
+        let commit = |name: String| commits.get(&name).map_or(name, |commit| (*commit).clone());
+        names.into_iter().map(commit).collect()
+    };
+    match scope {
+        Scope::Refs { refs } => Scope::Refs { refs: on(refs) },
+        Scope::Muted {
+            visible_refs,
+            muted_branches,
+            muted_tags,
+            muted_stashes,
+            hide_tags,
+            hide_stashes,
+        } => Scope::Muted {
+            visible_refs: on(visible_refs),
+            muted_branches,
+            muted_tags,
+            muted_stashes,
+            hide_tags,
+            hide_stashes,
+        },
+        other => other,
+    }
+}
+
 /// The graph's `git log` walked in process, for the filters and scopes it reproduces: the same
 /// start points as the arguments built in [`assemble_repo_state`], following only first parents
 /// with `first_parent` (`--first-parent`). `None` runs git.
@@ -1963,13 +2088,14 @@ fn graph_walk_inproc(
         .into_iter()
         .chain(stashes.map(LogTip::Rev))
         .collect(),
-        (None, Some(Scope::Current)) => std::iter::once(LogTip::Required("HEAD"))
-            .chain(stashes.map(LogTip::Required))
+        (None, Some(Scope::Current)) => std::iter::once(LogTip::Rev("HEAD"))
+            .chain(stashes.map(LogTip::Rev))
             .collect(),
         (None, Some(Scope::Local)) => std::iter::once(LogTip::Prefix("refs/heads/"))
-            .chain(stashes.map(LogTip::Required))
+            .chain(stashes.map(LogTip::Rev))
             .collect(),
-        (None, Some(Scope::Refs { refs })) => refs.iter().map(|r| LogTip::Required(r)).collect(),
+        // By commit ([`by_commit`]), with the stashes made on its commits.
+        (None, Some(Scope::Refs { refs })) => refs.iter().map(|r| LogTip::Rev(r)).collect(),
         (None, Some(Scope::From { commit })) => vec![LogTip::Required(commit)],
         (
             None,
@@ -1984,16 +2110,17 @@ fn graph_walk_inproc(
         ) => {
             let mut tips: Vec<LogTip<'_>> = visible_refs
                 .iter()
-                .map(|r| LogTip::Required(r.as_str()))
+                .map(|r| LogTip::Rev(r.as_str()))
                 .collect();
             if !*hide_tags && muted_tags.is_empty() {
                 tips.push(LogTip::Prefix("refs/tags/"));
             } else if !*hide_tags || !muted_tags.is_empty() {
-                for t in tags {
-                    if tag_shown(*hide_tags, muted_tags, &t.name) {
-                        tips.push(LogTip::Rev(&t.hash));
-                    }
-                }
+                let mut tags: Vec<&NamedRef> = tags
+                    .iter()
+                    .filter(|tag| tag_shown(*hide_tags, muted_tags, &tag.name))
+                    .collect();
+                tags.sort_by(|a, b| a.name.cmp(&b.name));
+                tips.extend(tags.iter().map(|tag| LogTip::Rev(&tag.hash)));
             }
             tips.push(LogTip::Rev("HEAD"));
             for s in stashes {
@@ -2039,18 +2166,17 @@ fn view_tips(
             muted_stashes,
             ..
         }) => {
-            let mut args = Vec::new();
+            // In the order the walk in process starts from: what comes first of one second goes by it.
+            let args = vec!["--ignore-missing".to_string()];
             let mut tips = visible_refs.clone();
-            if !*hide_tags && muted_tags.is_empty() {
-                args.push("--tags".to_string());
-            } else {
-                tips.extend(
-                    tags.iter()
-                        .filter(|tag| tag_shown(*hide_tags, muted_tags, &tag.name))
-                        .map(|tag| format!("refs/tags/{}", tag.name)),
-                );
-            }
-            args.extend(head());
+            let mut tags: Vec<&NamedRef> = tags
+                .iter()
+                .filter(|tag| tag_shown(*hide_tags, muted_tags, &tag.name))
+                .collect();
+            tags.sort_by(|a, b| a.name.cmp(&b.name));
+            // By commit: git looks for each name in turn, and one that is not UTF-8 is not found.
+            tips.extend(tags.iter().map(|tag| tag.hash.clone()));
+            tips.push("HEAD".to_string());
             tips.extend(
                 stashes
                     .iter()
@@ -2083,6 +2209,7 @@ fn tips_git_reads(
 ) -> (Vec<String>, Vec<String>) {
     if head_unread {
         args.retain(|arg| arg != "HEAD");
+        tips.retain(|tip| tip != "HEAD");
     }
     if !left_out && !head_unread {
         return (args, tips);
@@ -2253,8 +2380,8 @@ impl GraphView {
     /// moment.
     pub(crate) fn starts(&self) -> Vec<String> {
         let (args, tips) = view_tips(self.scope.as_ref(), &self.refs.tags, &self.stashes);
-        let hashes = |refs: &[NamedRef]| -> Vec<String> {
-            let mut refs: Vec<&NamedRef> = refs.iter().collect();
+        let hashes = |refs: &[NamedRef], unlisted: &[NamedRef]| -> Vec<String> {
+            let mut refs: Vec<&NamedRef> = refs.iter().chain(unlisted).collect();
             refs.sort_by(|a, b| a.name.cmp(&b.name));
             refs.iter().map(|r| r.hash.clone()).collect()
         };
@@ -2284,10 +2411,11 @@ impl GraphView {
                     starts.extend(branches.iter().map(|b| b.hash.clone()));
                 }
                 "--remotes" => {
-                    starts.extend(hashes(&self.refs.remote_branches));
-                    starts.extend(self.refs.unlisted.iter().cloned());
+                    // Each in its place by name, as git: commits of one second go by it.
+                    let (listed, unlisted) = (&self.refs.remote_branches, &self.refs.unlisted);
+                    starts.extend(hashes(listed, unlisted));
                 }
-                "--tags" => starts.extend(hashes(&self.refs.tags)),
+                "--tags" => starts.extend(hashes(&self.refs.tags, &[])),
                 "HEAD" => starts.extend(self.head.clone()),
                 _ => {}
             }
@@ -3287,6 +3415,68 @@ mod tests {
                 .collect();
         assert_eq!(waits, [10, 20, 40, 80, 160, 300, 300]);
         assert!(!TryAgain::default().due() && !TryAgain::default().next().due());
+    }
+
+    /// Between the read of the references and that of the history a branch is deleted, or its file
+    /// can't be opened (an antivirus): its commits are shown all the same. In process the whole graph
+    /// was empty; git, told to ignore what is missing, left the branch out. Nothing said so.
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn graph_hide_ref__a_branch_that_goes_or_cannot_be_read_meanwhile_is_still_shown() {
+        let dir = std::env::temp_dir().join(format!("ctrlgit_branch_gone_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_str().unwrap();
+        let git = |args: &[&str]| crate::git::exec::git_exec(root, args).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "user.email", "t@example.invalid"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&["checkout", "-q", "-b", "aside"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "of the side"]);
+        git(&["checkout", "-q", "main"]);
+        let (out, _) = refs_with_git_and_left_out(root).unwrap();
+        let refs = crate::git::parse::parse_refs(&out);
+        let hidden = Scope::Muted {
+            visible_refs: Vec::new(),
+            muted_branches: vec!["another".to_string()],
+            muted_tags: Vec::new(),
+            muted_stashes: Vec::new(),
+            hide_tags: false,
+            hide_stashes: false,
+        };
+        let solo = Scope::Refs {
+            refs: vec!["refs/heads/aside".to_string()],
+        };
+        let file = dir.join(".git/refs/heads/aside");
+        for damaged in [false, true] {
+            match damaged {
+                false => std::fs::remove_file(&file).unwrap(),
+                true => std::fs::write(&file, "no commit").unwrap(),
+            }
+            for scope in [&hidden, &solo] {
+                let scope = scope_on_current_refs(Some(scope), &refs).map(|s| by_commit(s, &refs));
+                let walk = graph_walk_inproc(root, None, scope.as_ref(), &[], &[], false);
+                let here = walk.expect("in process").next(root, 10).expect("read");
+                let (args, tips) = view_tips(scope.as_ref(), &[], &[]);
+                let args: Vec<String> = ["log", "-z", &format!("--format={LOG_FORMAT}")]
+                    .map(str::to_string)
+                    .into_iter()
+                    .chain(args)
+                    .chain(["--stdin".to_string()])
+                    .collect();
+                let (tips, mut out) = (tips.join("\n"), Vec::new());
+                let mut take = |written: &[u8]| out.extend_from_slice(written);
+                let stdin = Some(tips.as_bytes());
+                git_exec_stream_until(root, &args, &[], stdin, &|| false, &mut take).unwrap();
+                let there = parse_log(&String::from_utf8_lossy(&out));
+                for read in [here, there] {
+                    let read: Vec<&str> = read.iter().map(|c| c.subject.as_str()).collect();
+                    assert_eq!(read, ["of the side", "base"], "{damaged} {scope:?}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An unlock that deletes a worktree's `locked` file while `git worktree list` reads it makes

@@ -1658,6 +1658,10 @@ pub struct GraphCanvasState {
     /// The wheel or the trackpad moved the view, since the app last looked.
     pub scrolled_by_hand: bool,
     pub current_scroll_y: f32,
+    /// Where the scroll area was left as the graph was last drawn.
+    pub scroll_drawn: f32,
+    /// How far the rows drawn last could be scrolled.
+    pub scroll_end: f32,
     /// The scroll position to put the graph at on the next frame (back on a repository).
     pub pending_scroll_y: Option<f32>,
     /// The commit to put at the top of the graph and how far into its row, back on a
@@ -1836,6 +1840,8 @@ impl Default for GraphCanvasState {
             scroll_to_hash: None,
             scrolled_by_hand: false,
             current_scroll_y: 0.0,
+            scroll_drawn: 0.0,
+            scroll_end: 0.0,
             pending_scroll_y: None,
             pending_top: None,
             pending_top_rows: 0,
@@ -2044,7 +2050,12 @@ impl GraphCanvasState {
             && self.last_filter_path == filter_path
             && self.last_first_parent == repo.first_parent
             && self.last_search_results == search_results;
-        if !same_top || self.last_rows_len != repo.rows.len() {
+        let changed = !same_top || self.last_rows_len != repo.rows.len();
+        #[cfg(test)]
+        let changed = changed
+            && !(self.last_rows_len > 0
+                && crate::graph_faults::has(crate::graph_faults::Fault::OldLinesUnchecked));
+        if changed {
             // Taken now, used or not: a layout ahead is for the first layout of its state, a
             // page ahead for the rows that come with it.
             let ahead = self.layout_ahead.take();
@@ -2162,6 +2173,7 @@ impl GraphCanvasState {
         for wt in &repo.worktrees {
             wt.path.hash(&mut hasher);
             wt.branch.hash(&mut hasher);
+            wt.hash.hash(&mut hasher);
         }
         let solo_refs = crate::branch_menu::solo_scope_refs(repo);
         solo_refs.hash(&mut hasher);
@@ -2910,6 +2922,29 @@ pub fn render_graph_canvas(
 
     let viewport_h = ui.available_height();
 
+    // The repositories, and the lists of a search, share the scroll area: it is still where the last
+    // one drawn was.
+    if state.current_scroll_y != state.scroll_drawn {
+        state.pending_scroll_y.get_or_insert(state.current_scroll_y);
+    }
+
+    // Fewer rows than the ones before, and the view past their end: at once at the end. The scroll
+    // area, or the way to a commit, would start from there, over an empty graph. A trackpad still
+    // bounces at the end: the rows are the same. A place the view is to be at stays asked for. As the
+    // row of the changes goes, the commits stay where they are, below.
+    let scroll_end = (num_rows as f32 * ROW_HEIGHT - viewport_h).max(0.0);
+    let shorter = scroll_end < std::mem::replace(&mut state.scroll_end, scroll_end);
+    let wip_gone = if had_wip == Some(true) && !has_wip {
+        ROW_HEIGHT
+    } else {
+        0.0
+    };
+    if shorter && state.current_scroll_y > scroll_end + wip_gone {
+        state.current_scroll_y = scroll_end;
+        state.scroll_anim_start_y = state.scroll_anim_start_y.min(scroll_end);
+        state.pending_scroll_y.get_or_insert(scroll_end);
+    }
+
     // 1. Cancel ongoing scroll animation if user interacts manually (mouse wheel / touchpad)
     let user_scrolled = ui.input(|i| i.smooth_scroll_delta.y.abs() > 0.0);
     if user_scrolled {
@@ -3121,6 +3156,10 @@ pub fn render_graph_canvas(
         }
     }
 
+    if let Some(offset) = &mut scroll_offset_y {
+        *offset = offset.min(scroll_end);
+    }
+
     // Shift+wheel and a trackpad's sideways swipe on the list scroll the lanes: the list itself
     // only scrolls up and down.
     if max_scroll_x > 0.0 && ui.rect_contains_pointer(ui.available_rect_before_wrap()) {
@@ -3188,6 +3227,8 @@ pub fn render_graph_canvas(
             // shows the few at once rather than an empty column for a frame.
             state.graph_scroll_x = state.graph_scroll_x.clamp(0.0, max_scroll_x_of(lanes_in_view));
             scroll_x = state.graph_scroll_x;
+            #[cfg(test)]
+            let row_range = crate::graph_faults::rows_painted(row_range);
             for virtual_row_idx in row_range {
                 // If has_wip and virtual_row_idx == 0 -> Render WIP Uncommitted Changes Row
                 if has_wip && virtual_row_idx == 0 {
@@ -4153,6 +4194,10 @@ pub fn render_graph_canvas(
 
                 // 2. Bottom Lines (outgoing curves to parents & pass-throughs)
                 for line in &layout.bottom {
+                    #[cfg(test)]
+                    if crate::graph_faults::leaves_out(line, &layout.bottom) {
+                        continue;
+                    }
                     let from_x = lane_x(line.from);
                     let to_x = lane_x(line.to);
                     if !lane_line_shows(graph_clip, from_x, to_x) {
@@ -4196,6 +4241,13 @@ pub fn render_graph_canvas(
                 let mut subject_x = graph_left + graph_col_width + 4.0;
                 let (label_action, expanded) = {
                     let labels = commit_ref_labels(state, &row.hash);
+                    #[cfg(test)]
+                    let labels = match repo.rows.get(row_idx + 1) {
+                        Some(below) if crate::graph_faults::names_of_the_row_below() => {
+                            commit_ref_labels(state, &below.hash)
+                        }
+                        _ => labels,
+                    };
                     let mut action = None;
                     let mut expanded = None;
                     if !labels.is_empty() {
@@ -4721,8 +4773,9 @@ pub fn render_graph_canvas(
         }
     }
 
+    state.scroll_drawn = scroll_out.state.clamped_offset().y;
     if state.target_scroll_y.is_none() {
-        state.current_scroll_y = scroll_out.state.clamped_offset().y;
+        state.current_scroll_y = state.scroll_drawn;
     }
 
     requested_action.or(wants_more.then_some(GraphAction::LoadMore))

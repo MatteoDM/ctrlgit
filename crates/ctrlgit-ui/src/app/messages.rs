@@ -967,8 +967,23 @@ impl CtrlGitApp {
                     self.pending_full_refresh = true;
                     continue;
                 }
+                Some((RefreshOutcome::Full(state), _))
+                    if state.has_more
+                        && self.refresh_limit < self.commit_limit
+                        && state.rows.len() < self.commit_limit
+                        && !super::found::shows_the_found(&state) =>
+                {
+                    // More rows are asked for since it started: a page that came meanwhile, whose
+                    // rows it would take away.
+                    self.pending_full_refresh = true;
+                    continue;
+                }
                 Some((RefreshOutcome::Full(mut state), cursor)) => {
                     self.refresh_cursor = Some(cursor);
+                    #[cfg(test)]
+                    if self.spoil_a_full_read(&mut state) {
+                        self.refresh_cursor = None;
+                    }
                     // What the graph had before a search is what is shown of a history that can't
                     // be read.
                     let put_back = state.unread(RepoPart::History).is_some()
@@ -986,10 +1001,16 @@ impl CtrlGitApp {
                     if !same_rows {
                         // New rows can match the old ones in count, first commit and HEAD while
                         // holding other commits, which the graph's own cache keys would miss.
-                        self.graph_state.invalidate_cache();
                         // Laid out with these rows on the refresh's thread: taken when they are
                         // drawn, instead of laying them out again on this one.
-                        self.graph_state.layout_ahead = ahead.layout;
+                        #[cfg(test)]
+                        let told = !crate::graph_faults::keeps_the_old_lines();
+                        #[cfg(not(test))]
+                        let told = true;
+                        if told {
+                            self.graph_state.invalidate_cache();
+                            self.graph_state.layout_ahead = ahead.layout;
+                        }
                         self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
                         // Found over these rows on the refresh's thread: the details panel's answer
                         // for the commit it showed, if it still shows it.
