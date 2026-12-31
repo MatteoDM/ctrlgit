@@ -806,7 +806,9 @@ fn operation_continue_operation__e2e_the_question_is_whole_and_about_the_action_
             let repo = terminals_rebase(area, "HEAD", &format!("break\nexec {command}\n"));
             let other = area.join("other");
             fs::create_dir_all(&other).unwrap();
-            let other = three_commits(&other);
+            // The name the app opens it by: the temporary folder may be a link, or have a short one.
+            let other =
+                ctrlgit_core::git::discover::canonical_path(&three_commits(&other)).unwrap();
             // Trusted, it opens at once: looked at first, it would wait for the question to close.
             let key =
                 ctrlgit_core::trust::trust_key(other.to_str().unwrap()).expect("a repository");
