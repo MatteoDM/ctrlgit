@@ -2,9 +2,10 @@ use crate::config::CtrlGitConfig;
 use crate::error::{AppError, AppResult};
 use crate::git::exec::{git_exec, git_exec_stdin, git_exec_stream_until};
 use crate::git::inproc_state;
-use crate::git::inproc_state::LogWalk;
+use crate::git::inproc_state::{Given, LogWalk};
 use crate::git::mailmap::Mailmap;
 use crate::git::parse::*;
+use crate::rows::{HistoryKey, HistoryRead, Known, Rows, Shown, WalkedAt};
 use crate::types::*;
 use crate::unread::{self, or_unread};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -170,7 +171,32 @@ pub fn refresh_repo_state(
     config: &CtrlGitConfig,
     cursor: Option<&RefreshCursor>,
 ) -> AppResult<(RefreshOutcome, RefreshCursor)> {
-    crate::git::inproc::config_checked_once(|| refresh(root, limit, filter, scope, config, cursor))
+    refresh_what_is_shown(
+        root,
+        limit,
+        filter,
+        scope,
+        config,
+        cursor,
+        &Shown::default(),
+    )
+}
+
+/// [`refresh_repo_state`] of a repository on screen: a full read gives again the commits `shown`
+/// has without reading them, and where the history did not move the very same rows
+/// ([`Rows::same_history`]). `shown` is of the repository at `root`.
+pub fn refresh_what_is_shown(
+    root: &str,
+    limit: usize,
+    filter: Option<&Filter>,
+    scope: Option<&Scope>,
+    config: &CtrlGitConfig,
+    cursor: Option<&RefreshCursor>,
+    shown: &Shown,
+) -> AppResult<(RefreshOutcome, RefreshCursor)> {
+    crate::git::inproc::config_checked_once(|| {
+        refresh(root, limit, filter, scope, config, cursor, shown)
+    })
 }
 
 fn refresh(
@@ -180,6 +206,7 @@ fn refresh(
     scope: Option<&Scope>,
     config: &CtrlGitConfig,
     cursor: Option<&RefreshCursor>,
+    shown: &Shown,
 ) -> AppResult<(RefreshOutcome, RefreshCursor)> {
     // The one above it is not the repository of this tab.
     crate::git::exec::refuse_a_repository_gone(Path::new(root))?;
@@ -195,7 +222,7 @@ fn refresh(
             cursor.cloned().unwrap_or_default(),
         ));
     }
-    read(root, limit, filter, scope, config, cursor)
+    read(root, limit, filter, scope, config, cursor, shown)
 }
 
 /// [`refresh`], its submodules looked at.
@@ -206,6 +233,7 @@ fn read(
     scope: Option<&Scope>,
     config: &CtrlGitConfig,
     cursor: Option<&RefreshCursor>,
+    shown: &Shown,
 ) -> AppResult<(RefreshOutcome, RefreshCursor)> {
     let root_path = Path::new(root);
     // Taken before reading anything, so a change made during the refresh is seen next time.
@@ -255,7 +283,7 @@ fn read(
 
     let Some((previous, changes)) = tick else {
         let (mut state, status, unlisted_submodule_paths) =
-            assemble_repo_state_with_status(root, limit, filter, scope, config, history)?;
+            assemble_repo_state_with_status(root, limit, filter, scope, config, history, shown)?;
         state.working.index_stamp = index_stamp(root_path);
         let submodule_paths: Vec<String> =
             state.submodules.iter().map(|s| s.path.clone()).collect();
@@ -831,13 +859,15 @@ pub fn assemble_repo_state(
 ) -> AppResult<RepoState> {
     crate::git::inproc::config_checked_once(|| {
         let fingerprint = crate::git::gitdir::history_fingerprint(Path::new(root));
-        assemble_repo_state_with_status(root, limit, filter, scope, config, fingerprint)
+        let shown = Shown::default();
+        assemble_repo_state_with_status(root, limit, filter, scope, config, fingerprint, &shown)
     })
     .map(|(state, _, _)| state)
 }
 
 /// Builds the full state and returns the `git status` output it used. `fingerprint` is the
-/// history's, taken before anything was read; the state's [`HistoryCursor`] keeps it.
+/// history's, taken before anything was read; the state's [`HistoryCursor`] keeps it. What `shown`
+/// has of the history is not read again ([`refresh_what_is_shown`]).
 fn assemble_repo_state_with_status(
     root: &str,
     limit: usize,
@@ -845,6 +875,7 @@ fn assemble_repo_state_with_status(
     scope: Option<&Scope>,
     config: &CtrlGitConfig,
     fingerprint: Option<u64>,
+    shown: &Shown,
 ) -> AppResult<(RepoState, String, Vec<String>)> {
     let repo_path = Path::new(root);
     if !repo_path.exists() {
@@ -1016,13 +1047,35 @@ fn assemble_repo_state_with_status(
     let current_scope = scope_on_current_refs(scope, &parsed_refs);
     let scope = current_scope.as_ref();
     let first_parent = config.graph_first_parent.contains(root);
-    let (commits, has_more, history) =
+    let cuts = crate::git::gitdir::cuts_of(root);
+    // What the rows depend on, when each part of it could be read.
+    let of_the_history = |part| {
+        use RepoPart::{Branches, Commit, History, Stashes};
+        matches!(part, Branches | Commit | History | Stashes)
+    };
+    let key_of = |asked: &AskedOfGit| {
+        let read = !unread.iter().any(|unread| of_the_history(unread.part));
+        let fingerprint = fingerprint.filter(|_| read && crate::git::inproc::enabled())?;
+        let mut internal: Vec<String> = internal_stash_hashes.iter().cloned().collect();
+        internal.sort_unstable();
+        Some(HistoryKey {
+            root: root.to_string(),
+            fingerprint,
+            tips: tips_read(&parsed_refs, head.as_deref(), &stashes),
+            cuts,
+            git_args: asked.args.clone(),
+            git_stdin: asked.stdin.clone(),
+            internal,
+            lookahead: LOOKAHEAD.load(std::sync::atomic::Ordering::Relaxed),
+        })
+    };
+    let (rows, has_more, history) =
         // The commits a question finds are looked for apart ([`crate::history_search`]): a refresh
         // brings what they are looked for in, and never waits for them.
         if matches!(filter, Some(Filter::Message { .. })) {
-            (Vec::new(), false, None)
+            (Rows::default(), false, None)
         } else {
-            let start = |scope: Option<&Scope>| -> HistoryWalk {
+            let ask = |scope: Option<&Scope>| -> AskedOfGit {
                 let scope = scope.cloned().map(|scope| by_commit(scope, &parsed_refs));
                 let scope = scope.as_ref();
                 let mut log_args: Vec<String> = Vec::new();
@@ -1075,11 +1128,37 @@ fn assemble_repo_state_with_status(
                     log_args.push("--".to_string());
                     log_args.push(p);
                 }
-
+                AskedOfGit {
+                    args: log_args,
+                    stdin: stdin_tips.join("\n"),
+                    scope: scope.cloned(),
+                }
+            };
+            // Before the walk, whose own refs are read after: moved meanwhile, the next refresh sees
+            // another fingerprint.
+            let asked = ask(scope);
+            let key = key_of(&asked);
+            let still = key.as_ref().is_some_and(|key| {
+                shown.rows.read().is_some_and(|read| read.key == *key)
+                    && (!shown.has_more || shown.rows.len() >= limit)
+                    // The commit the graph is shown from is in no reference: git may have thrown it
+                    // away, and moved none.
+                    && match scope {
+                        Some(Scope::From { commit }) => {
+                            inproc_state::has_commit(root, commit).unwrap_or(false)
+                        }
+                        _ => true,
+                    }
+            });
+            let names = shown.rows.read().map(|read| read.names.clone());
+            let names = names.unwrap_or_default();
+            // Looked up only by a walk in process.
+            let known = std::cell::LazyCell::new(|| Arc::new(shown.known(limit)));
+            let start = |asked: AskedOfGit| -> HistoryWalk {
                 let source = match graph_walk_inproc(
                     root,
                     filter,
-                    scope,
+                    asked.scope.as_ref(),
                     &stashes,
                     &parsed_refs.tags,
                     first_parent,
@@ -1089,11 +1168,15 @@ fn assemble_repo_state_with_status(
                         shown_hashes: HashSet::new(),
                     },
                 };
+                let known = match &source {
+                    WalkSource::InProcess(_) => Arc::clone(&known),
+                    WalkSource::Git { .. } => Arc::default(),
+                };
                 HistoryWalk {
                     fingerprint,
                     source,
-                    git_args: log_args,
-                    git_stdin: stdin_tips.join("\n"),
+                    git_args: asked.args,
+                    git_stdin: asked.stdin,
                     walked: 0,
                     exhausted: false,
                     pending: VecDeque::new(),
@@ -1102,11 +1185,15 @@ fn assemble_repo_state_with_status(
                     git_stopped: None,
                     internal: internal_stash_hashes.clone(),
                     solo_stashes: Vec::new(),
-                    names: Names::default(),
+                    names: names.clone(),
+                    known,
                 }
             };
-            let mut walk = start(scope);
-            let mut parsed = walk.first_page_kept(root, limit);
+            if still {
+                (shown.rows.clone(), shown.has_more, shown.history.clone())
+            } else {
+            let mut walk = start(asked);
+            let mut parsed = walk.first_page(root, limit);
             // Solo mode walks only the soloed refs; a stash made on a commit of that history is
             // part of it too, so the walk is repeated with it as one more tip. With a clock behind
             // it can bring up a commit that was further down, with a stash of its own: again,
@@ -1127,9 +1214,9 @@ fn assemble_repo_state_with_status(
                     walk = HistoryWalk {
                         // Read again meanwhile, where the history moved.
                         fingerprint: walk.fingerprint,
-                        ..start(Some(&Scope::Refs { refs }))
+                        ..start(ask(Some(&Scope::Refs { refs })))
                     };
-                    parsed = walk.first_page_kept(root, limit);
+                    parsed = walk.first_page(root, limit);
                 }
                 walk.solo_stashes = stashes
                     .iter()
@@ -1158,13 +1245,23 @@ fn assemble_repo_state_with_status(
                 // For the branch checked out, when that is what git stopped at.
                 let why = of_the_commit(&unread).unwrap_or(why);
                 or_unread::<()>(Err(why), RepoPart::History, &mut unread);
-                (Vec::new(), false, None)
+                (Rows::default(), false, None)
             } else {
+                walk.known = Arc::default();
+                // One short of a missing commit is read again: it may be back (a `git fetch`), and moves
+                // no reference. So is what git read, which depends on settings the key does not have.
+                let whole = cut_short.is_none() && matches!(walk.source, WalkSource::InProcess(_));
                 if let Some((why, missing)) = cut_short {
                     unread.push(UnreadPart::cut_short(why, missing));
                 }
+                let read = key.filter(|_| whole).map(|key| HistoryRead {
+                    key,
+                    names: walk.names.clone(),
+                });
+                let rows = Rows::of_a_read(children_before_parents(parsed), read);
                 let more = walk.has_more();
-                (parsed, more, more.then(|| HistoryCursor(Arc::new(walk))))
+                (rows, more, more.then(|| HistoryCursor(Arc::new(walk))))
+            }
             }
         };
     // Without the branch checked out it is not the history, though git gave the others'. With a
@@ -1173,12 +1270,6 @@ fn assemble_repo_state_with_status(
     if let Some(why) = of_the_commit(&unread).filter(|_| !searching) {
         or_unread::<()>(Err(why), RepoPart::History, &mut unread);
     }
-
-    // The names a page appended later meets again are the walk's: kept with it.
-    let names = history
-        .as_ref()
-        .map_or_else(Names::default, |history| history.0.names.clone());
-    let rows: Vec<Row> = names.rows(children_before_parents(commits));
 
     let conflict_files = conflict_files_from(&working);
     let submodules = crate::git::parse::read_submodules_and_unlisted(
@@ -1239,7 +1330,7 @@ fn assemble_repo_state_with_status(
         search: None,
         mailmap,
         unlisted_tips: parsed_refs.unlisted,
-        cuts: crate::git::gitdir::cuts_of(root),
+        cuts,
         scope: chosen_scope.cloned(),
         first_parent,
         favorites: Vec::new(),
@@ -1277,9 +1368,21 @@ fn stash_applied_of(
 #[derive(Clone, Default)]
 pub(crate) struct Names(Arc<std::sync::Mutex<HashSet<Arc<str>>>>);
 
+impl std::fmt::Debug for Names {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Names")
+    }
+}
+
 impl Names {
+    /// The graph rows of `commits`, which git gave, in their order.
+    fn rows(&self, commits: Vec<Commit>) -> Vec<Arc<Row>> {
+        let by_git = |commit| Given::Read(commit, WalkedAt::default());
+        self.rows_given(commits.into_iter().map(by_git))
+    }
+
     /// The graph rows of `commits`, in their order.
-    fn rows(&self, commits: Vec<Commit>) -> Vec<Row> {
+    fn rows_given(&self, commits: impl Iterator<Item = Given>) -> Vec<Arc<Row>> {
         let mut names = self
             .0
             .lock()
@@ -1293,33 +1396,26 @@ impl Names {
             kept
         };
         commits
-            .into_iter()
-            .map(|commit| Row {
-                hash: commit.hash,
-                parents: commit.parents,
-                author: name(commit.author),
-                email: name(commit.email),
-                date: commit.date,
-                subject: commit.subject,
-                description: commit.description,
+            .map(|commit| match commit {
+                Given::Known(row) => row,
+                Given::Read(commit, walked_at) => Arc::new(Row {
+                    hash: commit.hash,
+                    parents: commit.parents,
+                    author: name(commit.author),
+                    email: name(commit.email),
+                    date: commit.date,
+                    subject: commit.subject,
+                    description: commit.description,
+                    walked_at,
+                }),
             })
             .collect()
     }
 
     /// The graph row of one commit.
-    pub(crate) fn row(&self, commit: Commit) -> Row {
+    pub(crate) fn row(&self, commit: Commit) -> Arc<Row> {
         let mut rows = self.rows(vec![commit]);
         rows.swap_remove(0)
-    }
-
-    /// The bytes the names hold: their text, the `Arc`s' counts and the set's slots.
-    fn bytes(&self) -> usize {
-        let names = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        names.iter().map(|name| name.len() + 16).sum::<usize>()
-            + names.capacity() * (std::mem::size_of::<Arc<str>>() + 1)
     }
 }
 
@@ -1328,6 +1424,13 @@ impl Names {
 /// walking, reading or laying out the ones already shown again.
 #[derive(Clone)]
 pub struct HistoryCursor(Arc<HistoryWalk>);
+
+impl HistoryCursor {
+    /// The commits read past the rows it was taken with.
+    pub(crate) fn past_the_rows(&self) -> impl Iterator<Item = &Arc<Row>> {
+        self.0.pending.iter()
+    }
+}
 
 impl std::fmt::Debug for HistoryCursor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1348,7 +1451,7 @@ pub enum HistoryPage {
     /// The rows that follow the ones the cursor was taken with, to append to them: the same
     /// rows, in the same order, as reading the whole history again with a larger limit.
     More {
-        rows: Vec<Row>,
+        rows: Vec<Arc<Row>>,
         has_more: bool,
         /// Where these rows end; `None` at the end of the history.
         cursor: Option<HistoryCursor>,
@@ -1383,7 +1486,7 @@ pub fn load_more_history(root: &str, cursor: HistoryCursor, count: usize) -> His
         let cut_short = (walk.cut_short()).map(|(why, commit)| UnreadPart::cut_short(why, commit));
         HistoryPage::More {
             cut_short,
-            rows: walk.names.rows(children_before_parents(page)),
+            rows: children_before_parents(page),
             has_more,
             cursor: has_more.then(|| HistoryCursor(Arc::new(walk))),
         }
@@ -1429,6 +1532,7 @@ fn lookahead(target: usize) -> usize {
 
 thread_local! {
     static COMMITS_WALKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COMMITS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How many commits the graph's history walks read on this thread so far, for tests that check
@@ -1438,133 +1542,10 @@ pub fn history_commits_walked_on_this_thread() -> usize {
     COMMITS_WALKED.with(std::cell::Cell::get)
 }
 
-/// What a full refresh's first page was read with ([`HistoryWalk::first_page_key`]).
-#[derive(Clone, PartialEq, Eq)]
-struct FirstPageKey {
-    fingerprint: u64,
-    git_args: Vec<String>,
-    git_stdin: String,
-    internal: Vec<String>,
-    limit: usize,
-    lookahead: usize,
-}
-
-/// The last first page of each repository: the walk after it, and the commits it gave.
-struct KeptFirstPage {
-    key: FirstPageKey,
-    walk: HistoryWalk,
-    page: Vec<Commit>,
-    bytes: usize,
-    /// When it was last used, to let go of the oldest first.
-    used: u64,
-}
-
-/// The most a kept first page may hold, the commits read ahead included: 1 000 rows and the
-/// 2 000 read past them are about 1 MB; a page of many thousands of rows (the graph scrolled far
-/// down, then an action) is walked again rather than kept twice, once here and once in the rows.
-const KEPT_FIRST_PAGE_BYTES: usize = 8 * 1024 * 1024;
-/// Repositories whose first page is kept: the tabs refreshed one after another.
-const KEPT_FIRST_PAGES: usize = 4;
-
-#[derive(Default)]
-struct KeptFirstPages {
-    /// Counts the uses, for [`KeptFirstPage::used`].
-    clock: u64,
-    by_root: HashMap<String, KeptFirstPage>,
-}
-
-static KEPT_FIRST_PAGES_BY_ROOT: std::sync::Mutex<Option<KeptFirstPages>> =
-    std::sync::Mutex::new(None);
-
-fn kept_first_pages() -> std::sync::MutexGuard<'static, Option<KeptFirstPages>> {
-    KEPT_FIRST_PAGES_BY_ROOT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// The walk and the page kept for `root` under `key`, as [`HistoryWalk::first_page`] left them.
-fn kept_first_page(root: &str, key: &FirstPageKey) -> Option<(HistoryWalk, Vec<Commit>)> {
-    let mut kept = kept_first_pages();
-    let kept = kept.as_mut()?;
-    let entry = kept
-        .by_root
-        .get_mut(root)
-        .filter(|entry| &entry.key == key)?;
-    kept.clock += 1;
-    entry.used = kept.clock;
-    Some((entry.walk.clone(), entry.page.clone()))
-}
-
-fn keep_first_page(root: &str, key: FirstPageKey, walk: &HistoryWalk, page: &[Commit]) {
-    let commit_bytes = |c: &Commit| {
-        std::mem::size_of::<Commit>()
-            + c.hash.len()
-            + c.parents.iter().map(|p| p.len() + 24).sum::<usize>()
-            + c.author.len()
-            + c.email.len()
-            + c.subject.len()
-            + c.description.len()
-    };
-    // The commits, about as much again for the walk's own sets of ids, and the names the walk
-    // keeps for its rows (shared with the rows shown: counted here as if they were not). The
-    // set is shared with the walk that goes on from this page too, so it grows after this count
-    // with every author met further down: bounded by the authors of the history (about 30 000
-    // in the Linux kernel, some 4 MB), and freed with the last walk and page that hold it.
-    let bytes = 2 * page
-        .iter()
-        .chain(&walk.pending)
-        .map(commit_bytes)
-        .sum::<usize>()
-        + walk.names.bytes();
-    let mut kept = kept_first_pages();
-    let kept = kept.get_or_insert_with(Default::default);
-    let pages = &mut kept.by_root;
-    if bytes > KEPT_FIRST_PAGE_BYTES {
-        pages.remove(root);
-        return;
-    }
-    kept.clock += 1;
-    pages.insert(
-        root.to_string(),
-        KeptFirstPage {
-            key,
-            walk: walk.clone(),
-            page: page.to_vec(),
-            bytes,
-            used: kept.clock,
-        },
-    );
-    while pages.len() > KEPT_FIRST_PAGES {
-        let Some(oldest) = pages
-            .iter()
-            .min_by_key(|(_, entry)| entry.used)
-            .map(|(root, _)| root.clone())
-        else {
-            break;
-        };
-        pages.remove(&oldest);
-    }
-}
-
-/// Lets go of the first page kept for `root` ([`HistoryWalk::first_page_kept`]).
-pub(crate) fn forget_first_page(root: &str) {
-    if let Some(kept) = kept_first_pages().as_mut() {
-        kept.by_root.remove(root);
-    }
-}
-
-/// The bytes the kept first pages hold, by repository (for tests).
+/// Of those, how many were read from their objects or by git, the others being at hand.
 #[doc(hidden)]
-pub fn kept_first_page_bytes() -> Vec<(String, usize)> {
-    kept_first_pages()
-        .as_ref()
-        .map(|kept| {
-            kept.by_root
-                .iter()
-                .map(|(root, entry)| (root.clone(), entry.bytes))
-                .collect()
-        })
-        .unwrap_or_default()
+pub fn history_commits_read_on_this_thread() -> usize {
+    COMMITS_READ.with(std::cell::Cell::get)
 }
 
 /// The graph's walk of the history: what was given, what waits to be shown, and how to go on.
@@ -1582,7 +1563,7 @@ struct HistoryWalk {
     /// The walk gave fewer commits than asked: there are no more.
     exhausted: bool,
     /// Commits walked but not shown yet, in walk order.
-    pending: VecDeque<Commit>,
+    pending: VecDeque<Arc<Row>>,
     /// Commits shown, the stash snapshots left out.
     shown: usize,
     /// Why the first page could not be read, in process and then with git.
@@ -1596,6 +1577,8 @@ struct HistoryWalk {
     solo_stashes: Vec<Stash>,
     /// The names of the rows given, each kept once.
     names: Names,
+    /// The commits at hand as the first page is read; none after.
+    known: Arc<Known>,
 }
 
 #[derive(Clone)]
@@ -1609,55 +1592,9 @@ enum WalkSource {
 }
 
 impl HistoryWalk {
-    /// [`Self::first_page`], or the page a full refresh read last time with the same walk, the
-    /// same limit and the same history fingerprint: a full refresh follows every action, and
-    /// most (staging, discarding, a stash applied) leave the history as it was. The page and the
-    /// commits read past it ([`lookahead`], up to [`MAX_LOOKAHEAD`]) are walked again only when
-    /// one of them changed.
-    fn first_page_kept(&mut self, root: &str, limit: usize) -> Vec<Commit> {
-        let key = self.first_page_key(limit);
-        if let Some(key) = &key
-            && let Some((walk, page)) = kept_first_page(root, key)
-        {
-            *self = walk;
-            return page;
-        }
-        let page = self.first_page(root, limit);
-        // One short of a missing commit is read again: it may be back (a `git fetch`), and moves no
-        // reference.
-        if let Some(key) = key
-            && matches!(self.source, WalkSource::InProcess(_))
-            && self.cut_short().is_none()
-        {
-            keep_first_page(root, key, self, &page);
-        }
-        page
-    }
-
-    /// What the first page of this walk depends on, besides the objects (which never change):
-    /// the references, HEAD and the stashes (the fingerprint), the revisions, filter and path
-    /// walked, the stash snapshots left out, the limit and the commits read ahead. `None` when
-    /// the page is not kept: no fingerprint, or a walk `git log` makes (its output also depends
-    /// on configuration the fingerprint does not see).
-    fn first_page_key(&self, limit: usize) -> Option<FirstPageKey> {
-        if !matches!(self.source, WalkSource::InProcess(_)) || self.walked > 0 {
-            return None;
-        }
-        let mut internal: Vec<String> = self.internal.iter().cloned().collect();
-        internal.sort_unstable();
-        Some(FirstPageKey {
-            fingerprint: self.fingerprint?,
-            git_args: self.git_args.clone(),
-            git_stdin: self.git_stdin.clone(),
-            internal,
-            limit,
-            lookahead: LOOKAHEAD.load(std::sync::atomic::Ordering::Relaxed),
-        })
-    }
-
     /// [`Self::advance`] from the start, again where a reference moved while git read in more than
     /// one command.
-    fn settled_page(&mut self, root: &str, limit: usize) -> Result<Vec<Commit>, String> {
+    fn settled_page(&mut self, root: &str, limit: usize) -> Result<Vec<Arc<Row>>, String> {
         /// Where something keeps writing to the repository, the last read is shown as it comes: the
         /// next refresh sees that the history moved.
         const TRIES: usize = 3;
@@ -1680,7 +1617,7 @@ impl HistoryWalk {
 
     /// The first `limit` commits shown: what one `git log --max-count=<limit + snapshots + 1>`
     /// gives, without the stash snapshots. An in-process walk that fails hands it to git.
-    fn first_page(&mut self, root: &str, limit: usize) -> Vec<Commit> {
+    fn first_page(&mut self, root: &str, limit: usize) -> Vec<Arc<Row>> {
         let page = self.settled_page(root, limit);
         let page = match page {
             Ok(page) => page,
@@ -1716,7 +1653,7 @@ impl HistoryWalk {
     /// same page ([`Self::page_len`]). The walk reaches [`lookahead`] commits past what a full read
     /// of all the rows shown so far would: `shown + snapshots + 1` commits, the last one telling
     /// whether there are more.
-    fn advance(&mut self, root: &str, count: usize) -> Result<Vec<Commit>, String> {
+    fn advance(&mut self, root: &str, count: usize) -> Result<Vec<Arc<Row>>, String> {
         let shown_after = self.shown + count;
         let target = shown_after + self.internal.len() + 1;
         let mut reach = target + lookahead(target);
@@ -1724,7 +1661,13 @@ impl HistoryWalk {
             if !self.exhausted && self.walked < reach {
                 let want = reach - self.walked;
                 let commits = match &mut self.source {
-                    WalkSource::InProcess(walk) => walk.next(root, want)?,
+                    WalkSource::InProcess(walk) => {
+                        let given = walk.next_given(root, want, &self.known)?;
+                        let read = given.iter().filter(|one| matches!(one, Given::Read(..)));
+                        let read = read.count();
+                        COMMITS_READ.with(|n| n.set(n.get() + read));
+                        self.names.rows_given(given.into_iter())
+                    }
                     WalkSource::Git { .. } => {
                         let mut log_args = vec!["log".to_string(), "-z".to_string()];
                         if self.walked > 0 {
@@ -1761,7 +1704,8 @@ impl HistoryWalk {
                         {
                             return Err(HISTORY_MOVED.to_string());
                         }
-                        commits
+                        COMMITS_READ.with(|n| n.set(n.get() + commits.len()));
+                        self.names.rows(commits)
                     }
                 };
                 self.exhausted = commits.len() < want;
@@ -1772,8 +1716,8 @@ impl HistoryWalk {
                     WalkSource::Git { .. } if self.fingerprint.is_none() => {
                         let read: HashSet<&str> =
                             self.pending.iter().map(|c| c.hash.as_str()).collect();
-                        let new = |c: &Commit| !read.contains(c.hash.as_str());
-                        let new: Vec<Commit> = commits.into_iter().filter(new).collect();
+                        let new = |c: &Arc<Row>| !read.contains(c.hash.as_str());
+                        let new: Vec<Arc<Row>> = commits.into_iter().filter(new).collect();
                         self.exhausted |= new.is_empty();
                         new
                     }
@@ -1882,7 +1826,7 @@ impl HistoryWalk {
     /// Whether a commit of `page` has a parent among the rows shown before it: git's order
     /// put a commit dated before its parent after it, and the full read would have moved
     /// that parent below the commit ([`children_before_parents`]), which appending can't do.
-    fn misplaced(&self, page: &[Commit]) -> bool {
+    fn misplaced(&self, page: &[Arc<Row>]) -> bool {
         let in_page: HashSet<&str> = page.iter().map(|c| c.hash.as_str()).collect();
         let waiting: HashSet<&str> = self.pending.iter().map(|c| c.hash.as_str()).collect();
         let shown_before = |hash: &str| match &self.source {
@@ -1897,7 +1841,7 @@ impl HistoryWalk {
     }
 
     /// The stashes based on a commit of `page` or waiting to be shown.
-    fn stashes_based_on(&self, stashes: &[Stash], page: &[Commit]) -> Vec<String> {
+    fn stashes_based_on(&self, stashes: &[Stash], page: &[Arc<Row>]) -> Vec<String> {
         // The commit waiting that tells whether there are more rows, not the ones read ahead: a
         // full read of these rows does not reach them.
         let walked: HashSet<&str> = page
@@ -1917,7 +1861,7 @@ impl HistoryWalk {
 /// in the order given. `git log`'s default order is by committer date alone, so a commit dated
 /// before its parent (clock skew) is listed after that parent; the graph would leave the
 /// child's lane open to the bottom, waiting for a parent it already drew above.
-fn children_before_parents(commits: Vec<Commit>) -> Vec<Commit> {
+fn children_before_parents(commits: Vec<Arc<Row>>) -> Vec<Arc<Row>> {
     use std::cmp::Reverse;
     use std::collections::BinaryHeap;
     let index: HashMap<&str, usize> = commits
@@ -1956,8 +1900,36 @@ fn children_before_parents(commits: Vec<Commit>) -> Vec<Commit> {
         }
     }
     drop(index);
-    let mut slots: Vec<Option<Commit>> = commits.into_iter().map(Some).collect();
+    let mut slots: Vec<Option<Arc<Row>>> = commits.into_iter().map(Some).collect();
     order.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
+/// What the graph asks of `git log`, or of the walk in process that gives the same.
+struct AskedOfGit {
+    args: Vec<String>,
+    /// The revisions `args` reads with `--stdin`, one per line.
+    stdin: String,
+    /// The scope they are of, its branches by commit.
+    scope: Option<Scope>,
+}
+
+/// The commits the references, `HEAD` and the stashes were read at, in a number.
+fn tips_read(refs: &ParsedRefs, head: Option<&str>, stashes: &[Stash]) -> u64 {
+    let mut tips = DefaultHasher::new();
+    head.hash(&mut tips);
+    for branch in &refs.branches {
+        (&branch.name, &branch.hash).hash(&mut tips);
+    }
+    for named in [&refs.remote_branches, &refs.tags, &refs.unlisted] {
+        named.len().hash(&mut tips);
+        for named in named {
+            (&named.name, &named.hash).hash(&mut tips);
+        }
+    }
+    for stash in stashes {
+        stash.hash.hash(&mut tips);
+    }
+    tips.finish()
 }
 
 fn internal_stash_commit_hashes(stashes: &[Stash]) -> HashSet<String> {
@@ -2240,7 +2212,7 @@ pub struct GraphView {
     pub(crate) stashes: Vec<Stash>,
     pub(crate) scope: Option<Scope>,
     pub(crate) path: Option<String>,
-    first_parent: bool,
+    pub(crate) first_parent: bool,
     pub(crate) mailmap: Mailmap,
     /// [`RepoState::cuts`].
     pub(crate) cuts: u64,
@@ -2334,33 +2306,20 @@ impl GraphView {
 
     /// Whether the two leave out the same: the scope and the path, whatever the refs are at.
     pub fn shows_as(&self, other: &Self) -> bool {
-        let chosen = |scope: &Option<Scope>| match scope {
-            Some(Scope::Muted {
-                muted_branches,
-                muted_tags,
-                muted_stashes,
-                hide_tags,
-                hide_stashes,
-                ..
-            }) => {
-                // Listed in no order, and those of a branch since deleted with them.
-                let sorted = |names: &Vec<String>| {
-                    let mut names = names.clone();
-                    names.sort_unstable();
-                    names
-                };
-                Some(Scope::Muted {
-                    visible_refs: Vec::new(),
-                    muted_branches: sorted(muted_branches),
-                    muted_tags: sorted(muted_tags),
-                    muted_stashes: sorted(muted_stashes),
-                    hide_tags: *hide_tags,
-                    hide_stashes: *hide_stashes,
-                })
-            }
-            other => other.clone(),
-        };
-        self.path == other.path && chosen(&self.scope) == chosen(&other.scope)
+        self.path == other.path
+            && same_scope(
+                (self.scope.as_ref(), &self.among()),
+                (other.scope.as_ref(), &other.among()),
+            )
+    }
+
+    fn among(&self) -> Among<'_> {
+        Among {
+            branches: &self.refs.branches,
+            remote_branches: &self.refs.remote_branches,
+            tags: &self.refs.tags,
+            stashes: &self.stashes,
+        }
     }
 
     /// This view with its scope on the refs it has ([`scope_on_current_refs`]).
@@ -2511,6 +2470,104 @@ impl GraphView {
     }
 }
 
+/// The branches, tags and stashes a scope was chosen among.
+struct Among<'a> {
+    branches: &'a [Branch],
+    remote_branches: &'a [NamedRef],
+    tags: &'a [NamedRef],
+    stashes: &'a [Stash],
+}
+
+impl<'a> Among<'a> {
+    fn of(state: &'a RepoState) -> Self {
+        Self {
+            branches: &state.branches,
+            remote_branches: &state.remote_branches,
+            tags: &state.tags,
+            stashes: &state.stashes,
+        }
+    }
+
+    /// `scope` with nothing in it that is gone: a branch hidden and then deleted hides nothing.
+    fn of_what_is_there(&self, scope: Option<&Scope>) -> Option<Scope> {
+        let mut scope = as_chosen(scope);
+        if let Some(Scope::Muted {
+            muted_branches,
+            muted_tags,
+            muted_stashes,
+            hide_tags,
+            hide_stashes,
+            ..
+        }) = &mut scope
+        {
+            let named = |refs: &[NamedRef], name: &String| refs.iter().any(|r| r.name == *name);
+            muted_branches.retain(|name| {
+                self.branches.iter().any(|b| b.name == *name) || named(self.remote_branches, name)
+            });
+            muted_tags.retain(|name| named(self.tags, name));
+            muted_stashes.retain(|name| {
+                let is = |stash: &Stash| stash.hash == *name || stash.r#ref == *name;
+                self.stashes.iter().any(is)
+            });
+            let hidden = [&*muted_branches, &*muted_tags, &*muted_stashes];
+            if !*hide_tags && !*hide_stashes && hidden.iter().all(|names| names.is_empty()) {
+                return None;
+            }
+        }
+        scope
+    }
+}
+
+/// `scope` as it was chosen, whatever the refs are at and in whatever order it lists them.
+fn as_chosen(scope: Option<&Scope>) -> Option<Scope> {
+    let mut scope = scope.cloned();
+    if let Some(Scope::Muted {
+        visible_refs,
+        muted_branches,
+        muted_tags,
+        muted_stashes,
+        ..
+    }) = &mut scope
+    {
+        visible_refs.clear();
+        for names in [muted_branches, muted_tags, muted_stashes] {
+            names.sort_unstable();
+        }
+    }
+    scope
+}
+
+/// Whether two scopes leave out the same: as they were chosen, or of what there is.
+fn same_scope(
+    (one, among): (Option<&Scope>, &Among),
+    (other, among_others): (Option<&Scope>, &Among),
+) -> bool {
+    as_chosen(one) == as_chosen(other)
+        || among.of_what_is_there(one) == among_others.of_what_is_there(other)
+}
+
+/// Whether a read with this filter and scope is of the graph `shown` shows.
+pub fn shows_what_is_asked(
+    shown: &RepoState,
+    filter: Option<&Filter>,
+    scope: Option<&Scope>,
+) -> bool {
+    let among = Among::of(shown);
+    shown.filter.as_ref() == filter && same_scope((shown.scope.as_ref(), &among), (scope, &among))
+}
+
+/// Whether two reads of a repository are of one graph, its history moved or not: nothing else is
+/// hidden, shown alone or filtered.
+pub fn same_graph(one: &RepoState, other: &RepoState) -> bool {
+    one.root == other.root
+        && one.filter == other.filter
+        && one.first_parent == other.first_parent
+        && same_scope(
+            (one.scope.as_ref(), &Among::of(one)),
+            (other.scope.as_ref(), &Among::of(other)),
+        )
+}
+
 /// A path filter as git takes it after `--`; `None` when it is the whole repository.
 fn clean_path(path: &str) -> Option<String> {
     let clean = path.trim_start_matches('/');
@@ -2579,7 +2636,7 @@ fn add_user_history_refs(args: &mut Vec<String>, stashes: &[Stash]) {
     args.extend(stashes.iter().map(|stash| stash.hash.clone()));
 }
 
-pub fn get_commits(root: &str, offset: usize, limit: usize) -> AppResult<Vec<Row>> {
+pub fn get_commits(root: &str, offset: usize, limit: usize) -> AppResult<Vec<Arc<Row>>> {
     let stashes = git_exec(
         root,
         &["stash", "list", "-z", &format!("--format={}", STASH_FORMAT)],

@@ -4,6 +4,8 @@
 //! `graph_lanes__the_proof_sees_every_fault` runs it.
 
 use ctrlgit_core::repo::{RefreshCursor, RefreshOutcome};
+use ctrlgit_core::rows::{Shown, WalkedAt};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,10 +35,18 @@ pub(crate) enum Fault {
     NamesOfAnother,
     /// Only the first rows in view are painted.
     HalfTheView,
+    /// The rows git gave are given again to the walk in process, with the parents git wrote for them.
+    GitRowsReused,
+    /// The history moved, and a full read takes it for the one shown.
+    HistoryTakenAsStill,
+    /// The rows are the same and the row of the changes came or went, and their lines are kept.
+    LinesKept,
+    /// Commits come above the ones in view, and push them down.
+    ViewPushed,
 }
 
 impl Fault {
-    pub(crate) const ALL: [(&'static str, Self); 12] = [
+    pub(crate) const ALL: [(&'static str, Self); 16] = [
         ("late-page", Self::LatePage),
         ("row-lost", Self::RowLost),
         ("other-parent", Self::OtherParent),
@@ -49,6 +59,10 @@ impl Fault {
         ("view-moved", Self::ViewMoved),
         ("names-of-another", Self::NamesOfAnother),
         ("half-the-view", Self::HalfTheView),
+        ("git-rows-reused", Self::GitRowsReused),
+        ("history-taken-as-still", Self::HistoryTakenAsStill),
+        ("lines-kept", Self::LinesKept),
+        ("view-pushed", Self::ViewPushed),
     ];
 }
 
@@ -71,27 +85,61 @@ pub(crate) fn keeps_the_old_lines() -> bool {
     has(Fault::OldLines) || has(Fault::OldLinesUnchecked)
 }
 
+/// The graph's own check of the lines it has says nothing.
+pub(crate) fn keeps_the_lines_unchecked(
+    graph: &crate::graph::GraphCanvasState,
+    repo: &ctrlgit_core::types::RepoState,
+) -> bool {
+    // Of the same rows: a page appended, or another read, is laid out.
+    has(Fault::OldLinesUnchecked) || has(Fault::LinesKept) && graph.last_rows_len == repo.rows.len()
+}
+
 /// Whether the window does not paint `line`, one of `lines` below a row.
 pub(crate) fn leaves_out<T>(line: &T, lines: &[T]) -> bool {
     has(Fault::LineNotPainted) && lines.first().is_some_and(|first| std::ptr::eq(first, line))
 }
 
-/// The rows of a full read, before they are laid out.
-pub(crate) fn spoil_the_rows(read: &mut Option<(RefreshOutcome, RefreshCursor)>) {
+/// What a refresh is given not to read again.
+pub(crate) fn spoil_what_is_at_hand(at_hand: &mut Shown) {
+    if has(Fault::GitRowsReused) && at_hand.rows.iter().any(|row| !row.walked_at.is_known()) {
+        for row in at_hand.rows.edit() {
+            let date = WalkedAt::at(row.date);
+            Arc::make_mut(row).walked_at = date;
+        }
+    }
+}
+
+/// The rows of a full read, before they are laid out; `at_hand`, those it could take as they were.
+pub(crate) fn spoil_the_rows(
+    read: &mut Option<(RefreshOutcome, RefreshCursor)>,
+    at_hand: &Shown,
+    limit: usize,
+) {
     let Some((RefreshOutcome::Full(state), _)) = read else {
         return;
     };
-    let rows = &mut state.rows;
+    if has(Fault::HistoryTakenAsStill)
+        && !crate::graph::full_layout::search_results(state)
+        && !at_hand.rows.is_empty()
+        && (at_hand.rows.len() >= limit || !at_hand.has_more)
+    {
+        state.rows = at_hand.rows.clone();
+        state.has_more = at_hand.has_more;
+        state.history = at_hand.history.clone();
+    }
+    let rows = &state.rows;
     let middle = rows.len() / 2;
     if rows.len() < 4 {
         return;
     }
     if has(Fault::RowLost) {
-        rows.remove(middle);
+        state.rows.edit().remove(middle);
     }
     if has(Fault::OtherParent)
-        && let Some(at) = (middle..rows.len() - 1).find(|at| !rows[*at].parents.is_empty())
+        && let Some(at) =
+            (middle..state.rows.len() - 1).find(|at| !state.rows[*at].parents.is_empty())
     {
+        let rows = &state.rows;
         let last = rows[rows.len() - 1].hash.clone();
         let next = rows[at + 1].hash.clone();
         let other = if rows[at].parents[0] == last {
@@ -99,7 +147,7 @@ pub(crate) fn spoil_the_rows(read: &mut Option<(RefreshOutcome, RefreshCursor)>)
         } else {
             last
         };
-        rows[at].parents[0] = other;
+        Arc::make_mut(&mut state.rows.edit()[at]).parents[0] = other;
     }
 }
 
@@ -128,7 +176,7 @@ impl crate::app::CtrlGitApp {
             && new.rows.len() > 50
             && READS.fetch_add(1, Ordering::Relaxed).is_multiple_of(4)
         {
-            new.rows.truncate(50);
+            new.rows.edit().truncate(50);
             (new.has_more, new.history) = (true, None);
         }
         if has(Fault::HiddenForgotten) {

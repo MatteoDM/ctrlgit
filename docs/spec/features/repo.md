@@ -379,7 +379,9 @@ Shows the next, previous or a chosen open repository.
   there selects its commits on the return only (`pick.cherry-pick`).
 - **Refuses**: "Only one tab is open".
 - **Uses**: `repo.open`, `repo.tab-bar`.
-- **Tested by**: `e2e_tests/repos.rs::e2e_multi_repo_tabs_switching_and_management`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::repo_switch_tab__e2e_a_graph_brought_to_the_top_off_screen_is_found_there`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::repo_switch_tab__e2e_a_repository_left_deep_down_keeps_no_commit_in_memory`,
+  `e2e_tests/repos.rs::e2e_multi_repo_tabs_switching_and_management`,
   `e2e_tests/repos.rs::e2e_tabs_that_do_not_fit_go_to_a_menu_and_none_is_cut`,
   `e2e_tests/dialogs.rs::e2e_the_branch_drop_menu_holds_back_ctrl_tab`,
   `e2e_tests/dialogs.rs::e2e_the_palettes_pick_closes_when_another_repository_is_shown`,
@@ -670,8 +672,10 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
 
 - **Kind**: Read
 - **Function**: `CtrlGitApp::refresh_state(&mut self)` → `start_refresh(announce, full)` →
-  `ctrlgit_core::refresh_repo_state(root, limit, filter, scope, &config, cursor)` (`crates/ctrlgit-core/src/repo.rs`).
-- **Implemented in**: `crates/ctrlgit-ui/src/app/refresh.rs`; the answer in `app/messages.rs`.
+  `ctrlgit_core::refresh_what_is_shown(root, limit, filter, scope, &config, cursor, &shown)`
+  (`crates/ctrlgit-core/src/repo.rs`), `shown` being the graph's commits (`rows::Shown`); `refresh_asked` for `F5`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/refresh.rs`; the answer in `app/messages.rs`; what the rows of two reads
+  share in `crates/ctrlgit-core/src/rows.rs`.
 - **Entry points**: `F5` (`Shortcut::Refresh`; it waits while a dialog, the palette or a menu is open), *Repository → Refresh*,
   the command palette.
 - **Commands**: `PaletteCommand::Refresh`
@@ -703,6 +707,19 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   a BOM, which git compares unconverted (`BOM is required`). A submodule
   with such a file is not read by the periodic tick, which reads submodules in process only: it shows what the last
   full refresh found.
+- **What is not read again**: the refresh that ends every action (a stage, a commit, a fetch) reads from their objects only
+  the commits the graph has not. Where the history did not move (the same files, commits at the references, stashes, cuts of
+  the history and view) the rows, their lines and the pages loaded stay as they are, and nothing is walked; where it did, it is
+  walked over the commits at hand and laid out again. A commit git gave (a path filter, a shallow clone, grafts, replaced
+  objects, a *reftable*, in-process reads off) is never given again to the walk in process: git can write other parents for
+  it. `F5`, and the opening the *Performance Report* times, take nothing from the graph nor from what was read of the disk
+  before; with a search on, the graph's commits are read once it is closed. Rows that end where the history could not be read
+  (a commit missing, a disk that did not answer) are not taken for the whole of it. The commits are kept by the tab that
+  shows them alone: left past its first page, they go. How far a branch is from its upstream is counted once for the two
+  commits.
+- **The view**: commits that come above the ones in view leave those where they are; a view at the top stays there, and shows
+  them. Where more came than there are rows loaded under the view, as many more are read, 50 000 at most: past them the view
+  stays at its height, over others. Of the commits in view, the first still in the graph is the one held, when the one on top was rewritten.
 - **After**: "Repository refreshed" (unless something else waits to be said); a part that could not be read is named
   instead (`repo.unread-part`). The index is read again when its size or time is another one, an older one included, or,
   while it was written in the last 3 seconds, when its checksum is.
@@ -718,7 +735,29 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   operation, a file that is not a regular one, or is over 16 MB, is as one not there.
 - **Settings**: `ctrlgit.git.inProcessReads`, `ctrlgit.graph.initialLoadCommits`.
 - **Uses**: `repo.auto-refresh`, `repo.unread-part`, `graph.show`, `changes.show`, `pr.list`.
-- **Tested by**: `unread_parts.rs::repo_refresh__an_index_with_the_same_or_an_older_time_is_read_again`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::repo_refresh__e2e_f5_holds_the_view_and_reads_no_further_than_it`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::repo_refresh__e2e_pages_asked_while_it_reads_on_for_the_view_are_right`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::repo_refresh__e2e_the_commits_in_view_are_not_looked_for_without_end`,
+  `crates/ctrlgit-core/tests/history_pages.rs::repo_refresh__a_still_history_is_not_walked_and_a_moved_one_reads_what_came`,
+  `history_pages.rs::repo_refresh__rows_git_gave_are_never_given_again`,
+  `crates/ctrlgit-core/src/rows.rs::repo_refresh__a_row_of_git_is_not_at_hand`,
+  `crates/ctrlgit-core/src/rows.rs::repo_refresh__a_list_changed_is_of_no_read`,
+  `history_pages.rs::repo_refresh__a_history_cut_with_no_reference_moved_is_read_again`,
+  `history_pages.rs::repo_refresh__a_commit_lost_is_said_when_all_is_read_again`,
+  `history_pages.rs::repo_refresh__a_branch_that_did_not_move_is_not_counted_against_its_upstream_again`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::repo_refresh__e2e_a_stage_keeps_the_rows_the_lines_and_the_page_on_its_way`,
+  `e2e_tests/kept_rows.rs::repo_refresh__e2e_f5_reads_all_again_though_nothing_moved`,
+  `e2e_tests/kept_rows.rs::repo_refresh__e2e_the_commits_shown_are_not_kept_twice`,
+  `e2e_tests/kept_rows.rs::repo_refresh__e2e_commits_show_by_themselves_in_a_reftable_repository`,
+  `e2e_tests/kept_rows.rs::repo_refresh__e2e_f5_with_a_search_on_reads_the_graph_once_it_is_closed`,
+  `e2e_tests/kept_rows.rs::repo_refresh__e2e_f5_says_a_commit_is_lost_each_time`,
+  `e2e_tests/kept_rows.rs::repo_refresh__e2e_a_history_unreadable_for_a_moment_does_not_end_there`,
+  `e2e_tests/kept_rows.rs::repo_refresh__e2e_a_commit_missing_past_the_first_page_is_looked_for_again`,
+  `e2e_tests/kept_rows.rs::repo_refresh__e2e_the_last_page_that_comes_before_the_refresh_ends_the_history`,
+  `e2e_tests/kept_rows.rs::repo_refresh__e2e_pages_that_cross_refreshes_give_the_history_of_git`,
+  `history_pages.rs::repo_refresh__a_branch_moved_within_one_tick_of_the_clock_is_seen`,
+  `e2e_tests/graph.rs::repo_refresh__e2e_a_still_history_keeps_its_lines_and_f5_lays_them_out_again`,
+  `unread_parts.rs::repo_refresh__an_index_with_the_same_or_an_older_time_is_read_again`,
   `unread_parts.rs::repo_refresh__a_linked_worktree_takes_only_the_settings_meant_for_it`,
   `crates/ctrlgit-core/tests/reftable.rs::repo_refresh__a_reftable_repository_shows_what_git_has`,
   `reftable.rs::repo_refresh__a_commit_from_a_terminal_shows_in_a_reftable_repository`,
@@ -757,6 +796,12 @@ Acceptance:
 - [ ] `F5` in an ordinary repository starts no git process and says "Repository refreshed".
 - [ ] A commit made in a terminal shows in the graph after `F5`.
 - [ ] With no repository, *View: Refresh Repository* says "Open a repository first".
+- [ ] With 250 commits loaded, a stage reads and lays out none of them again, and a commit made in a terminal reads one; `F5`
+      then reads all of them.
+- [ ] Out of a path filter, and in a shallow clone completed with no reference moved, the graph has every commit, with the
+      parents its object records.
+- [ ] With a commit lost from the repository, `F5` shows the ones above it and says which is missing.
+- [ ] With 20 branches behind or ahead of their upstream, a refresh after which none moved counts none again.
 - [ ] With the tab of a submodule shown, `git submodule deinit -f` in a terminal: within a few seconds the status bar says
       *This is no longer a Git repository, its .git is gone: …*, and the parent's branch and changes never show in that tab.
 - [ ] In a repository with untracked files at every depth, ignored folders inside tracked ones and a repository

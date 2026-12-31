@@ -6,6 +6,7 @@ use crate::app::CtrlGitApp;
 use ctrlgit_core::types::{Filter, Row, Scope};
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 
 /// The view asked for: as the proof asked it ([`super::Proof::asked`]), and as the app has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,7 +103,7 @@ impl Asked {
 
 #[derive(Clone, Debug)]
 pub(super) struct Commit {
-    pub(super) row: Row,
+    pub(super) row: Arc<Row>,
     committed: i64,
 }
 
@@ -122,7 +123,7 @@ pub(super) struct Truth {
     /// The commits of the view, in the order of `git log`, less what is inside the stashes.
     pub(super) commits: Vec<Commit>,
     /// *Solo* with a search on: the stashes made on those commits, listed after them.
-    after: Vec<Row>,
+    after: Vec<Arc<Row>>,
     pub(super) head: Option<String>,
     /// The row of the changes is there.
     pub(super) changes: bool,
@@ -142,7 +143,7 @@ pub(super) struct Truth {
 
 /// A commit found, and the date it is listed by: its own, or the oldest of those the walk gave
 /// before it.
-pub(super) type Listed = (Row, i64);
+pub(super) type Listed = (Arc<Row>, i64);
 
 /// The ref shown alone, and those shown with it.
 fn beside<'a>(refs: &'a [Ref], solo: &str) -> Vec<&'a Ref> {
@@ -193,7 +194,7 @@ fn log_with(root: &Path, tips: &[String], asked: &Asked, more: &[&str]) -> Vec<C
             // git writes none of a commit dated before 1970, which it sorts before all the others.
             let committed = fields[5].parse().unwrap_or(i64::MAX);
             Commit {
-                row: Row {
+                row: Arc::new(Row {
                     hash: fields[0].into(),
                     parents: fields[1].split_whitespace().map(String::from).collect(),
                     author: fields[2].into(),
@@ -201,7 +202,8 @@ fn log_with(root: &Path, tips: &[String], asked: &Asked, more: &[&str]) -> Vec<C
                     date: fields[4].parse().expect("the author's date"),
                     subject,
                     description: fields[7].split_whitespace().collect::<Vec<_>>().join(" "),
-                },
+                    walked_at: Default::default(),
+                }),
                 committed,
             }
         })
@@ -289,7 +291,7 @@ impl Truth {
 
     /// What git says of the repository at `root` now; `shown`, the rows of the graph, tell only how
     /// far a stash of a branch shown alone can have been reached.
-    pub(super) fn read(root: &Path, asked: &Asked, shown: &[Row], has_more: bool) -> Self {
+    pub(super) fn read(root: &Path, asked: &Asked, shown: &[Arc<Row>], has_more: bool) -> Self {
         let say = |args: &[&str]| git(root, args, None, None).unwrap_or_default();
         let format = "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream)";
         let refs = say(&[
@@ -462,7 +464,7 @@ impl Truth {
     }
 
     /// The first `count` rows of the graph.
-    pub(super) fn rows(&self, count: usize) -> Vec<Row> {
+    pub(super) fn rows(&self, count: usize) -> Vec<Arc<Row>> {
         rows_of(&self.commits, count)
     }
 
@@ -497,14 +499,14 @@ impl Truth {
     }
 }
 
-fn rows_of(commits: &[Commit], count: usize) -> Vec<Row> {
+fn rows_of(commits: &[Commit], count: usize) -> Vec<Arc<Row>> {
     let shown = children_first(&commits[..count.min(commits.len())]);
     shown.into_iter().map(|commit| commit.row).collect()
 }
 
 /// `found` as `shown` lists it, when that differs only by the order of commits listed by one
 /// date: a list brought up to date leaves them where they were (`graph.filter-search`).
-pub(super) fn of_the_same_dates(shown: &[Row], found: &[Listed]) -> Option<Vec<Row>> {
+pub(super) fn of_the_same_dates(shown: &[Arc<Row>], found: &[Listed]) -> Option<Vec<Arc<Row>>> {
     let at = places(found.iter().map(|(row, _)| row.hash.as_str()));
     let mut taken = HashSet::new();
     let rows = shown.iter().zip(found).map(|(shown, (_, date))| {
@@ -515,8 +517,8 @@ pub(super) fn of_the_same_dates(shown: &[Row], found: &[Listed]) -> Option<Vec<R
 }
 
 /// The first place where two lists of rows differ, and how.
-pub(super) fn difference(shown: &[Row], wanted: &[Row]) -> Option<String> {
-    let said = |rows: &[Row], at: usize| match rows.get(at) {
+pub(super) fn difference(shown: &[Arc<Row>], wanted: &[Arc<Row>]) -> Option<String> {
+    let said = |rows: &[Arc<Row>], at: usize| match rows.get(at) {
         Some(row) => format!("{} {:?} of {:?}", &row.hash[..8], row.subject, row.parents),
         None => "no row".to_string(),
     };

@@ -8,6 +8,7 @@ use ctrlgit_core::types::{Branch, Filter, HeldBy, RepoState, Row, Scope, Upstrea
 use egui::{CornerRadius, Pos2, Response, Stroke, Ui, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// What is carried while a branch label or sidebar row is dragged.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -391,7 +392,7 @@ impl AncestryWalk {
     /// Whether `ancestor` is reachable from `descendant` through `rows`, `find` giving a
     /// commit's row (checked against the row's hash).
     pub fn new(
-        rows: &[Row],
+        rows: &[Arc<Row>],
         ancestor: &str,
         descendant: &str,
         find: impl Fn(&str) -> Option<usize>,
@@ -412,7 +413,7 @@ impl AncestryWalk {
     }
 
     /// [`Self::new`] looking rows up through a map of them built for this walk.
-    pub fn over(rows: &[Row], ancestor: &str, descendant: &str) -> Self {
+    pub fn over(rows: &[Arc<Row>], ancestor: &str, descendant: &str) -> Self {
         let index = index_of(rows);
         Self::new(rows, ancestor, descendant, |hash| index.get(hash).copied())
     }
@@ -439,7 +440,7 @@ impl AncestryWalk {
 
     /// Goes on over `rows`, the rows walked with others appended, from the commits it could
     /// not find. Only the rows it had not reached are walked.
-    pub fn go_on(&mut self, rows: &[Row], find: impl Fn(&str) -> Option<usize>) {
+    pub fn go_on(&mut self, rows: &[Arc<Row>], find: impl Fn(&str) -> Option<usize>) {
         if self.answer.is_some() {
             return;
         }
@@ -499,7 +500,7 @@ pub struct Reachable {
 impl Reachable {
     /// The rows of `rows` reachable from `from`, `find` giving a commit's row (checked against
     /// the row's hash).
-    pub fn new(rows: &[Row], from: &str, find: impl Fn(&str) -> Option<usize>) -> Self {
+    pub fn new(rows: &[Arc<Row>], from: &str, find: impl Fn(&str) -> Option<usize>) -> Self {
         let mut reachable = Self {
             from: from.to_string(),
             reached: Vec::new(),
@@ -510,7 +511,7 @@ impl Reachable {
     }
 
     /// [`Self::new`] looking rows up through a map of them built for this walk.
-    pub fn over(rows: &[Row], from: &str) -> Self {
+    pub fn over(rows: &[Arc<Row>], from: &str) -> Self {
         let index = index_of(rows);
         Self::new(rows, from, |hash| index.get(hash).copied())
     }
@@ -531,7 +532,7 @@ impl Reachable {
 
     /// Goes on over `rows`, the rows walked with others appended, from the commits it could
     /// not find: what is past them. Only the rows it had not reached are walked.
-    pub fn go_on(&mut self, rows: &[Row], find: impl Fn(&str) -> Option<usize>) {
+    pub fn go_on(&mut self, rows: &[Arc<Row>], find: impl Fn(&str) -> Option<usize>) {
         if self.missing.is_empty() {
             // Every commit reached is in the rows walked: no row appended is reached.
             self.reached.resize(rows.len(), false);
@@ -564,7 +565,7 @@ impl Reachable {
     /// rows walked.
     pub fn is_ancestor(
         &self,
-        rows: &[Row],
+        rows: &[Arc<Row>],
         ancestor: &str,
         find: impl Fn(&str) -> Option<usize>,
     ) -> Option<Option<bool>> {
@@ -727,7 +728,7 @@ impl Ancestry {
     /// `head` their HEAD.
     pub fn is_ancestor(
         &self,
-        rows: &[Row],
+        rows: &[Arc<Row>],
         head: Option<&str>,
         index: &HashMap<String, usize>,
         ancestor: &str,
@@ -739,7 +740,7 @@ impl Ancestry {
     /// [`Self::is_ancestor`], proving "no" past the rows only with `prove`.
     fn answer(
         &self,
-        rows: &[Row],
+        rows: &[Arc<Row>],
         head: Option<&str>,
         index: &HashMap<String, usize>,
         ancestor: &str,
@@ -829,7 +830,7 @@ impl Ancestry {
     /// whether `descendant` is in the history of `ancestor`, which a drop asks next, kept.
     fn proven_not(
         &self,
-        rows: &[Row],
+        rows: &[Arc<Row>],
         find: impl Fn(&str) -> Option<usize> + Copy,
         ancestor: &str,
         descendant: &str,
@@ -864,7 +865,7 @@ impl Ancestry {
 }
 
 /// Each of `rows`' row by hash, for a walk that has no index of the rows at hand.
-fn index_of(rows: &[Row]) -> HashMap<&str, usize> {
+fn index_of(rows: &[Arc<Row>]) -> HashMap<&str, usize> {
     rows.iter()
         .enumerate()
         .map(|(i, row)| (row.hash.as_str(), i))
@@ -2504,8 +2505,8 @@ mod tests {
     use super::*;
     use ctrlgit_core::types::Row;
 
-    fn row(hash: &str, parents: &[&str]) -> Row {
-        Row {
+    fn row(hash: &str, parents: &[&str]) -> Arc<Row> {
+        Arc::new(Row {
             hash: hash.into(),
             parents: parents.iter().map(|p| p.to_string()).collect(),
             author: "".into(),
@@ -2513,7 +2514,8 @@ mod tests {
             date: 0,
             subject: String::new(),
             description: String::new(),
-        }
+            walked_at: Default::default(),
+        })
     }
 
     fn branch(name: &str, hash: &str, current: bool) -> Branch {
@@ -2541,7 +2543,8 @@ mod tests {
                 row("d", &["a"]),
                 row("b", &["a"]),
                 row("a", &[]),
-            ],
+            ]
+            .into(),
             ..RepoState::default()
         }
     }
@@ -2659,8 +2662,8 @@ mod tests {
         assert_eq!(is_ancestor(&repo, "c", "a"), Some(false));
         assert_eq!(is_ancestor(&repo, "d", "c"), Some(false));
         let mut truncated = repo.clone();
-        truncated.rows.pop();
-        truncated.rows[2].parents = vec!["unloaded".into()];
+        truncated.rows.edit().pop();
+        Arc::make_mut(&mut truncated.rows.edit()[2]).parents = vec!["unloaded".into()];
         assert_eq!(
             is_ancestor(&truncated, "x", "b"),
             None,
@@ -2682,7 +2685,7 @@ mod tests {
         };
         for _ in 0..40 {
             let count = 60;
-            let mut rows: Vec<Row> = (0..count)
+            let mut rows: Vec<Arc<Row>> = (0..count)
                 .map(|i| {
                     let parents = (0..next(3))
                         .map(|_| match next(10) {
@@ -2690,10 +2693,10 @@ mod tests {
                             _ => format!("c{}", (i + 1 + next(8)).min(count + 2)),
                         })
                         .collect::<Vec<_>>();
-                    let mut row = repo().rows[0].clone();
+                    let mut row = Row::clone(&repo().rows[0]);
                     row.hash = format!("c{i}");
                     row.parents = parents;
-                    row
+                    Arc::new(row)
                 })
                 .collect();
             if next(2) == 0 {
@@ -2701,7 +2704,7 @@ mod tests {
                 rows.push(again);
             }
             let repo = RepoState {
-                rows,
+                rows: rows.into(),
                 ..RepoState::default()
             };
             let index = crate::graph::full_layout::FullLayout::index_of(&repo.rows);
@@ -2734,8 +2737,8 @@ mod tests {
         next: &mut impl FnMut(usize) -> usize,
         count: usize,
         again: bool,
-    ) -> (Vec<Row>, Vec<String>) {
-        let mut rows: Vec<Row> = (0..count)
+    ) -> (Vec<Arc<Row>>, Vec<String>) {
+        let mut rows: Vec<Arc<Row>> = (0..count)
             .map(|i| {
                 let parents = (0..next(3))
                     .map(|_| match next(20) {
@@ -2744,10 +2747,10 @@ mod tests {
                         _ => format!("c{}", (i + 1 + next(30)).min(count + 2)),
                     })
                     .collect::<Vec<_>>();
-                let mut row = repo().rows[0].clone();
+                let mut row = Row::clone(&repo().rows[0]);
                 row.hash = format!("c{i}");
                 row.parents = parents;
-                row
+                Arc::new(row)
             })
             .collect();
         if again {
@@ -2780,7 +2783,7 @@ mod tests {
         for round in 0..40 {
             let (rows, hashes) = generated_history(&mut next, 80, round % 2 == 0);
             let repo = RepoState {
-                rows,
+                rows: rows.into(),
                 ..RepoState::default()
             };
             let index = crate::graph::full_layout::FullLayout::index_of(&repo.rows);
@@ -2822,7 +2825,7 @@ mod tests {
                 let mut reachable: Option<Reachable> = None;
                 for &end in &ends {
                     let repo = RepoState {
-                        rows: rows[..end].to_vec(),
+                        rows: rows[..end].to_vec().into(),
                         ..RepoState::default()
                     };
                     let index = crate::graph::full_layout::FullLayout::index_of(&repo.rows);
@@ -2879,7 +2882,7 @@ mod tests {
                     ancestry.rows_appended();
                 }
                 let repo = RepoState {
-                    rows: rows[..end].to_vec(),
+                    rows: rows[..end].to_vec().into(),
                     head: Some(head.clone()),
                     ..RepoState::default()
                 };
@@ -2950,7 +2953,7 @@ mod tests {
         };
         for _ in 0..30 {
             let count: usize = 120;
-            let mut rows: Vec<Row> = (0..count)
+            let mut rows: Vec<Arc<Row>> = (0..count)
                 .map(|i| {
                     let parents = (0..next(3))
                         .map(|_| match next(20) {
@@ -2959,10 +2962,10 @@ mod tests {
                             _ => format!("c{}", (i + 1 + next(30)).min(count + 2)),
                         })
                         .collect::<Vec<_>>();
-                    let mut row = repo().rows[0].clone();
+                    let mut row = Row::clone(&repo().rows[0]);
                     row.hash = format!("c{i}");
                     row.parents = parents;
-                    row
+                    Arc::new(row)
                 })
                 .collect();
             if next(2) == 0 {
@@ -2985,7 +2988,7 @@ mod tests {
                 let mut walk: Option<AncestryWalk> = None;
                 for &end in &ends {
                     let repo = RepoState {
-                        rows: rows[..end].to_vec(),
+                        rows: rows[..end].to_vec().into(),
                         ..RepoState::default()
                     };
                     let index = crate::graph::full_layout::FullLayout::index_of(&repo.rows);
@@ -4021,8 +4024,8 @@ mod tests {
     /// Histories of `count` commits with merges, each commit's parents older than it (none past
     /// the history) and listed in rows by age with some neighbours swapped (clock skew): the
     /// whole history and the order of its rows.
-    fn whole_history(next: &mut impl FnMut(usize) -> usize, count: usize) -> Vec<Row> {
-        let mut rows: Vec<Row> = (0..count)
+    fn whole_history(next: &mut impl FnMut(usize) -> usize, count: usize) -> Vec<Arc<Row>> {
+        let mut rows: Vec<Arc<Row>> = (0..count)
             .map(|i| {
                 let parents: Vec<String> = match count - 1 - i {
                     0 => Vec::new(),
@@ -4030,10 +4033,10 @@ mod tests {
                         .map(|_| format!("c{}", i + 1 + next(older.min(12))))
                         .collect(),
                 };
-                let mut row = row("", &[]);
+                let mut row = Row::clone(&row("", &[]));
                 row.hash = format!("c{i}");
                 row.parents = parents;
-                row
+                Arc::new(row)
             })
             .collect();
         for _ in 0..count / 10 {
@@ -4054,14 +4057,14 @@ mod tests {
             let count = 70;
             let rows = whole_history(&mut next, count);
             let whole = RepoState {
-                rows: rows.clone(),
+                rows: rows.clone().into(),
                 ..RepoState::default()
             };
             let hashes: Vec<String> = (0..count).map(|i| format!("c{i}")).collect();
             for _ in 0..3 {
                 let end = 1 + next(count);
                 let page = RepoState {
-                    rows: rows[..end].to_vec(),
+                    rows: rows[..end].to_vec().into(),
                     ..RepoState::default()
                 };
                 for ancestor in &hashes {
@@ -4100,7 +4103,7 @@ mod tests {
                 branch("y", "y", false),
                 branch("far", "far", false),
             ],
-            rows,
+            rows: rows.into(),
             ..RepoState::default()
         }
     }

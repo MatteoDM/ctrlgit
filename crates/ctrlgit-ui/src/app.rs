@@ -14,7 +14,7 @@ use ctrlgit_core::ops::*;
 use ctrlgit_core::prefetch::{PrefetchTask, prefetch};
 use ctrlgit_core::repo::{
     HistoryPage, RefreshCursor, RefreshOutcome, cached_commit_detail, get_commit_detail,
-    load_more_history, refresh_repo_state,
+    load_more_history, refresh_what_is_shown,
 };
 use ctrlgit_core::types::{
     CommitDetail, DiffSource, FileChange, FileHistoryStart, Filter, RepoPart, RepoState, Row, Scope,
@@ -1043,6 +1043,8 @@ pub struct CtrlGitApp {
 
     pub is_refreshing: bool,
     pub refresh_epoch: u64,
+    /// *Refresh* asked by the user reads every commit again.
+    pub reads_from_nothing: refresh::ReadsFromNothing,
     /// When the refresh in flight, or the last one, started.
     pub(crate) refresh_started_at: Instant,
     /// When the read of the list of changes on screen started: the list is the disk as it was
@@ -1856,6 +1858,7 @@ impl CtrlGitApp {
 
             is_refreshing: false,
             refresh_epoch: 0,
+            reads_from_nothing: Default::default(),
             refresh_started_at: Instant::now(),
             working_read_at: None,
             follow_from: refresh::FollowFrom::default(),
@@ -5763,7 +5766,7 @@ impl CtrlGitApp {
         }
 
         // Working tree changes (WIP mode: unstaged first, staged second)
-        if let Some(ref repo) = self.repo_state.clone() {
+        if let Some(repo) = self.repo_state.as_ref() {
             let mut items: Vec<(FileChange, bool)> = Vec::new();
             for f in as_shown(repo.working.unstaged.clone()) {
                 items.push((f, false));
@@ -5925,14 +5928,25 @@ impl CtrlGitApp {
         let Some(repo) = self.repo_state.as_ref() else {
             return;
         };
-        let found = repo
-            .rows
-            .iter()
-            .filter(|row| self.selected_hashes.contains(&row.hash))
-            .count();
-        if found > self.multi_detail_rows {
+        if self.rows_selected(repo).len() > self.multi_detail_rows {
             self.update_commit_selection_details();
         }
+    }
+
+    /// The rows of `repo` selected, from the top: looked up in the graph's index, as going through
+    /// hundreds of thousands of rows for each refresh would take a frame.
+    fn rows_selected(&self, repo: &RepoState) -> Vec<usize> {
+        let mut rows: Vec<usize> = match self.graph_state.row_index_of(repo) {
+            Some(index) => (self.selected_hashes.iter())
+                .filter_map(|hash| index.get(hash).copied())
+                .collect(),
+            None => (repo.rows.iter().enumerate())
+                .filter(|(_, row)| self.selected_hashes.contains(&row.hash))
+                .map(|(at, _)| at)
+                .collect(),
+        };
+        rows.sort_unstable();
+        rows
     }
 
     fn update_commit_selection_details(&mut self) {
@@ -5953,14 +5967,7 @@ impl CtrlGitApp {
         } else {
             self.commit_detail = None;
             if let Some(ref repo) = self.repo_state {
-                let mut selected_indices: Vec<usize> = repo
-                    .rows
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, r)| self.selected_hashes.contains(&r.hash))
-                    .map(|(idx, _)| idx)
-                    .collect();
-                selected_indices.sort_unstable();
+                let selected_indices = self.rows_selected(repo);
                 self.multi_detail_rows = selected_indices.len();
 
                 if !selected_indices.is_empty() {
@@ -7963,19 +7970,22 @@ mod tests {
     #[test]
     fn the_graph_search_takes_the_hits_found_ahead_only_for_its_query_and_rows() {
         use ctrlgit_core::types::Row;
-        let row = |hash: &str, subject: &str| Row {
-            hash: hash.into(),
-            parents: Vec::new(),
-            author: "".into(),
-            email: "".into(),
-            date: 0,
-            subject: subject.into(),
-            description: String::new(),
+        let row = |hash: &str, subject: &str| {
+            std::sync::Arc::new(Row {
+                hash: hash.into(),
+                parents: Vec::new(),
+                author: "".into(),
+                email: "".into(),
+                date: 0,
+                subject: subject.into(),
+                description: String::new(),
+                walked_at: Default::default(),
+            })
         };
         let ctx = egui::Context::default();
         let (_folder, mut app) = app_with_no_repository(&ctx);
         app.repo_state = Some(RepoState {
-            rows: vec![row("c", "fix one"), row("b", "other"), row("a", "fix two")],
+            rows: vec![row("c", "fix one"), row("b", "other"), row("a", "fix two")].into(),
             ..RepoState::default()
         });
         app.graph_search_open = true;

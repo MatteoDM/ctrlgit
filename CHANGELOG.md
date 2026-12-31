@@ -25,6 +25,12 @@ and stops if the section is missing.
 - **It runs beside everything else.** The list of changes waited for it. A stage, a commit or a fetch no longer starts it again:
   only the new commits are looked at.
 - **The commits found are in the order of the graph**, by the commit's date; they were by the author's.
+- **A commit looked for by its hash is the first found, at once**, however far down it is; it came when the search got there.
+- **An action no longer reads again the commits the graph has.** With much of a long history loaded, the graph and the list of
+  changes came back after every stage once all of it was read and laid out again. A stage now leaves the graph as it is; a commit, a
+  fetch or a checkout reads only what came, and the commits are no longer in memory twice meanwhile. `F5` still reads everything.
+- **Commits that arrive no longer push down the ones you are looking at.** Scrolled down, the graph stays on the same commits; at the
+  top it shows the new ones.
 - **A commit you choose that the graph does not go to is said**, above the graph, with the reason (its branch is hidden, it is too
   far down) and **Show in Graph** beside it. *Show in Graph* reaches any commit: near, by loading the graph up to it; far, or
   not in the graph, with the graph from it down.
@@ -58,6 +64,11 @@ and stops if the section is missing.
   is not a regular one, of the repository, its worktrees or the submodules in its Git folder: CtrlGit says which file it is, or, for one of a stopped operation, goes on without it.
 - *Continue* of a rebase Git was stopped in no longer leaves a commit out when another one's subject is not in UTF-8, and a *Reword*
   a hook refused there gets its new message.
+- **The menu of an old commit offered to fast-forward the branch to it** when the branch already had it and the graph had not loaded
+  that far (a commit found by the search): it did nothing. It is offered only where the branch is behind the commit.
+- **With one branch shown alone and a path filter, the search listed stashes that change nothing of that path**, which the graph
+  does not show.
+- **The list of a search jumped back to its top** at the refresh after a hidden branch, tag or stash was deleted.
 - **With one branch shown alone, a stash made on a commit in the graph could be missing**, also with the whole history loaded, where
   commits are dated before their parents (a computer's clock behind).
 - **A commit could appear twice in the graph, or be missing**, where Git reads the history (a shallow clone, a path filter, in-process

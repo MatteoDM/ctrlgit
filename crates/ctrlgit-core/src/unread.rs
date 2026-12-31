@@ -323,6 +323,10 @@ impl RepoState {
                         // Without its place the next page would be asked for with the whole history,
                         // which can't be read.
                         self.has_more = before.has_more && self.history.is_some();
+                        if before.has_more && !self.has_more {
+                            // They do not end there: read again as soon as they can be.
+                            self.rows.cut_short();
+                        }
                         self.search = before.search.take();
                     }
                     same

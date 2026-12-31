@@ -7,6 +7,7 @@ use super::*;
 use crossbeam_channel::Sender;
 use ctrlgit_core::history_search::{self, CaughtUp, Found, HitPlace, Hits, SearchAnswer};
 use ctrlgit_core::repo::{GraphView, HistoryCursor};
+use ctrlgit_core::rows::Rows;
 use ctrlgit_core::types::{SearchEnd, Stash};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -29,7 +30,7 @@ pub(super) struct HistorySearch {
     shown: bool,
     /// The same question asked again of the whole history: its rows, until all are there to take
     /// the place of those shown.
-    behind: Option<Vec<Row>>,
+    behind: Option<Vec<Arc<Row>>>,
     /// The search those shown are of meanwhile: they stay, should this one fail.
     instead_of: Option<Box<HistorySearch>>,
     hits: Arc<Hits>,
@@ -65,14 +66,14 @@ enum News {
     Found(Found),
     Ended(Result<SearchAnswer, String>),
     CaughtUp(Box<(GraphView, Result<Option<CaughtUp>, String>)>),
-    Page(u64, Result<Vec<Row>, String>),
+    Page(u64, Result<Vec<Arc<Row>>, String>),
 }
 
 /// The rows of the graph while those a search found are in their place.
 pub(super) struct GraphRows {
-    rows: Vec<Row>,
-    has_more: bool,
-    history: Option<HistoryCursor>,
+    pub(super) rows: Rows,
+    pub(super) has_more: bool,
+    pub(super) history: Option<HistoryCursor>,
     filter: Option<Filter>,
     scope: Option<Scope>,
     first_parent: bool,
@@ -335,8 +336,10 @@ impl CtrlGitApp {
             return;
         };
         search.going = Going::Done;
+        let mut outside = Vec::new();
         match ended {
             Ok(answer) => {
+                outside = answer.place_the_named(Arc::make_mut(&mut search.hits));
                 search.walked = answer.walked;
                 search.error.clone_from(&answer.error);
                 search.answer = Some(Arc::new(answer));
@@ -358,11 +361,29 @@ impl CtrlGitApp {
         } else if !search.shown {
             self.show_the_found(Vec::new());
         }
+        self.say_which_are_outside(outside);
         self.pick_the_found(true);
         if let Some(error) = error {
             self.set_status(format!("The search stopped before the end: {error}"));
         }
         self.follow_the_history();
+    }
+
+    /// The commits asked for by their hash were listed before the graph was known to lack them: their
+    /// rows say it now.
+    fn say_which_are_outside(&mut self, outside: Vec<Arc<Row>>) {
+        let Some(repo) = self
+            .repo_state
+            .as_mut()
+            .filter(|repo| shows_the_found(repo))
+        else {
+            return;
+        };
+        for row in outside {
+            if let Some(at) = repo.rows.iter().position(|listed| listed.hash == row.hash) {
+                repo.rows.edit()[at] = row;
+            }
+        }
     }
 
     /// The history moved while the search went through it: what changed is looked at now.
@@ -401,7 +422,7 @@ impl CtrlGitApp {
                 .as_mut()
                 .map(|repo| std::mem::take(&mut repo.rows));
             let was = was.unwrap_or_default();
-            let mut old: HashMap<&str, &Row> =
+            let mut old: HashMap<&str, &Arc<Row>> =
                 was.iter().map(|row| (row.hash.as_str(), row)).collect();
             let mut new = caught.rows;
             let mut rows = Vec::with_capacity(was.len());
@@ -457,7 +478,7 @@ impl CtrlGitApp {
     }
 
     /// The commits found take the place of the rows shown: the graph's own are put aside.
-    fn show_the_found(&mut self, rows: Vec<Row>) {
+    fn show_the_found(&mut self, rows: Vec<Arc<Row>>) {
         self.note_the_commit_shown();
         let (Some(search), Some(repo)) = (&mut self.graph_funnel.search, &mut self.repo_state)
         else {
@@ -479,18 +500,18 @@ impl CtrlGitApp {
         }
         repo.filter = filter;
         repo.history = None;
-        crate::worker::free_on_thread(std::mem::replace(&mut repo.rows, rows));
+        crate::worker::free_on_thread(std::mem::replace(&mut repo.rows, rows.into()));
         self.graph_state.invalidate_cache();
         self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
     }
 
     /// Rows found after those listed.
-    fn append_found(&mut self, rows: Vec<Row>) {
+    fn append_found(&mut self, rows: Vec<Arc<Row>>) {
         let Some(repo) = self.repo_state.as_mut() else {
             return;
         };
         let (searched, from) = (repo.rows.len(), self.graph_rows_epoch);
-        repo.rows.extend(rows);
+        repo.rows.append(rows);
         self.graph_rows_epoch = from.wrapping_add(1);
         self.inspector_state
             .rows_appended(from, self.graph_rows_epoch);
@@ -540,7 +561,7 @@ impl CtrlGitApp {
         }
     }
 
-    fn take_a_page_found(&mut self, number: u64, rows: Result<Vec<Row>, String>) {
+    fn take_a_page_found(&mut self, number: u64, rows: Result<Vec<Arc<Row>>, String>) {
         let Some(search) = &mut self.graph_funnel.search else {
             return;
         };

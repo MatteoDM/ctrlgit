@@ -32,22 +32,29 @@ pub fn found(
     query: &str,
     scope: Option<&ctrlgit_core::types::Scope>,
 ) -> (
-    Vec<ctrlgit_core::types::Row>,
+    Vec<std::sync::Arc<ctrlgit_core::types::Row>>,
     ctrlgit_core::history_search::SearchAnswer,
 ) {
     let config = ctrlgit_core::CtrlGitConfig::default();
     let state = ctrlgit_core::repo::assemble_repo_state(root, 10, None, scope, &config)
         .expect("read the repository");
-    let mut rows = Vec::new();
+    let (mut rows, mut hits) = (Vec::new(), ctrlgit_core::history_search::Hits::default());
     let answer = ctrlgit_core::history_search::search(
         root,
         &ctrlgit_core::CommitSearchQuery::parse(query),
         &ctrlgit_core::repo::GraphView::of(&state),
         usize::MAX,
         &std::sync::atomic::AtomicBool::new(false),
-        &mut |found| rows.extend(found.rows),
+        &mut |found| {
+            rows.extend(found.rows);
+            hits.append(&found.hits);
+        },
     )
     .expect("search");
+    for outside in answer.place_the_named(&mut hits) {
+        let at = rows.iter().position(|row| row.hash == outside.hash);
+        rows[at.expect("one of those found")] = outside;
+    }
     (rows, answer)
 }
 

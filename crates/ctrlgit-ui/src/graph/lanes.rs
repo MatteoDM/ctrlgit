@@ -1,5 +1,6 @@
 use ctrlgit_core::types::Row;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GraphLine {
@@ -233,7 +234,7 @@ impl GraphLayout {
 }
 
 pub fn compute_graph_lanes(
-    rows: &[Row],
+    rows: &[Arc<Row>],
     head: Option<&str>,
     has_wip: bool,
     stash_hashes: &HashSet<String>,
@@ -255,7 +256,7 @@ pub struct GraphLanes {
 impl GraphLanes {
     /// The layouts of `rows`, after the working-tree row when `has_wip`.
     pub fn lay_out(
-        rows: &[Row],
+        rows: &[Arc<Row>],
         head: Option<&str>,
         has_wip: bool,
         stash_hashes: &HashSet<String>,
@@ -265,7 +266,7 @@ impl GraphLanes {
 
     /// The layouts of `rows`, after the working-tree row when `has_wip`, with path filter option.
     pub fn lay_out_with_filter(
-        rows: &[Row],
+        rows: &[Arc<Row>],
         head: Option<&str>,
         has_wip: bool,
         stash_hashes: &HashSet<String>,
@@ -280,7 +281,7 @@ impl GraphLanes {
 
     /// The layouts of `rows`, after the working-tree row when `has_wip`, read as `options` say.
     pub fn lay_out_with_options(
-        rows: &[Row],
+        rows: &[Arc<Row>],
         head: Option<&str>,
         has_wip: bool,
         stash_hashes: &HashSet<String>,
@@ -297,7 +298,7 @@ impl GraphLanes {
     /// instead of all of them kept: a history with hundreds of lanes open holds a thousand
     /// lines a row.
     pub fn lay_out_each(
-        rows: &[Row],
+        rows: &[Arc<Row>],
         head: Option<&str>,
         has_wip: bool,
         stash_hashes: &HashSet<String>,
@@ -330,7 +331,7 @@ impl GraphLanes {
     /// would change too and all of them must be laid out again.
     pub fn extend(
         &mut self,
-        rows: &[Row],
+        rows: &[Arc<Row>],
         stash_hashes: &HashSet<String>,
     ) -> Option<Vec<GraphRowLayout>> {
         let mut layouts = Vec::with_capacity(rows.len());
@@ -342,7 +343,7 @@ impl GraphLanes {
     /// nothing laid out, when all the rows must be laid out again.
     pub fn extend_each(
         &mut self,
-        rows: &[Row],
+        rows: &[Arc<Row>],
         stash_hashes: &HashSet<String>,
         each: impl FnMut(GraphRowLayout),
     ) -> bool {
@@ -357,7 +358,7 @@ impl GraphLanes {
 
     fn next_rows(
         &mut self,
-        rows: &[Row],
+        rows: &[Arc<Row>],
         stash_hashes: &HashSet<String>,
         mut each: impl FnMut(GraphRowLayout),
     ) {
@@ -435,7 +436,7 @@ mod tests {
     #[test]
     fn test_wip_connection() {
         let rows = vec![
-            Row {
+            Arc::new(Row {
                 hash: "c2".into(),
                 parents: vec!["c1".into()],
                 author: "".into(),
@@ -443,8 +444,9 @@ mod tests {
                 date: 0,
                 subject: "".into(),
                 description: String::new(),
-            },
-            Row {
+                walked_at: Default::default(),
+            }),
+            Arc::new(Row {
                 hash: "c1".into(),
                 parents: vec![],
                 author: "".into(),
@@ -452,7 +454,8 @@ mod tests {
                 date: 0,
                 subject: "".into(),
                 description: String::new(),
-            },
+                walked_at: Default::default(),
+            }),
         ];
         let layouts = compute_graph_lanes(&rows, Some("c2"), true, &HashSet::new());
         assert_eq!(layouts.len(), 3);
@@ -469,8 +472,8 @@ mod tests {
         assert_eq!(layouts[1].top[0].to, 0);
     }
 
-    fn row(hash: &str, parents: &[&str]) -> Row {
-        Row {
+    fn row(hash: &str, parents: &[&str]) -> Arc<Row> {
+        Arc::new(Row {
             hash: hash.into(),
             parents: parents.iter().map(|p| p.to_string()).collect(),
             author: "".into(),
@@ -478,7 +481,8 @@ mod tests {
             date: 0,
             subject: "".into(),
             description: String::new(),
-        }
+            walked_at: Default::default(),
+        })
     }
 
     #[test]

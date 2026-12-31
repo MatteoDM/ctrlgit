@@ -270,7 +270,11 @@ CTRLGIT_BENCH_REPO=/tmp/big-compare cargo test --release -p ctrlgit-ui --feature
 CTRLGIT_BENCH_REPO=/tmp/big-history cargo test --release -p ctrlgit-ui --features heap-count --lib bench_graph -- --ignored --nocapture
 CTRLGIT_BENCH_REPO=/tmp/big-history cargo test --release -p ctrlgit-ui --features heap-count --lib bench_workflows -- --ignored --nocapture
 CTRLGIT_BENCH_REPO=/tmp/big-history cargo test --release -p ctrlgit-ui --features heap-count --lib bench_sidebar -- --ignored --nocapture
+CTRLGIT_BENCH_REPO=/tmp/a-copy cargo test --release -p ctrlgit-ui --features heap-count --lib bench_refresh_deep -- --ignored --nocapture
 ```
+
+The last one commits to its repository, so on a copy: what a stage, a commit and the first change of a clean tree cost with the
+whole history loaded, or with the first page alone (`CTRLGIT_BENCH_FIRST_PAGE=1`).
 
 Run one benchmark at a time, named by its filter: some build their own repository in the folder
 `CTRLGIT_BENCH_REPO` names and delete what is there first (`bench_conflict_sides`), others need a

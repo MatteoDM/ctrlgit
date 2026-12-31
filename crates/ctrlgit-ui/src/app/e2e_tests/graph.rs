@@ -327,9 +327,10 @@ fn e2e_graph_is_drawn_after_reopening_a_repository() {
 }
 
 #[test]
-fn e2e_graph_is_laid_out_again_after_every_history_reload() {
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn repo_refresh__e2e_a_still_history_keeps_its_lines_and_f5_lays_them_out_again() {
     run_isolated!(
-        "e2e_graph_is_laid_out_again_after_every_history_reload",
+        "repo_refresh__e2e_a_still_history_keeps_its_lines_and_f5_lays_them_out_again",
         |area| {
             let repo = fixture_repo(area);
             commit_on_branch(&repo, "topic", "topic.txt");
@@ -337,11 +338,18 @@ fn e2e_graph_is_laid_out_again_after_every_history_reload() {
             d.settle();
             assert_eq!(d.app.graph_state.max_lanes, 2);
 
+            // The refresh an action ends with finds the history where it was: the very rows, and
+            // the lines made of them.
+            d.app.graph_state.max_lanes = 99;
+            d.app.refresh_state();
+            d.run_until("the refresh", solo_loaded);
+            d.settle();
+            assert_eq!(d.app.graph_state.max_lanes, 99, "not laid out again");
+
             // A reload can bring rows that start at the same commit, with the same count and HEAD
             // (solo mode on the newest branch of a history longer than the commit limit): what
             // the graph shows must come from the new rows, never from the old layout.
-            d.app.graph_state.max_lanes = 99;
-            d.app.refresh_state();
+            d.key(Key::F5, Modifiers::NONE);
             d.run_until("the reload", solo_loaded);
             d.settle();
             assert_eq!(d.app.graph_state.max_lanes, 2);
@@ -470,7 +478,9 @@ fn e2e_scrolling_to_the_end_of_the_graph_appends_pages_without_reading_the_histo
                 &CtrlGitConfig::default(),
             )
             .expect("read the whole history");
-            let hashes = |rows: &[Row]| rows.iter().map(|r| r.hash.clone()).collect::<Vec<_>>();
+            let hashes = |rows: &[std::sync::Arc<Row>]| {
+                rows.iter().map(|r| r.hash.clone()).collect::<Vec<_>>()
+            };
             assert_eq!(hashes(&state.rows), hashes(&full.rows));
             assert_eq!(
                 state.rows.len(),
@@ -558,7 +568,9 @@ fn e2e_selecting_a_commit_past_the_loaded_rows_loads_the_pages_up_to_it() {
                 &CtrlGitConfig::default(),
             )
             .expect("read the history up to the commit limit");
-            let hashes = |rows: &[Row]| rows.iter().map(|r| r.hash.clone()).collect::<Vec<_>>();
+            let hashes = |rows: &[std::sync::Arc<Row>]| {
+                rows.iter().map(|r| r.hash.clone()).collect::<Vec<_>>()
+            };
             assert_eq!(hashes(&state.rows), hashes(&full.rows));
             assert_eq!(state.has_more, full.has_more);
         },
@@ -1861,7 +1873,9 @@ fn e2e_a_history_full_of_commits_dated_before_their_parents_is_drawn_as_a_full_r
                 &CtrlGitConfig::default(),
             )
             .expect("read the whole history");
-            let hashes = |rows: &[Row]| rows.iter().map(|r| r.hash.clone()).collect::<Vec<_>>();
+            let hashes = |rows: &[std::sync::Arc<Row>]| {
+                rows.iter().map(|r| r.hash.clone()).collect::<Vec<_>>()
+            };
             assert_eq!(hashes(&state.rows), hashes(&full.rows));
             // Every parent is drawn below its children.
             let at: std::collections::HashMap<&str, usize> = state
@@ -1919,7 +1933,9 @@ fn e2e_a_commit_dated_before_its_parent_is_taken_in_with_the_parent_of_its_page(
                 &CtrlGitConfig::default(),
             )
             .expect("read the whole history");
-            let hashes = |rows: &[Row]| rows.iter().map(|r| r.hash.clone()).collect::<Vec<_>>();
+            let hashes = |rows: &[std::sync::Arc<Row>]| {
+                rows.iter().map(|r| r.hash.clone()).collect::<Vec<_>>()
+            };
             let state = d.app.repo_state.as_ref().unwrap();
             assert_eq!(hashes(&state.rows), hashes(&full.rows));
         }
@@ -2668,9 +2684,12 @@ fn e2e_a_reworded_commit_stays_selected_in_its_new_version() {
                 // Rewritten commits get a new committer date: the order around them may
                 // change by a row or so (here the side branch, dated later, is passed).
                 assert!(row_of(&d, &new).abs_diff(index) <= 1);
-                assert_eq!(
-                    d.app.graph_state.current_scroll_y, y,
-                    "{subject}: the graph moved"
+                // The commits in view that are not rewritten stay where they are, so the view moves
+                // with that row.
+                let moved = (d.app.graph_state.current_scroll_y - y).abs();
+                assert!(
+                    moved <= crate::graph::ROW_HEIGHT,
+                    "{subject}: the graph moved by {moved}"
                 );
             }
         }
@@ -4182,6 +4201,11 @@ fn graph_load_more__a_page_read_again_adds_to_the_rows_there_are() {
             d.settle();
             let loaded = graph_hashes(&d.app).len();
             assert_eq!((loaded, d.app.commit_limit), (251, 50));
+            // Nor are more and more asked for by the refreshes that find them where they were.
+            d.app.refresh_state();
+            d.run_until("a refresh", |app| !app.is_refreshing);
+            assert_eq!(graph_hashes(&d.app).len(), loaded);
+            assert_eq!(d.app.commit_limit, 50);
             // The rows cannot be gone on from: they are read again.
             d.app.repo_state.as_mut().expect("read").history = None;
             d.app.load_more_commits(20);

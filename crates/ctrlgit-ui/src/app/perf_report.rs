@@ -574,7 +574,7 @@ impl CtrlGitApp {
                     // the first page of the history read again with the rest.
                     ctrlgit_core::git::inproc::forget_repository(&self.repo_root);
                     self.commit_limit = self.config.initial_load_commits as usize;
-                    self.start_refresh(false, true);
+                    self.start_whole_read();
                     *started = Some((Instant::now(), self.refresh_epoch));
                 }
                 Some((at, epoch)) => {

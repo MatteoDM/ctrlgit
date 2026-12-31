@@ -2483,6 +2483,7 @@ mod half_done;
 mod hidden_autostash;
 mod hooks;
 mod jobs;
+mod kept_rows;
 mod large_repos;
 mod layout;
 mod markdown;

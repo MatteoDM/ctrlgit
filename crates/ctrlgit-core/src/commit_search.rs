@@ -14,6 +14,7 @@ use crate::git::parse::bounded_line;
 use crate::types::Row;
 use regex::{Regex, RegexBuilder};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// A question of the graph's search box, read once: every condition holds for a commit found.
 #[derive(Debug, Clone, Default)]
@@ -222,7 +223,7 @@ impl CommitSearchQuery {
 
     /// The rows of the graph found, in their order. `mailmap` is the repository's. An author's
     /// name and email are shared by the rows of that author: looked at once, not once a row.
-    pub fn rows_found<'a>(&self, rows: &'a [Row], mailmap: &Mailmap) -> Vec<&'a Row> {
+    pub fn rows_found<'a>(&self, rows: &'a [Arc<Row>], mailmap: &Mailmap) -> Vec<&'a Arc<Row>> {
         if self.finds_nothing() {
             return Vec::new();
         }

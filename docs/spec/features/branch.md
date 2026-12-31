@@ -703,15 +703,18 @@ Moves a branch forward to a commit or another branch it is behind, without a mer
 - **Commands**: `PaletteCommand::FastForwardToUpstream` (*Git: Fast-forward Branch to Its Upstream…*, second step
   *Fast-forward branch to its upstream (no checkout)*: the local branches behind their upstream, each with *<n> behind
   '<origin/b>'*).
-- **Offered when**: the branch is behind the target (an ancestor of it), or the loaded commits do not tell: git then
-  refuses what cannot be fast-forwarded, and hiding it would take a valid action away. Hidden when the loaded commits
-  tell that it is not behind. To its upstream: behind it
+- **Offered when**: the branch is behind the target (an ancestor of it). In a commit's menu, where the loaded commits do not
+  tell (one found by a search, one far down), git is asked once, on a thread, and the entry comes when it answers yes: on a
+  commit the branch already has it would do nothing. In the other menus an answer the loaded commits do not give leaves it
+  offered: git then refuses what cannot be fast-forwarded. Hidden when the loaded commits tell that it is not behind. To its upstream: behind it
   with no commit of its own, as the last refresh counted (no git), the upstream not gone, the branch not checked out
   in another worktree, and during an operation neither the branch checked out nor the branch being rebased; else the
   command is dimmed with *No branch is behind its upstream without commits of its own: Fetch first*; in a repository
   with no remote, with *This repository has no remote* (targeted review of 0.33, minor 7).
 - **Asks**: the autostash question when `merge.autoStash` would make git stash and delete files (branch checked out
   only).
+- **Reads**: `git merge-base --is-ancestor` for the menu of a commit the rows loaded can't tell of: twice at most a menu, never
+  per frame.
 - **Plan**: checked out: `git merge --ff-only <target>`. Another branch: `git rev-parse --verify <to>^{commit}`,
   `git rev-parse --verify refs/heads/<b>`, `git merge-base --is-ancestor <old> <new>`,
   `git fetch --no-write-fetch-head --no-recurse-submodules . <new>:refs/heads/<b>` (into no submodule, whatever
@@ -726,6 +729,7 @@ Moves a branch forward to a commit or another branch it is behind, without a mer
 - **Tested by**: `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::fast_forward_branch_moves_a_branch_that_is_not_checked_out`,
   `crates/ctrlgit-core/tests/branch_ops.rs::merge_and_fast_forward_take_the_branch_not_a_tag_of_its_name`,
   `crates/ctrlgit-core/tests/branch_ops.rs::branch_fast_forward__does_not_fetch_submodules`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::branch_fast_forward__e2e_is_offered_on_a_commit_found_only_where_the_branch_is_behind_it`,
   `e2e_tests/branches.rs::e2e_branch_menu_fast_forwards_and_rebases_the_current_branch`,
   `branches.rs::e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward`,
   `e2e_tests/branch_drag_and_drop.rs::branch_fast_forward__a_branch_behind_its_upstream_from_the_palette_and_its_menu`,
@@ -736,7 +740,7 @@ Acceptance:
 
 - [ ] The menu of a commit ahead of `main` (checked out) offers *Fast-forward 'main' to this commit*, which runs
       `git merge --ff-only <sha>`.
-- [ ] A commit not ahead of the branch does not offer it.
+- [ ] A commit not ahead of the branch does not offer it, one found by a search and not loaded either.
 - [ ] A branch not checked out is moved with `git fetch --no-write-fetch-head .` and its files are not touched.
 - [ ] With `submodule.recurse=true` and a submodule whose remote is gone, a branch not checked out is moved and
       *Fast-forwarded '<b>' to '<to>'* is said: no submodule is fetched.

@@ -1198,10 +1198,12 @@ impl CtrlGitApp {
         self.commit_limit = commit_limit.max(initial_limit);
         // The commit left at the top is looked for one page past them, no further.
         self.graph_state.pending_top_rows = self.commit_limit + MORE_COMMITS_PAGE;
+        self.graph_state.held_top = None;
         // What was selected there, as it was left.
         self.restored_selection_pending = false;
         self.restore_selection(selection);
 
+        self.reads_from_nothing.forget();
         // Invalidate previous in-flight refreshes
         self.refresh_epoch += 1;
         let epoch = self.refresh_epoch;
@@ -1275,6 +1277,10 @@ impl CtrlGitApp {
                         cursor: None,
                         shown: None,
                         search: None,
+                        at_hand: Default::default(),
+                        drawn: None,
+                        from_nothing: false,
+                        in_view: Default::default(),
                     };
                     let (res, ahead) = asked.read(&root);
                     let _ = refresh_tx.send((epoch, root, res, true, ahead));

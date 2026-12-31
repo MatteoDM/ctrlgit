@@ -38,6 +38,7 @@ pub mod perf_report;
 pub mod prefetch;
 pub mod remote_tags;
 pub mod repo;
+pub mod rows;
 pub mod secrets;
 pub mod ssh;
 pub mod templates;

@@ -420,7 +420,19 @@ pub fn forget_repository(root: &str) {
             .remove(std::path::Path::new(root));
     }
     crate::git::inproc_cache::forget_repository(root);
-    crate::repo::forget_first_page(root);
+}
+
+/// Opens the repository at `root` again at the next read: the objects read so far, which the pooled
+/// handles keep, are read from the disk, and what was worked out from them once is worked out anew. For
+/// *Refresh*: a commit lost or damaged since would not be said.
+pub fn read_from_the_disk(root: &str) {
+    if let Some(repos) = REPOS.get() {
+        repos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(std::path::Path::new(root));
+    }
+    crate::git::inproc_cache::forget_ahead_behind(root);
 }
 
 /// How many repositories the pool keeps open (for tests).

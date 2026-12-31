@@ -16,6 +16,7 @@ use ctrlgit_core::{CommitSearchQuery, CtrlGitConfig};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -168,7 +169,7 @@ impl TestRepo {
             walked: answer.walked,
             running: false,
         });
-        state.rows = found.rows;
+        state.rows = found.rows.into();
         state
     }
 
@@ -182,6 +183,11 @@ impl TestRepo {
             all.walked = found.walked;
         })
         .expect("search");
+        for outside in answer.place_the_named(&mut all.hits) {
+            if let Some(row) = all.rows.iter_mut().find(|row| row.hash == outside.hash) {
+                *row = outside;
+            }
+        }
         let listed = all.rows.iter().map(|row| row.hash.clone());
         assert!(
             listed
@@ -406,7 +412,7 @@ fn graph_filter_search__a_query_that_matches_everything_counts_all_and_lists_a_p
     assert_eq!(answer.walked, 2202);
     let page = found_rows(repo.root(), &query, &view, &found.hits, 500..1000).expect("a page");
     let (whole, _) = repo.look("author:rossi work", 5000, &view);
-    let rows: Vec<Row> = found.rows.into_iter().chain(page).collect();
+    let rows: Vec<Arc<Row>> = found.rows.into_iter().chain(page).collect();
     assert_eq!(seen(&rows), seen(&whole.rows[..1000]));
     // The place of each in the graph is known from the walk.
     assert_eq!(whole.hits.place(0), HitPlace::Down(0));
@@ -415,7 +421,7 @@ fn graph_filter_search__a_query_that_matches_everything_counts_all_and_lists_a_p
 }
 
 /// All a row shows.
-fn seen(rows: &[Row]) -> Vec<(String, Vec<String>, String, String, i64, String, String)> {
+fn seen(rows: &[Arc<Row>]) -> Vec<(String, Vec<String>, String, String, i64, String, String)> {
     rows.iter()
         .map(|row| {
             (
@@ -698,6 +704,59 @@ fn graph_filter_search__a_hash_outside_the_graph_is_found_and_said() {
     assert_eq!(shown.search.expect("a search").outside, 0);
 }
 
+/// A commit asked for by its hash is the first found, given before the walk comes to it; how many are
+/// found, and where the graph has it, are those of the walk.
+#[test]
+fn graph_filter_search__a_commit_asked_for_by_its_hash_is_the_first_found() {
+    if !in_a_process_with(
+        "graph_filter_search__a_commit_asked_for_by_its_hash_is_the_first_found",
+        &[],
+    ) {
+        return;
+    }
+    let repo = long_history("by_hash");
+    let old = repo.git(&["rev-list", "--max-parents=0", "HEAD"]);
+    // One above it speaks of it.
+    let said = format!("goes back to {}", &old[..10]);
+    repo.git(&["commit", "-q", "--allow-empty", "-m", &said]);
+    let view = GraphView::of(&repo.state(None));
+    for in_process in [true, false] {
+        ctrlgit_core::git::inproc::set_enabled(in_process);
+        let query = CommitSearchQuery::parse(&old[..10]);
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let mut news: Vec<Found> = Vec::new();
+        search(repo.root(), &query, &view, 500, &never, &mut |found| {
+            news.push(found);
+        })
+        .expect("search");
+        let first = &news[0];
+        assert_eq!(
+            (first.walked, first.hits.len()),
+            (0, 1),
+            "in process {in_process}"
+        );
+        assert_eq!(first.rows[0].hash, old);
+        let found: Vec<&str> = (news.iter())
+            .flat_map(|found| found.rows.iter().map(|row| row.subject.as_str()))
+            .collect();
+        assert_eq!(
+            found[1..],
+            [said.as_str()],
+            "once each, in process {in_process}"
+        );
+
+        let (found, answer) = repo.look(&old[..10], 500, &view);
+        assert_eq!((found.hits.len(), answer.outside()), (2, 0));
+        // A row further down than all the others, as the walk counted them.
+        let place = found.hits.place(0);
+        assert_eq!(place, HitPlace::Down(answer.walked - 1));
+        assert_eq!(found.hits.place(1), HitPlace::Down(0));
+        // In capitals, and whole.
+        let whole = repo.look(&old.to_uppercase(), 500, &view).0;
+        assert_eq!(whole.rows[0].hash, old);
+    }
+}
+
 /// No git a search, whatever it asks; where git reads the history, one.
 #[test]
 fn graph_filter_search__a_search_starts_no_git_and_one_where_git_reads_the_history() {
@@ -741,6 +800,44 @@ fn graph_filter_search__a_stash_is_found_where_the_graph_shows_it() {
     let found = |scope: Scope| subjects(&repo.search_in("okapi", 1000, Some(&scope)));
     assert_eq!(found(solo("side")), ["On side: okapi"]);
     assert_eq!(found(solo("main")), Vec::<String>::new());
+}
+
+/// With a path and a branch alone, a stash is found when it changes something of the path, as the graph
+/// shows it, and not for the commit it was made on.
+#[test]
+fn graph_filter_search__a_stash_of_a_solo_is_found_under_a_path_only_when_it_changes_it() {
+    let repo = TestRepo::with("solo_path_stash", &[made("okapi base")]);
+    std::fs::write(repo.0.join("other.txt"), "x\n").expect("write");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "other"]);
+    let solo = solo_main();
+    let filter = Filter::Path {
+        path: "src".to_string(),
+        renamed_from: Vec::new(),
+    };
+    let config = CtrlGitConfig::default();
+    // Made on a commit the path leaves out, neither would be in the graph.
+    repo.git(&["checkout", "-q", "-B", "main", "HEAD~1"]);
+    for (file, there) in [("other.txt", false), ("src/main.txt", true)] {
+        std::fs::write(repo.0.join(file), "edited\n").expect("edit");
+        repo.git(&["add", "-A"]);
+        std::fs::write(repo.0.join(file), "edited again\n").expect("edit");
+        repo.git(&["stash", "push", "-q", "-m", "okapi work"]);
+        let state = || {
+            assemble_repo_state(repo.root(), 10, Some(&filter), Some(&solo), &config).expect("read")
+        };
+        let mut wanted = vec!["okapi base".to_string()];
+        wanted.extend(there.then(|| "On main: okapi work".to_string()));
+        let sorted = |state: RepoState| {
+            let mut subjects = subjects(&state);
+            subjects.sort_by_key(|subject| subject != "okapi base");
+            subjects
+        };
+        assert_eq!(sorted(state()), wanted, "the graph, {file}");
+        let found = repo.searched("okapi", 1000, state());
+        assert_eq!(sorted(found), wanted, "the search, {file}");
+        repo.git(&["stash", "drop", "-q"]);
+    }
 }
 
 #[test]
@@ -1059,8 +1156,8 @@ fn graph_filter_search__one_word_finds_what_git_finds() {
         let mut found: Vec<String> = repo
             .search(query)
             .rows
-            .into_iter()
-            .map(|r| r.hash)
+            .iter()
+            .map(|r| r.hash.clone())
             .collect();
         found.sort();
         found
@@ -1520,7 +1617,7 @@ fn graph_filter_search__catching_up_finds_what_a_whole_search_finds() {
             .collect();
         ctrlgit_core::git::inproc::set_enabled(on);
         let view = GraphView::of(&tangle.repo.state(scope.as_ref()));
-        let mut known: Vec<(Vec<Row>, Hits, SearchAnswer)> = queries
+        let mut known: Vec<(Vec<Arc<Row>>, Hits, SearchAnswer)> = queries
             .iter()
             .map(|query| {
                 let (found, answer) = tangle.repo.look(query, 20, &view);
@@ -1951,7 +2048,7 @@ fn graph_show__a_commit_missing_leaves_the_commits_above_it_and_is_named() {
         // The next read shows what there is, not what an earlier one had.
         let mut before = state;
         before.unread.clear();
-        before.rows.truncate(3);
+        before.rows.edit().truncate(3);
         let mut again = read(1000);
         again.keep_what_was_read(&mut before);
         assert!(again.rows.len() > 3);
@@ -1976,4 +2073,278 @@ fn graph_show__a_commit_missing_leaves_the_commits_above_it_and_is_named() {
     );
     assert!(cut_short.expect("said").why.contains(&lost));
     ctrlgit_core::repo::set_history_lookahead(usize::MAX);
+}
+
+/// In solo a stash asked for by its hash is in the graph while it is there with its base.
+#[test]
+fn graph_filter_search__a_stash_of_a_solo_asked_for_by_its_hash_is_followed() {
+    if !in_a_process_with(
+        "graph_filter_search__a_stash_of_a_solo_asked_for_by_its_hash_is_followed",
+        &[],
+    ) {
+        return;
+    }
+    let repo = TestRepo::with("solo_hash", &fixes(&[T0, T0 + 10, T0 + 20]));
+    std::fs::write(repo.0.join("src/main.txt"), "x").expect("edit");
+    repo.git(&["stash", "push", "-q", "-m", "work"]);
+    let hash = repo.git(&["rev-parse", "stash@{0}"]);
+    let scope = solo_main();
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let query = CommitSearchQuery::parse(&hash);
+    let (found, answer) = repo.look(&hash, 500, &GraphView::of(&repo.state(Some(&scope))));
+    let (mut hits, mut answer) = (found.hits, answer);
+    let mut bad = Vec::new();
+    for args in [
+        vec!["stash", "drop", "-q"],
+        vec!["stash", "store", "-m", "back", hash.as_str()],
+    ] {
+        repo.git(&args);
+        let view = GraphView::of(&repo.state(Some(&scope)));
+        let caught = catch_up(repo.root(), &query, (&answer, &hits), &view, 500, &never)
+            .expect("catch up")
+            .expect("only commits changed");
+        let (_, fresh) = repo.look(&hash, 500, &view);
+        if caught.answer.outside() != fresh.outside() {
+            bad.push(args[1].to_string());
+        }
+        (hits, answer) = (caught.hits, caught.answer);
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// What the search of a hash finds, brought up to date through random moves, held to a search from the
+/// start: the order, how many, and which the graph does not show. Six histories: they have the solo and the
+/// other scopes, git's walk (4) and dates apart (3 and 6); on Windows each takes twenty-five seconds.
+#[test]
+fn graph_filter_search__catching_up_on_a_hash_finds_what_a_whole_search_finds() {
+    if !in_a_process_with(
+        "graph_filter_search__catching_up_on_a_hash_finds_what_a_whole_search_finds",
+        &[],
+    ) {
+        return;
+    }
+    let mut caught_up = 0;
+    let mut wrong: std::collections::BTreeMap<String, usize> = Default::default();
+    for seed in 1..=6u64 {
+        let on = seed % 4 != 0;
+        let dates = match seed % 3 != 0 || !on {
+            true => Dates::InOrder,
+            false => Dates::Apart,
+        };
+        let mut tangle = Tangle::dated(0xA1B5_4A32_D192_ED03 ^ (seed << 20), dates);
+        tangle.stash();
+        tangle
+            .repo
+            .git(&["tag", "-a", "-m", "annotated", "v0", "main~2"]);
+        let scopes = tangle.scopes();
+        let alone = Some(solo_main());
+        let scope = if seed % 5 == 1 || seed % 5 == 2 {
+            &alone
+        } else {
+            &scopes[seed as usize % 5]
+        };
+        let r = |tangle: &Tangle, rev: &str| tangle.repo.git(&["rev-parse", rev]);
+        let lost = {
+            let tree = r(&tangle, "HEAD^{tree}");
+            tangle
+                .repo
+                .git(&["commit-tree", &tree, "-p", "HEAD", "-m", "lost work"])
+        };
+        let main = r(&tangle, "main");
+        let saying = format!("speaks of {}", &main[..12]);
+        tangle.commit(&["commit", "-q", "--allow-empty", "-m", &saying]);
+        let mut queries: Vec<(String, String)> = vec![
+            ("main".into(), main[..12].into()),
+            ("deep".into(), r(&tangle, "main~7")),
+            ("side".into(), r(&tangle, "side")[..10].into()),
+            ("side~1".into(), r(&tangle, "side~1").to_uppercase()),
+            ("stash".into(), r(&tangle, "stash@{0}")),
+            ("index of the stash".into(), r(&tangle, "stash@{0}^2")),
+            ("tag".into(), r(&tangle, "v0")),
+            ("lost".into(), lost[..9].into()),
+        ];
+        queries.push(("tree".into(), r(&tangle, "HEAD^{tree}")));
+        ctrlgit_core::git::inproc::set_enabled(on);
+        let view = GraphView::of(&tangle.repo.state(scope.as_ref()));
+        let mut known: Vec<(Vec<Arc<Row>>, Hits, SearchAnswer)> = queries
+            .iter()
+            .map(|(_, q)| {
+                let (f, a) = tangle.repo.look(q, 20, &view);
+                (f.rows, f.hits, a)
+            })
+            .collect();
+        let mut dropped: Option<String> = None;
+        for _ in 0..14 {
+            let n = tangle.made;
+            let git = |args: &[&str]| tangle.repo.git(args);
+            let what = match tangle.cases.below(12) {
+                0 | 1 => {
+                    let m = format!("okapi {n}");
+                    tangle.commit(&["commit", "-q", "--allow-empty", "-m", &m]);
+                    "commit"
+                }
+                2 => {
+                    let m = format!("amended {n}");
+                    tangle.commit(&["commit", "-q", "--allow-empty", "--amend", "-m", &m]);
+                    "amend"
+                }
+                3 => {
+                    git(&["reset", "-q", "--hard", "HEAD~2"]);
+                    "reset"
+                }
+                4 => {
+                    git(&["branch", "-f", "okapi-branch", &lost]);
+                    "a branch on the lost"
+                }
+                5 => {
+                    git(&["update-ref", "refs/heads/side", "side~1"]);
+                    "side back by one"
+                }
+                6 => {
+                    if !git(&["branch", "--list", "okapi-branch"]).is_empty() {
+                        git(&["branch", "-D", "okapi-branch"]);
+                    }
+                    "okapi deleted"
+                }
+                7 => {
+                    if !git(&["tag", "--list", "v0"]).is_empty() {
+                        git(&["tag", "-d", "v0"]);
+                    }
+                    "tag deleted"
+                }
+                8 => {
+                    if git(&["stash", "list"]).is_empty() {
+                        tangle.stash();
+                        "stash"
+                    } else {
+                        dropped = Some(git(&["rev-parse", "stash@{0}"]));
+                        git(&["stash", "drop", "-q"]);
+                        "stash dropped"
+                    }
+                }
+                9 => {
+                    if let Some(d) = dropped.take() {
+                        git(&["stash", "store", "-m", "back", &d]);
+                    }
+                    "stash back"
+                }
+                10 => {
+                    if !git(&["stash", "list"]).is_empty() {
+                        git(&["update-ref", "refs/heads/side", "stash@{0}"]);
+                    }
+                    "side on a stash"
+                }
+                _ => {
+                    let count = 5 + tangle.cases.below(20);
+                    tangle.grow(count, &["perché", "fetched"]);
+                    "fetch"
+                }
+            };
+            tangle.made += 1;
+            let view = GraphView::of(&tangle.repo.state(scope.as_ref()));
+            for ((name, query), known) in queries.iter().zip(&mut known) {
+                let never = std::sync::atomic::AtomicBool::new(false);
+                let (rows, hits, answer) = known;
+                let caught = catch_up(
+                    tangle.repo.root(),
+                    &CommitSearchQuery::parse(query),
+                    (answer, hits),
+                    &view,
+                    20,
+                    &never,
+                )
+                .expect("catch up");
+                let (whole, fresh) = tangle.repo.look(query, 1000, &view);
+                let Some(caught) = caught else {
+                    *known = (whole.rows, whole.hits, fresh);
+                    continue;
+                };
+                caught_up += 1;
+                let list = |h: &Hits| -> Vec<(String, bool)> {
+                    (0..h.len())
+                        .map(|at| (h.hash(at), h.place(at) == HitPlace::Outside))
+                        .collect()
+                };
+                let mut now = Vec::new();
+                for at in 0..caught.hits.len().min(20) {
+                    let hash = caught.hits.hash(at);
+                    if let Some(row) = caught
+                        .rows
+                        .get(&hash)
+                        .or(rows.iter().find(|r| r.hash == hash))
+                    {
+                        now.push(row.clone());
+                    }
+                }
+                let ok = list(&caught.hits) == list(&whole.hits)
+                    && seen(&now) == seen(&whole.rows)
+                    && caught.answer.outside() == fresh.outside()
+                    && caught.answer.walked == fresh.walked;
+                if !ok {
+                    let key = format!(
+                        "{name} / {what} / {}",
+                        match scope {
+                            None => "all",
+                            Some(Scope::Refs { .. }) => "solo",
+                            Some(Scope::From { .. }) => "from",
+                            _ => "muted",
+                        }
+                    );
+                    let n = wrong.entry(key.clone()).or_default();
+                    *n += 1;
+                    // Go on from the right one, to find others.
+                    *known = (whole.rows, whole.hits, fresh);
+                    continue;
+                }
+                *known = (now, caught.hits, caught.answer);
+            }
+        }
+    }
+    assert!(caught_up > 250, "{caught_up} brought up to date");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// All of it staged, a stash is as its second parent: with the first parents alone it still changes the path.
+#[test]
+fn graph_filter_search__a_stash_under_a_path_is_found_with_first_parents_only() {
+    let repo = TestRepo::with("stash_first_parents", &[made("okapi base")]);
+    let solo = solo_main();
+    let filter = Filter::Path {
+        path: "src".to_string(),
+        renamed_from: Vec::new(),
+    };
+    let mut bad = Vec::new();
+    for first in [false, true] {
+        for staged_only in [true, false] {
+            let mut config = CtrlGitConfig::default();
+            if first {
+                config.graph_first_parent.insert(repo.root().to_string());
+            }
+            std::fs::write(repo.0.join("src/main.txt"), "edited\n").expect("edit");
+            if staged_only {
+                repo.git(&["add", "-A"]);
+            }
+            repo.git(&["stash", "push", "-q", "-m", "okapi work"]);
+            let state = || {
+                assemble_repo_state(repo.root(), 10, Some(&filter), Some(&solo), &config)
+                    .expect("read")
+            };
+            let sorted = |state: RepoState| {
+                let mut subjects = subjects(&state);
+                subjects.sort();
+                subjects
+            };
+            let (graph, found) = (
+                sorted(state()),
+                sorted(repo.searched("okapi", 1000, state())),
+            );
+            if graph != found {
+                bad.push(format!(
+                    "first parent {first}, staged {staged_only}: {graph:?} {found:?}"
+                ));
+            }
+            repo.git(&["stash", "drop", "-q"]);
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
 }

@@ -8,7 +8,11 @@
 mod common;
 
 use ctrlgit_core::git::inproc;
-use ctrlgit_core::repo::{HistoryPage, assemble_repo_state, load_more_history};
+use ctrlgit_core::repo::{
+    HistoryPage, RefreshOutcome, assemble_repo_state, history_commits_read_on_this_thread,
+    history_commits_walked_on_this_thread, load_more_history, refresh_what_is_shown,
+};
+use ctrlgit_core::rows::Shown;
 use ctrlgit_core::types::{Filter, RepoState, Scope};
 use ctrlgit_core::{CtrlGitConfig, clear_git_command_log, get_git_command_log};
 use std::path::{Path, PathBuf};
@@ -245,7 +249,7 @@ fn assert_pages_match_full_reads_with(
                 cursor,
                 ..
             } => {
-                state.rows.extend(rows);
+                state.rows.append(rows);
                 state.has_more = has_more;
                 state.history = cursor;
             }
@@ -526,7 +530,7 @@ fn a_child_further_from_its_parent_than_the_lookahead_reads_the_history_again() 
                     cursor,
                     ..
                 } => {
-                    state.rows.extend(rows);
+                    state.rows.append(rows);
                     state.has_more = has_more;
                     state.history = cursor;
                 }
@@ -1020,7 +1024,7 @@ fn load_in_pages_and_compare(
                 cursor,
                 ..
             } => {
-                state.rows.extend(page);
+                state.rows.append(page);
                 state.has_more = has_more;
                 state.history = cursor;
                 pages += 1;
@@ -1204,110 +1208,342 @@ fn long_line(name: &str, count: usize) -> TestRepo {
     repo
 }
 
-/// Review 2026-11-18, M31: every action ends in a full refresh, and the first page read ahead
-/// up to 2 000 commits past its 1 001 to see where it may be cut (14% of a full refresh). When
-/// the history is the one the last full refresh read, its page is not walked again: the rows
-/// and the cursor are those of a walk, and anything the page depends on walks it again.
+/// What a window would show of `repo`, read again from what it shows.
+struct Window<'a> {
+    repo: &'a TestRepo,
+    config: CtrlGitConfig,
+    limit: usize,
+    scope: Option<Scope>,
+    filter: Option<Filter>,
+    shown: RepoState,
+}
+
+/// The commits a refresh walked, and of those the ones it read.
+#[derive(Debug, PartialEq, Eq)]
+struct Cost {
+    walked: usize,
+    read: usize,
+}
+
+impl<'a> Window<'a> {
+    fn open(repo: &'a TestRepo, limit: usize) -> Self {
+        let mut window = Self {
+            repo,
+            config: CtrlGitConfig::default(),
+            limit,
+            scope: None,
+            filter: None,
+            shown: RepoState::default(),
+        };
+        window.refresh();
+        window
+    }
+
+    fn at_hand(&self) -> Shown {
+        Shown {
+            rows: self.shown.rows.clone(),
+            has_more: self.shown.has_more,
+            history: self.shown.history.clone(),
+        }
+    }
+
+    fn read(&self, at_hand: &Shown) -> (RepoState, Cost) {
+        let counts = || {
+            (
+                history_commits_walked_on_this_thread(),
+                history_commits_read_on_this_thread(),
+            )
+        };
+        let before = counts();
+        let (outcome, _) = refresh_what_is_shown(
+            self.repo.root(),
+            self.limit,
+            self.filter.as_ref(),
+            self.scope.as_ref(),
+            &self.config,
+            None,
+            at_hand,
+        )
+        .expect("refresh the repository");
+        let RefreshOutcome::Full(state) = outcome else {
+            panic!("a refresh without a cursor reads the whole state");
+        };
+        let after = counts();
+        let cost = Cost {
+            walked: after.0 - before.0,
+            read: after.1 - before.1,
+        };
+        (*state, cost)
+    }
+
+    /// The refresh an action ends with: held to a read from nothing.
+    fn refresh(&mut self) -> Cost {
+        let (state, cost) = self.read(&self.at_hand());
+        let (from_nothing, _) = self.read(&Shown::default());
+        assert_eq!(rows(&state), rows(&from_nothing));
+        assert_eq!(state.has_more, from_nothing.has_more);
+        self.shown = state;
+        cost
+    }
+
+    fn page(&mut self, count: usize) {
+        let cursor = self.shown.history.take().expect("more rows to load");
+        match load_more_history(self.repo.root(), cursor, count) {
+            HistoryPage::More {
+                rows,
+                has_more,
+                cursor,
+                ..
+            } => {
+                self.shown.rows.append(rows);
+                (self.shown.has_more, self.shown.history) = (has_more, cursor);
+            }
+            HistoryPage::Reload => panic!("the page asked for a full read"),
+        }
+        self.limit = self.limit.max(self.shown.rows.len());
+    }
+}
+
+const STILL: Cost = Cost { walked: 0, read: 0 };
+
+/// Every action ends in a full refresh. Where the history did not move the rows are those shown, the
+/// pages after them included, and nothing is walked; where it did, only the commits that came are
+/// read.
 #[test]
-fn a_full_refresh_of_an_unchanged_history_does_not_walk_it_again() {
-    use ctrlgit_core::repo::{
-        RefreshOutcome, history_commits_walked_on_this_thread, kept_first_page_bytes,
-        refresh_repo_state,
-    };
+fn repo_refresh__a_still_history_is_not_walked_and_a_moved_one_reads_what_came() {
     let _turn = turn();
     // The lookahead the app uses: 2 000 commits past a first page of 1 000 rows.
     ctrlgit_core::repo::set_history_lookahead(usize::MAX);
     inproc::set_enabled(true);
-    let repo = long_line("kept_first_page", 3_500);
-    let config = CtrlGitConfig::default();
-    let limit = 1_000;
-    let full_refresh = |limit: usize, scope: Option<&Scope>| {
-        let before = history_commits_walked_on_this_thread();
-        let (outcome, _) = refresh_repo_state(repo.root(), limit, None, scope, &config, None)
-            .expect("refresh the repository");
-        let RefreshOutcome::Full(state) = outcome else {
-            panic!("a refresh without a cursor reads the whole state");
-        };
-        (*state, history_commits_walked_on_this_thread() - before)
+    let repo = long_line("still_history", 3_500);
+    let mut window = Window::open(&repo, 1_000);
+    assert_eq!(window.shown.rows.len(), 1_000);
+    let (_, opened) = window.read(&Shown::default());
+    // 1 000 rows, one more, and 2 000 read ahead.
+    let all = Cost {
+        walked: 3_001,
+        read: 3_001,
     };
-    let walked_by_cursor = |state: &RepoState| {
-        let cursor = format!("{:?}", state.history.as_ref().expect("more rows to load"));
-        cursor
-            .split("walked: ")
-            .nth(1)
-            .and_then(|rest| rest.split([',', ' ']).next())
-            .and_then(|n| n.parse::<usize>().ok())
-            .unwrap_or_else(|| panic!("no walked count in {cursor}"))
-    };
+    assert_eq!(opened, all, "read from nothing, as F5 does");
 
-    let (first, walked) = full_refresh(limit, None);
-    assert_eq!(first.rows.len(), limit);
-    assert_eq!(walked, 3_001, "1 000 rows, one more, and 2 000 read ahead");
-    assert_eq!(walked_by_cursor(&first), 3_001);
-    assert_eq!(first.rows[0].subject, "commit 3499");
-    assert_eq!(first.rows[0].description, "body of 3499");
-
-    // Staged a file, discarded a change: the history is the same.
+    // Staged a file, discarded a change: the very same rows.
     std::fs::write(repo.0.join("f.txt"), "edited\n").expect("edit");
-    let (again, walked) = full_refresh(limit, None);
-    assert_eq!(walked, 0, "the same history is not walked again");
-    assert_eq!(rows(&again), rows(&first));
-    assert_eq!(walked_by_cursor(&again), 3_001);
-    assert_eq!(again.changes, 1, "the rest of the state is read again");
-    assert!(
-        kept_first_page_bytes()
-            .iter()
-            .any(|(root, bytes)| root == repo.root() && *bytes < 8 * 1024 * 1024)
-    );
-
-    // The cursor of a kept page goes on as the walk's: the next page is the rows a full read of
-    // as many gives.
-    let mut paged = again;
-    match load_more_history(repo.root(), paged.history.take().unwrap(), 500) {
-        HistoryPage::More { rows, .. } => paged.rows.extend(rows),
-        HistoryPage::Reload => panic!("the page after a kept first page asked for a full read"),
-    }
-    let (wider, walked) = full_refresh(paged.rows.len(), None);
-    assert!(walked > 0, "another limit walks the history");
-    assert_eq!(rows(&wider).0, rows(&paged).0);
-
-    // Another scope, a new commit, a stash: walked again, with what changed in the rows.
-    let current = Scope::Current;
-    let (_, walked) = full_refresh(limit, Some(&current));
-    assert!(walked > 0, "another scope walks the history");
-    let before = history_commits_walked_on_this_thread();
-    let first_parent = first_parent_config(&repo);
-    refresh_repo_state(repo.root(), limit, None, None, &first_parent, None)
-        .expect("refresh the repository");
-    assert!(
-        history_commits_walked_on_this_thread() > before,
-        "first parents only walks the history"
-    );
+    let before = window.shown.rows.clone();
+    assert_eq!(window.refresh(), STILL);
+    assert!(window.shown.rows.same_history(&before));
+    assert_eq!(window.shown.changes, 1, "the rest is read again");
     repo.git(&["checkout", "-q", "--", "f.txt"]);
+
+    // The pages after them too, whose rows a read of as many gives.
+    window.page(500);
+    assert_eq!(window.shown.rows.len(), 1_500);
+    assert_eq!(window.refresh(), STILL);
+    window.page(700);
+
+    // A commit more: that one is read, and none of those shown or read ahead.
+    let shown = window.shown.rows.clone();
     repo.commit("f.txt", "made since", 1_800_000_000);
-    let (moved, walked) = full_refresh(limit, None);
-    assert!(walked > 0, "a new commit walks the history");
-    assert_eq!(moved.rows[0].subject, "made since");
+    let cost = window.refresh();
+    assert_eq!(cost.read, 1, "{cost:?}");
+    assert!(cost.walked > 2_200);
+    assert!(!window.shown.rows.same_history(&shown));
+    assert_eq!(window.shown.rows[0].subject, "made since");
+    assert!(
+        std::sync::Arc::ptr_eq(&window.shown.rows[1], &shown[0]),
+        "the commits shown are shared, not kept twice"
+    );
+    assert_eq!(window.refresh(), STILL);
+
+    // A stash: its commit and the one inside it.
     std::fs::write(repo.0.join("f.txt"), "work\n").expect("edit");
     repo.git(&["stash", "push", "-q", "-m", "kept work"]);
-    let (stashed, walked) = full_refresh(limit, None);
-    assert!(walked > 0, "a stash walks the history");
-    assert!(stashed.rows.iter().any(|r| r.subject.contains("kept work")));
+    assert_eq!(window.refresh().read, 2);
+    // Another scope, first parents alone: walked again, from the commits at hand.
+    window.scope = Some(Scope::Current);
+    let cost = window.refresh();
+    assert!(cost.walked > 0 && cost.read < 5, "{cost:?}");
+    window.config = first_parent_config(&repo);
+    let cost = window.refresh();
+    assert!(cost.walked > 0 && cost.read < 5, "{cost:?}");
+    assert_eq!(window.refresh(), STILL);
 
     // With in-process reads off git walks it, every time.
     inproc::set_enabled(false);
-    let (by_git, _) = full_refresh(limit, None);
-    assert_eq!(rows(&by_git), rows(&stashed));
+    assert!(window.refresh().read > 1_000);
+    assert!(window.refresh().read > 1_000);
     inproc::set_enabled(true);
-
-    // A repository no longer shown lets go of its page.
-    inproc::forget_repository(repo.root());
-    assert!(
-        kept_first_page_bytes()
-            .iter()
-            .all(|(root, _)| root != repo.root())
-    );
     ctrlgit_core::repo::set_history_lookahead(2);
+}
+
+/// How far each branch is from its upstream is counted for the two commits once: twenty branches far
+/// from theirs cost one read, and then only the one that moves does.
+#[test]
+fn repo_refresh__a_branch_that_did_not_move_is_not_counted_against_its_upstream_again() {
+    let _turn = turn();
+    inproc::set_enabled(true);
+    let repo = long_line("counted_once", 60);
+    repo.git(&["update-ref", "refs/remotes/origin/main", "main~40"]);
+    repo.git(&[
+        "config",
+        "remote.origin.url",
+        "https://example.invalid/x.git",
+    ]);
+    repo.git(&[
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/*:refs/remotes/origin/*",
+    ]);
+    for n in 0..20 {
+        let name = format!("topic{n}");
+        repo.git(&["branch", "--no-track", &name, &format!("main~{n}")]);
+        repo.git(&["branch", "-q", "--set-upstream-to=origin/main", &name]);
+    }
+    let counted = || ctrlgit_core::git::inproc_state::branches_counted();
+    let ahead = |window: &Window, name: &str| {
+        let branch = window.shown.branches.iter().find(|b| b.name == name);
+        let upstream = branch.and_then(|branch| branch.upstream.as_ref());
+        upstream.map(|upstream| (upstream.ahead, upstream.behind))
+    };
+    let mut window = Window::open(&repo, 100);
+    let before = counted();
+    std::fs::write(repo.0.join("f.txt"), "edited\n").expect("edit");
+    window.refresh();
+    assert_eq!(counted(), before, "nothing moved");
+    assert_eq!(ahead(&window, "topic0"), Some((40, 0)));
+    assert_eq!(ahead(&window, "topic19"), Some((21, 0)));
+    repo.git(&["branch", "-f", "topic3", "main~50"]);
+    window.refresh();
+    assert_eq!(counted(), before + 1, "the one that moved");
+    assert_eq!(ahead(&window, "topic3"), Some((0, 10)));
+    // Nor taken from what was counted, when all is read from the disk again.
+    let before = counted() - 1;
+    inproc::read_from_the_disk(repo.root());
+    window.refresh();
+    assert!(counted() > before + 20);
+    let before = counted() - 1;
+    // The history cut elsewhere counts otherwise, with no branch moved.
+    let at = repo.git(&["rev-parse", "main~5"]);
+    repo.git(&["replace", "--graft", &at]);
+    window.refresh();
+    assert!(counted() > before + 1);
+}
+
+/// git writes other parents for the commits of a folder and of a shallow clone: given again to the
+/// walk in process, whole branches would be missing.
+#[test]
+fn repo_refresh__rows_git_gave_are_never_given_again() {
+    let _turn = turn();
+    inproc::set_enabled(true);
+    let repo = TestRepo::new("rows_of_git");
+    repo.commit("a.txt", "one", 1_700_000_000);
+    repo.commit("src.txt", "two", 1_700_000_060);
+    repo.commit("a.txt", "three", 1_700_000_120);
+    repo.commit("src.txt", "four", 1_700_000_180);
+    let mut window = Window::open(&repo, 100);
+    let whole = window.shown.rows.len();
+    assert!(whole >= 4);
+
+    window.filter = Some(Filter::Path {
+        path: "src.txt".into(),
+        renamed_from: Vec::new(),
+    });
+    window.refresh();
+    let of_the_file = window.shown.rows.len();
+    assert!(of_the_file < whole);
+    assert!(
+        window
+            .shown
+            .rows
+            .iter()
+            .all(|row| !row.walked_at.is_known())
+    );
+    // Nor taken for the history of the file as it stays: git reads it again.
+    assert!(window.refresh().read > 0);
+    window.filter = None;
+    assert_eq!(window.refresh().read, whole, "all read from their objects");
+    assert_eq!(window.shown.rows.len(), whole);
+
+    // A clone cut short, and then completed with no reference moved.
+    let shallow = TestRepo::new("rows_of_a_shallow_clone");
+    let origin = format!("file://{}", repo.root());
+    shallow.git(&["fetch", "-q", "--depth", "2", &origin, "HEAD"]);
+    shallow.git(&["reset", "-q", "--hard", "FETCH_HEAD"]);
+    let mut window = Window::open(&shallow, 100);
+    let cut = window.shown.rows.len();
+    assert!(cut < whole, "{cut} of {whole}");
+    shallow.git(&["fetch", "-q", "--unshallow", &origin, "HEAD"]);
+    window.refresh();
+    assert_eq!(window.shown.rows.len(), whole);
+}
+
+/// The history can move and its files look the same: a replaced object is no reference shown, and
+/// grafts are in no file the refresh looks at.
+#[test]
+fn repo_refresh__a_history_cut_with_no_reference_moved_is_read_again() {
+    let _turn = turn();
+    inproc::set_enabled(true);
+    let repo = TestRepo::new("cut_history");
+    for (n, subject) in ["one", "two", "three", "four"].iter().enumerate() {
+        repo.commit("a.txt", subject, 1_700_000_000 + 60 * n as i64);
+    }
+    let mut window = Window::open(&repo, 100);
+    let whole = window.shown.rows.len();
+    assert_eq!(window.refresh(), STILL);
+    let second = repo.git(&["rev-parse", "HEAD~1"]);
+    let grafts = repo.0.join(".git/info/grafts");
+    std::fs::create_dir_all(repo.0.join(".git/info")).expect("the folder");
+    std::fs::write(&grafts, format!("{}\n", second.trim())).expect("a graft");
+    window.refresh();
+    assert_eq!(window.shown.rows.len(), 2, "cut at the graft");
+    std::fs::remove_file(&grafts).expect("no graft");
+    window.refresh();
+    assert_eq!(window.shown.rows.len(), whole);
+
+    repo.git(&["replace", "--graft", second.trim()]);
+    window.refresh();
+    assert_eq!(window.shown.rows.len(), 2, "cut by the replaced commit");
+    repo.git(&["replace", "-d", second.trim()]);
+    window.refresh();
+    assert_eq!(window.shown.rows.len(), whole);
+}
+
+/// A commit lost under the ones shown (a disk error): the refresh keeps giving those, and says what is
+/// missing once it is looked at again from nothing.
+#[test]
+fn repo_refresh__a_commit_lost_is_said_when_all_is_read_again() {
+    let _turn = turn();
+    inproc::set_enabled(true);
+    let repo = TestRepo::new("lost_commit");
+    for (n, subject) in ["one", "two", "three", "four"].iter().enumerate() {
+        repo.commit("a.txt", subject, 1_700_000_000 + 60 * n as i64);
+    }
+    let mut window = Window::open(&repo, 100);
+    let lost = window.shown.rows[2].hash.clone();
+    let object = repo
+        .0
+        .join(".git/objects")
+        .join(&lost[..2])
+        .join(&lost[2..]);
+    let aside = repo.0.join(".git/lost");
+    std::fs::rename(&object, &aside).expect("a loose commit");
+    // As F5 does: the handles kept have it still.
+    inproc::read_from_the_disk(repo.root());
+    let (state, _) = window.read(&Shown::default());
+    let subjects = |state: &RepoState| -> Vec<String> {
+        state.rows.iter().map(|row| row.subject.clone()).collect()
+    };
+    assert_eq!(subjects(&state), ["four", "three"]);
+    let said = &state.unread[0];
+    assert!(said.why.contains(&lost), "{}", said.why);
+    // Those rows are of no still history: the commit may be back, and moves no reference.
+    window.shown = state;
+    std::fs::rename(&aside, &object).expect("back, as after a fetch");
+    window.refresh();
+    assert_eq!(
+        subjects(&window.shown)[..4],
+        ["four", "three", "two", "one"]
+    );
+    assert!(window.shown.unread.is_empty());
 }
 
 /// The longest command line of the git commands run in `repo` since the log was cleared.
@@ -1459,7 +1695,7 @@ fn page_through(repo: &TestRepo) -> Vec<String> {
                 cursor,
                 ..
             } => {
-                state.rows.extend(rows);
+                state.rows.append(rows);
                 state.has_more = has_more;
                 state.history = cursor;
             }
@@ -1966,4 +2202,32 @@ fn graph_filter_search__commits_of_one_second_are_listed_as_the_graph_has_them()
         assert_eq!(found, graph[..2], "{in_process}");
     }
     inproc::set_enabled(true);
+}
+
+/// Two writes of a branch in one tick of a coarse clock leave its file the same size and time.
+#[test]
+fn repo_refresh__a_branch_moved_within_one_tick_of_the_clock_is_seen() {
+    let _turn = turn();
+    inproc::set_enabled(true);
+    let repo = TestRepo::new("one_tick");
+    for (n, subject) in ["one", "two", "three", "four"].iter().enumerate() {
+        repo.commit("a.txt", subject, 1_700_000_000 + 60 * n as i64);
+    }
+    let (now, before) = (
+        repo.git(&["rev-parse", "HEAD"]),
+        repo.git(&["rev-parse", "HEAD~1"]),
+    );
+    let branch = repo.git(&["symbolic-ref", "HEAD"]);
+    let file = repo.0.join(".git").join(branch.trim());
+    let mut window = Window::open(&repo, 100);
+    let date = std::fs::metadata(&file).unwrap().modified().unwrap();
+    std::fs::write(&file, format!("{}\n", before.trim())).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(date)
+        .unwrap();
+    window.refresh();
+    assert!(window.shown.rows.iter().all(|row| row.hash != now.trim()));
 }

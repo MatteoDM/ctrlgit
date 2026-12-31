@@ -328,8 +328,7 @@ fn bench_graph_navigation() {
                         + r.parents.iter().map(|p| p.capacity()).sum::<usize>()
                 })
                 .sum();
-            let rows_struct =
-                repo.rows.capacity() * std::mem::size_of::<ctrlgit_core::types::Row>();
+            let rows_struct = repo.rows.len() * std::mem::size_of::<ctrlgit_core::types::Row>();
             let layouts = &d.app.graph_state.layouts;
             let hash_idx = d.app.graph_state.hash_to_idx.capacity() * (24 + 8 + 1)
                 + d.app
@@ -2733,4 +2732,108 @@ fn bench_open_submodules() {
         "QA66: {:.2?}, over 3 s",
         times[1]
     );
+}
+
+/// What an action costs with the whole history loaded, or with the first page alone
+/// (`CTRLGIT_BENCH_FIRST_PAGE=1`): the refresh after a stage, after a commit, and the first change of
+/// a clean working tree, with the worst frame meanwhile. It commits: on a copy.
+/// `CTRLGIT_BENCH_REPO=/copy cargo test --release -p ctrlgit-ui --features heap-count --lib bench_refresh_deep -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO, commits to it"]
+fn bench_refresh_deep() {
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        return;
+    };
+    isolate_bench_config();
+    let repo = std::path::PathBuf::from(repo);
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        git.arg("-C").arg(&repo);
+        for setting in [
+            "user.name=t",
+            "user.email=t@example.invalid",
+            "core.hooksPath=none",
+            "gc.auto=0",
+            "maintenance.auto=false",
+        ] {
+            git.args(["-c", setting]);
+        }
+        let out = git.args(args).output().expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let first_page = std::env::var_os("CTRLGIT_BENCH_FIRST_PAGE").is_some();
+    let file = repo.join("bench-refresh.txt");
+    std::fs::write(&file, "0\n").expect("write");
+    git(&["add", "bench-refresh.txt"]);
+    git(&["commit", "-qm", "the file of the benchmark"]);
+    std::fs::write(&file, "1\n").expect("write");
+    let mut d = Driver::open_with_config(&repo, bench_config());
+    let measure = |d: &mut Driver, what: &str, start: &dyn Fn(&mut Driver)| {
+        reset_peak_mb();
+        let (started, mut worst) = (std::time::Instant::now(), Duration::ZERO);
+        start(d);
+        let mut still = 0;
+        while still < 2 {
+            assert!(started.elapsed().as_secs() < 1800, "{what} never ended");
+            let frame = std::time::Instant::now();
+            d.step(Vec::new());
+            worst = worst.max(frame.elapsed());
+            let app = &d.app;
+            let done = app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty())
+                && !app.is_refreshing
+                && !app.pending_full_refresh
+                && app.more_commits_epoch.is_none();
+            if done {
+                still += 1;
+            } else {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        eprintln!(
+            "{what}: {:.3} s, worst frame {:.1} ms, {:.0} MB live, peak {:.0} MB",
+            started.elapsed().as_secs_f64(),
+            worst.as_secs_f64() * 1000.0,
+            live_mb(),
+            peak_mb()
+        );
+    };
+    measure(&mut d, "the history", &|_| {});
+    d.settle();
+    let more = |d: &Driver| d.app.repo_state.as_ref().is_some_and(|repo| repo.has_more);
+    while !first_page && more(&d) {
+        measure(&mut d, "everything loaded", &|d| {
+            d.app.load_more_commits(3_000_000)
+        });
+    }
+    let rows = d.app.repo_state.as_ref().expect("read").rows.len();
+    eprintln!("{rows} rows");
+    for round in 0..3 {
+        std::fs::write(&file, format!("{round} staged\n")).expect("write");
+        git(&["add", "bench-refresh.txt"]);
+        measure(&mut d, "after a stage", &|d| d.app.refresh_state());
+        git(&["commit", "-qm", "a commit of the benchmark"]);
+        measure(&mut d, "after a commit", &|d| d.app.refresh_state());
+        let changes = d.app.repo_state.as_ref().expect("read").changes;
+        assert_eq!(changes, 0, "a clean tree but for the benchmark's own file");
+        std::fs::write(&file, format!("{round} edited\n")).expect("write");
+        measure(&mut d, "the first change of a clean tree", &|d| {
+            d.app.refresh_incremental()
+        });
+    }
+    // Many commits selected at the end of the graph, and one more on top.
+    let last: std::collections::HashSet<String> = {
+        let rows = &d.app.repo_state.as_ref().expect("read").rows;
+        let last = rows.len().saturating_sub(1_000);
+        rows[last..].iter().map(|row| row.hash.clone()).collect()
+    };
+    d.app.selected_hashes = last;
+    git(&["add", "bench-refresh.txt"]);
+    git(&["commit", "-qm", "with many commits selected"]);
+    measure(&mut d, "after a commit, 1 000 commits selected", &|d| {
+        d.app.refresh_state()
+    });
 }

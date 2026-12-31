@@ -37,6 +37,7 @@ branch at once and picks a commit to look at.
   message alike. Any other encoding, an empty name, or a NUL in a Latin-1 commit: git converts those commits alone,
   `git log --no-walk --stdin -z --encoding=UTF-8 --format=<the same>` once per page with their ids, and the walk goes
   on in process.
+- **Scrolled down**, the commits in view stay where they are when others come above them (`repo.refresh`).
 - **Thread**: *background*: the read, the lane layout and the row index run on the refresh thread
   (`ctrlgit-bg-refresh`, `app/refresh.rs`); an answer of an older refresh is dropped; it cannot be cancelled. The
   canvas draws only the rows in view; signature checks and avatars are asked only for the rows drawn and answered on
@@ -55,7 +56,17 @@ branch at once and picks a commit to look at.
   added to its folder. A search, a path filter or hidden branches can also leave nothing to list.*
 - **Uses**: `repo.unread-part`, `graph.lanes`, `graph.ref-labels`, `graph.select-commit`, `graph.columns`, `graph.avatars`,
   `graph.load-more`, `graph.commit-menu`, `ci.status`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_an_empty_graph_says_why`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__e2e_a_few_rows_short_of_the_view_a_page_is_read`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__of_two_places_the_one_that_is_gone_does_not_lose_the_other`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__e2e_commits_that_come_leave_the_view_near_the_end_of_the_rows`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__e2e_a_view_a_reset_brought_to_the_top_shows_what_comes`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__e2e_a_view_a_squash_brought_to_the_top_shows_what_comes`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__e2e_at_the_top_of_another_view_what_comes_is_seen`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__e2e_the_view_is_held_by_a_commit_under_one_rewritten`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__e2e_more_commits_than_the_rows_below_the_view_leave_it_too`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__e2e_the_view_is_held_through_moves_of_every_kind`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__e2e_commits_that_come_leave_those_in_view_where_they_are`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_an_empty_graph_says_why`,
   `e2e_tests/graph.rs::e2e_graph_selects_a_commit_row`,
   `e2e_tests/graph.rs::e2e_signed_commit_displays_verified_badge_in_graph_and_details`,
   `crates/ctrlgit-ui/src/graph/canvas.rs::wip_summary_tests::the_wip_row_tells_files_from_submodules_with_work_inside`,
@@ -77,6 +88,8 @@ branch at once and picks a commit to look at.
 
 Acceptance:
 
+- [ ] Scrolled to the 60th commit, three commits made in a terminal leave it at the top of the view, as far into its row; at
+      the top of the graph they are seen.
 - [ ] With 1 modified file the WIP row reads *// WIP: Uncommitted changes (1 file modified)*; with 2 files and 2
       submodules with work inside, *2 files modified, 2 submodules with changes inside*.
 - [ ] A repository without changes has no WIP row; the first row is `HEAD`'s commit.
@@ -249,7 +262,8 @@ Selects one commit to see it in the inspector, several to see what they bring to
   a refresh reads the repository between one drop and the next; otherwise nothing is selected. The graph does not
   scroll.
 - **Uses**: `diff.show`, `compare.two-commits`, `graph.load-more` (a commit not loaded yet), `graph.lane-scroll`.
-- **Tested by**: `crates/ctrlgit-ui/src/graph/canvas.rs::a_shift_click_range_keeps_only_the_history_of_the_newer_commit`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/rewrite.rs::graph_select_commit__a_stage_in_a_stopped_rebase_still_follows_the_commit`,
+  `crates/ctrlgit-ui/src/graph/canvas.rs::a_shift_click_range_keeps_only_the_history_of_the_newer_commit`,
   `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_shift_click_selects_the_history_and_ctrl_click_compares_any_two_commits`,
   `e2e_tests/graph.rs::e2e_shift_arrows_select_a_range_and_enter_opens_the_commit`,
   `e2e_tests/graph.rs::e2e_end_selects_the_last_row_loaded`,
@@ -274,6 +288,8 @@ Acceptance:
 - [ ] `Ctrl+Click` on two commits of different branches shows *Comparing 2 Commits* from the lower row to the upper.
 - [ ] With 2 500 commits loaded, `End` selects the last loaded row.
 - [ ] `Shift+↓` twice from a commit selects three; `Enter` with one commit selected opens its first file.
+- [ ] With a rebase stopped at a conflict and a commit not replayed yet selected, a stage leaves it selected, and *Continue*
+      selects its new version.
 - [ ] Rewording the selected commit leaves its new version selected; dropping the selected stash selects the row now
       in its place, without scrolling.
 - [ ] Two selected stashes dropped together, with a refresh between the two drops, leave selected the row now where the
@@ -414,7 +430,11 @@ hundreds of thousands of commits opens at once.
   note names it (*Part of the history can't be read*).
 - **Settings**: `ctrlgit.graph.initialLoadCommits` (1 000; 50 to 50 000).
 - **Uses**: `graph.lanes`, `graph.show`, `graph.from-commit`.
-- **Tested by**: `crates/ctrlgit-core/tests/history_pages.rs::pages_give_the_rows_of_a_full_read_in_process_and_with_git`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_load_more__e2e_a_way_to_a_place_that_falls_past_the_rows_ends_there`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_load_more__e2e_a_way_to_a_commit_that_falls_past_the_rows_ends_there`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_load_more__e2e_the_page_after_the_rows_read_for_the_view_follows_them`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_load_more__e2e_a_way_to_a_commit_ends_there_though_others_come`,
+  `crates/ctrlgit-core/tests/history_pages.rs::pages_give_the_rows_of_a_full_read_in_process_and_with_git`,
   `history_pages.rs::a_page_read_in_process_starts_no_git_and_one_read_by_git_skips_what_is_shown`,
   `history_pages.rs::a_page_of_a_history_that_moved_reads_it_again`,
   `history_pages.rs::a_message_search_has_no_cursor_and_the_end_of_the_history_none_either`,
@@ -507,7 +527,8 @@ Highlights the loaded commits that match what the user types, dims the others an
   selects nothing: *author: wants a name or an email*, *since: wants a date, as 2026-01-31*, *regex: <reason>*,
   *path: goes alone, then Enter*; in grey while it is only not finished, else in red.
 - **Uses**: `graph.filter-search`, `graph.select-commit`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/commit_search.rs::graph_find__no_match_says_it_looked_in_the_loaded_commits_only`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_find__e2e_follows_the_mailmap_though_the_history_is_still`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/commit_search.rs::graph_find__no_match_says_it_looked_in_the_loaded_commits_only`,
   `commit_search.rs::graph_find__a_short_word_of_hex_digits_is_no_hash`,
   `commit_search.rs::graph_find__a_regex_is_read_as_typed_and_sees_the_email`,
   `commit_search.rs::graph_find__a_filter_not_understood_is_said_and_selects_nothing`,
@@ -558,8 +579,9 @@ them, as dots in one column.
   and with a path filter: one `git log -z --encoding=UTF-8 --format=… --ignore-missing --stdin [-- <path>]`, the
   starting points on its standard input. The texts in an encoding only git converts are asked of `git log --no-walk
   --stdin`, a block at a time; past eight blocks git goes on with the whole history from there (`--skip`). Before it,
-  for a question that is only a hash of 7 characters or more: `git rev-parse --disambiguate=<hash>` and `git log
-  --no-walk` on what it gives. The commit-graph is not used (decision D36).
+  for a question that is only a hash of 7 characters or more, the commits that begin with it are read by their id: in process,
+  or with `git rev-parse --disambiguate=<hash>` and `git log --no-walk` on what it gives, where git reads the history. The
+  commit-graph is not used (decision D36).
 - **Thread**: *background*, its own (`ctrlgit-search`, one that walks and two that compare): no refresh waits for it.
   It stops, with its git, at another question, at `Esc`, at another path, solo or hidden branch, at a switch of tab and
   as the window closes. Held in memory: 32 bytes for each commit found, and the rows listed.
@@ -569,7 +591,8 @@ them, as dots in one column.
   path or `.mailmap`, a history cut elsewhere, a commit dated before its parent where what moved changes the order of
   others, and *Refresh* (`F5`) look through all of it again, the list staying until the new one is whole.
 - **After**: the counter reads *Searching…*, then *1 of 37 so far* while the search goes on, and *1 of 37* at its end:
-  every commit found is counted. 500 are listed; near the end of the list the next 500 are read by their hash. The rows are in the graph's
+  every commit found is counted. A commit asked for by its hash is the first listed, at once, before the search has gone
+  through the history; whether the graph shows it is said at the end. 500 are listed; near the end of the list the next 500 are read by their hash. The rows are in the graph's
   order, by the commit's date, so that those found later go after the others. The first row is selected for a new
   question, unless the user went on to something else meanwhile; a refresh leaves the selection and an open diff alone,
   also when the commit selected is not among those found; one rewritten is followed to its new version. Commits that
@@ -588,7 +611,15 @@ them, as dots in one column.
   failed* with none), and the status *The search stopped before the end: <error>*. A question that cannot be asked: as
   `graph.find`; the graph stays on the question before.
 - **Uses**: `graph.lanes` (dots in one column), `graph.find`, `graph.load-more`, `graph.from-commit`.
-- **Tested by**: `crates/ctrlgit-core/tests/commit_search.rs::graph_filter_search__several_words_are_found_in_any_order`,
+- **Tested by**: `crates/ctrlgit-core/tests/commit_search.rs::graph_filter_search__a_stash_under_a_path_is_found_with_first_parents_only`,
+  `crates/ctrlgit-core/tests/commit_search.rs::graph_filter_search__catching_up_on_a_hash_finds_what_a_whole_search_finds`,
+  `crates/ctrlgit-core/tests/commit_search.rs::graph_filter_search__a_stash_of_a_solo_asked_for_by_its_hash_is_followed`,
+  `crates/ctrlgit-core/tests/commit_search.rs::graph_filter_search__a_stash_of_a_solo_is_found_under_a_path_only_when_it_changes_it`,
+  `crates/ctrlgit-core/tests/commit_search.rs::graph_filter_search__a_commit_asked_for_by_its_hash_is_the_first_found`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_filter_search__e2e_a_commit_outside_the_graph_says_so_at_the_end`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_filter_search__e2e_closing_it_reads_no_commit_again`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_filter_search__e2e_a_hidden_tag_deleted_leaves_the_list_where_it_is`,
+  `crates/ctrlgit-core/tests/commit_search.rs::graph_filter_search__several_words_are_found_in_any_order`,
   `tests/commit_search.rs::graph_filter_search__one_word_finds_what_git_finds`,
   `tests/commit_search.rs::graph_filter_search__a_search_starts_no_git_and_one_where_git_reads_the_history`,
   `tests/commit_search.rs::graph_filter_search__in_process_and_git_find_the_same_commits`,
@@ -628,6 +659,8 @@ them, as dots in one column.
 
 Acceptance:
 
+- [ ] In the Linux kernel's history, the whole hash of its first commit, or 10 characters of it, lists that commit within
+      0.1 s, first; the count at the end is that of the commits with that hash or that text.
 - [ ] `[WIP]` with the funnel on lists the commit *[WIP] draft* only; `[fix` lists *[fix later*.
 - [ ] `usb fix` lists *fix usb hub*; `"usb fix"` does not.
 - [ ] `author:rossi login` and `regex:^login` list a commit older than 2 200 others of the same author.
@@ -662,7 +695,9 @@ Shows only the commits that changed a file or a folder, with a banner naming the
   per repository tab for the session, not saved.
 - **Refuses**: the palette: *The graph is not filtered by a path*.
 - **Uses**: `graph.lanes`, `graph.first-parent`, `graph.load-more`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_graph_path_filter_isolates_commits_and_renders_dashed_lines`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_path_filter__e2e_a_long_branch_deleted_in_view_reads_no_further`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_path_filter__e2e_scrolled_down_it_reads_no_more_than_it_shows`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_graph_path_filter_isolates_commits_and_renders_dashed_lines`,
   `e2e_tests/graph.rs::e2e_context_menu_filter_graph_by_file`,
   `e2e_tests/repos.rs::e2e_a_repository_left_filtered_is_read_filtered_on_the_way_back`,
   `crates/ctrlgit-ui/src/graph/lanes.rs::test_path_filter_dashed_bezier_lines`.
@@ -749,7 +784,8 @@ requests reads as one merge per pull request.
 - **Settings**: `ctrlgit.graph.firstParent`, the set of repository folders that show it (empty by default; kept by a
   settings reset).
 - **Uses**: `graph.lanes`, `settings.save`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_the_graph_shows_the_first_parent_history_from_the_view_menu_and_the_palette`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_first_parent__e2e_the_commits_in_view_are_not_looked_for_in_another_view`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_the_graph_shows_the_first_parent_history_from_the_view_menu_and_the_palette`,
   `e2e_tests/graph_jump.rs::graph_first_parent__a_tab_left_before_it_is_read_comes_back_with_it`,
   `crates/ctrlgit-core/tests/history_pages.rs::a_first_parent_history_gives_git_log_first_parent_and_its_pages_the_full_reads`,
   `crates/ctrlgit-ui/src/graph/lanes.rs::a_first_parent_history_draws_its_merges_without_a_lane_for_what_they_merged`.
@@ -785,7 +821,11 @@ branch's history without the others.
   longer exists: status *'<name>' no longer exists; showing every branch*. Kept per repository tab for the session,
   not saved.
 - **Uses**: `graph.ref-labels`, `graph.hide-ref` (ignored while solo is on).
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_solo_mode_has_a_visible_exit_button`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_solo__a_place_that_moves_between_two_reads_is_looked_for_again`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_solo__a_whole_read_for_the_view_reads_no_commit_twice`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_solo__a_whole_read_for_the_view_takes_the_place_of_the_first_or_changes_nothing`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_solo__e2e_many_commits_leave_those_in_view_with_a_stash_further_down`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_solo_mode_has_a_visible_exit_button`,
   `e2e_tests/branches.rs::e2e_solo_mode_lays_out_only_the_branch`,
   `e2e_tests/branches.rs::e2e_solo_mode_shows_the_upstream_and_hides_other_branches`,
   `e2e_tests/branches.rs::e2e_solo_mode_ends_when_the_branch_is_deleted`,

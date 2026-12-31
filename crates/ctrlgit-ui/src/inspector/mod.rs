@@ -4252,14 +4252,17 @@ mod tests {
     #[test]
     fn whether_the_commit_is_on_head_follows_the_commit_head_and_rows() {
         use ctrlgit_core::types::Row;
-        let row = |hash: &str, parents: &[&str]| Row {
-            hash: hash.into(),
-            parents: parents.iter().map(|p| p.to_string()).collect(),
-            author: "".into(),
-            email: "".into(),
-            date: 0,
-            subject: String::new(),
-            description: String::new(),
+        let row = |hash: &str, parents: &[&str]| {
+            std::sync::Arc::new(Row {
+                hash: hash.into(),
+                parents: parents.iter().map(|p| p.to_string()).collect(),
+                author: "".into(),
+                email: "".into(),
+                date: 0,
+                subject: String::new(),
+                description: String::new(),
+                walked_at: Default::default(),
+            })
         };
         let mut repo = RepoState {
             rows: vec![
@@ -4267,7 +4270,8 @@ mod tests {
                 row("d", &["a"]),
                 row("b", &["a"]),
                 row("a", &[]),
-            ],
+            ]
+            .into(),
             ..RepoState::default()
         };
         // What the panel asks: whatever walks the rows (here, `is_ancestor` itself).
@@ -4287,7 +4291,7 @@ mod tests {
 
         // Rows read again (b rewritten on top of d): the answer is found again.
         assert!(!on_head(&mut state, &repo, "d", "b"));
-        repo.rows[2].parents = vec!["d".into()];
+        std::sync::Arc::make_mut(&mut repo.rows.edit()[2]).parents = vec!["d".into()];
         assert!(
             !on_head(&mut state, &repo, "d", "b"),
             "found once for the same rows"
@@ -4302,14 +4306,17 @@ mod tests {
         use crate::graph::full_layout::FullLayout;
         use ctrlgit_core::types::Row;
         use std::cell::Cell;
-        let row = |hash: &str, parents: &[&str]| Row {
-            hash: hash.into(),
-            parents: parents.iter().map(|p| p.to_string()).collect(),
-            author: "".into(),
-            email: "".into(),
-            date: 0,
-            subject: String::new(),
-            description: String::new(),
+        let row = |hash: &str, parents: &[&str]| {
+            std::sync::Arc::new(Row {
+                hash: hash.into(),
+                parents: parents.iter().map(|p| p.to_string()).collect(),
+                author: "".into(),
+                email: "".into(),
+                date: 0,
+                subject: String::new(),
+                description: String::new(),
+                walked_at: Default::default(),
+            })
         };
         // HEAD `c` on `b`, `d` a side branch off `a`; the first page holds `c` and `d`.
         let all = [
@@ -4323,14 +4330,14 @@ mod tests {
             *state = InspectorState::default();
             *ancestry = Ancestry::default();
             RepoState {
-                rows: all[..2].to_vec(),
+                rows: all[..2].to_vec().into(),
                 head: Some("c".into()),
                 ..RepoState::default()
             }
         };
         // A page appended: the panel told, the graph's answers too (as its map is extended).
         let append = |state: &mut InspectorState, ancestry: &mut Ancestry, repo: &mut RepoState| {
-            repo.rows.extend(all[2..].iter().cloned());
+            repo.rows.append(all[2..].to_vec());
             state.rows_appended(state.rows_epoch, state.rows_epoch + 1);
             state.rows_epoch += 1;
             ancestry.rows_appended();

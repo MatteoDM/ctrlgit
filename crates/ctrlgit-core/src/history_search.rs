@@ -64,6 +64,9 @@ pub struct Hits {
     down: Vec<u32>,
 }
 
+/// [`Hits::committed`] of the commits found by their hash: they are the first of all, whatever their
+/// date is.
+const FIRST: i64 = i64::MAX;
 /// [`Hits::down`] of a commit found by its hash that the graph does not show.
 const OUTSIDE: u32 = u32::MAX;
 /// Of one that came after the search, whose place was not counted.
@@ -208,8 +211,9 @@ pub struct SearchAnswer {
     searched: Arc<Searched>,
     /// Of the commits walked, those a stash was made on, and the stashes a branch has.
     met: HashSet<String>,
-    /// The commits with the hash asked for, and whether the graph shows them.
-    by_hash: Vec<(Commit, bool)>,
+    /// The commits with the hash asked for: the first of those found, given before the walk, and where
+    /// it put them ([`Self::place_the_named`]).
+    by_hash: Vec<Named>,
     /// Part of the history could not be read, after what was found.
     pub error: Option<String>,
     /// The commits looked at.
@@ -218,10 +222,57 @@ pub struct SearchAnswer {
     skews: Skews,
 }
 
+/// A commit that begins with the hash asked for.
+#[derive(Debug, Clone)]
+struct Named {
+    commit: Commit,
+    /// [`Hits::down`].
+    down: u32,
+}
+
 impl SearchAnswer {
     /// How many of the commits found are not among those the graph shows.
     pub fn outside(&self) -> usize {
-        self.by_hash.iter().filter(|(_, shown)| !shown).count()
+        self.by_hash
+            .iter()
+            .filter(|one| one.down == OUTSIDE)
+            .count()
+    }
+
+    /// The commits asked for by their hash were given at once, before it was known where the graph has
+    /// them: `hits` says it from here on, and the rows given back, of those it does not show, do too.
+    pub fn place_the_named(&self, hits: &mut Hits) -> Vec<Arc<Row>> {
+        let names = Names::default();
+        let mut outside = Vec::new();
+        for one in &self.by_hash {
+            if let Some(at) = hits.position(&one.commit.hash) {
+                hits.down[at] = one.down;
+            }
+            if one.down == OUTSIDE {
+                outside.push(names.row(one.said()));
+            }
+        }
+        outside
+    }
+}
+
+impl Named {
+    /// The commit as its row says it.
+    fn said(&self) -> Commit {
+        let mut commit = self.commit.clone();
+        if self.down == OUTSIDE {
+            commit.description = OUTSIDE_THE_GRAPH.to_string();
+        }
+        commit
+    }
+
+    fn looked(&self) -> Looked {
+        Looked {
+            hash: self.commit.hash.clone(),
+            committed: FIRST,
+            down: self.down,
+            commit: Some(self.said()),
+        }
     }
 }
 
@@ -229,7 +280,7 @@ impl SearchAnswer {
 #[derive(Debug, Default)]
 pub struct Found {
     /// The first of them all, as many as the list shows: those whose row was asked for.
-    pub rows: Vec<Row>,
+    pub rows: Vec<Arc<Row>>,
     pub hits: Hits,
     /// The commits looked at so far.
     pub walked: usize,
@@ -237,7 +288,7 @@ pub struct Found {
 
 /// Looks at every commit `view` can show, the newest first, and gives those `query` finds to
 /// `news` as they are met, each after the ones before: `list` of them with their row, the others
-/// counted. `stop` ends it at once, git too, with the error [`crate::git::exec::is_cancelled`]
+/// counted. A commit asked for by its hash is given first of all, before the walk comes to it. `stop` ends it at once, git too, with the error [`crate::git::exec::is_cancelled`]
 /// knows.
 pub fn search(
     root: &str,
@@ -265,22 +316,17 @@ pub fn search(
     }
     let look = Look::new(root, query, &searched, list, stop);
     // A commit asked for by its hash is found also where the graph does not show it: reset away,
-    // of a hidden branch or of another program's refs. Which ones there are is read first, so
-    // that the walk tells whether it goes through them.
-    let asked = query
-        .only_a_hash()
-        .filter(|hash| hash.len() >= LOST_HASH_CHARS);
-    let mut error = asked.and_then(|hash| match look.commits_named(hash) {
+    // of a hidden branch or of another program's refs. Which ones there are is read first, and the
+    // walk tells whether it goes through them.
+    let mut error = match look.named() {
         Ok(commits) => {
-            answer.by_hash = commits.into_iter().map(|commit| (commit, false)).collect();
+            answer.by_hash = commits;
             None
         }
         Err(error) => Some(why(error)),
-    });
-    let watched: HashSet<String> = answer
-        .by_hash
-        .iter()
-        .map(|(commit, _)| commit.hash.clone())
+    };
+    let named = answer.by_hash.iter().map(|one| one.commit.hash.clone());
+    let watched: HashSet<String> = named
         .chain(
             searched
                 .view
@@ -299,10 +345,18 @@ pub fn search(
         waiting: Found::default(),
         said: Instant::now(),
         met: HashSet::new(),
-        given: HashSet::new(),
+        named: HashMap::new(),
         oldest: i64::MAX,
         skews: Skews::default(),
     };
+    for one in &answer.by_hash {
+        out.take(one.looked());
+    }
+    let named = answer.by_hash.iter();
+    out.named = named.map(|one| (one.commit.hash.clone(), None)).collect();
+    if !out.named.is_empty() {
+        out.say();
+    }
     // The graph is searched also when that failed, a tag whose commit is missing: others name it.
     if let Some(said) = look.walk(&mut out) {
         error = Some(said);
@@ -314,7 +368,7 @@ pub fn search(
             .filter(|(stash, base)| out.met.contains(base) && !out.met.contains(stash))
             .map(|(stash, _)| stash.clone())
             .collect();
-        match look.these(&based) {
+        match look.these_of_the_path(&based) {
             Ok(found) => found.into_iter().for_each(|one| out.take(one)),
             Err(failed) => error = error.or(Some(why(failed))),
         }
@@ -324,14 +378,13 @@ pub fn search(
     if stopped(stop) {
         return Err(AppError::GitError(GIT_CANCELLED.to_string()));
     }
-    for (commit, shown) in &mut answer.by_hash {
-        *shown = out.met.contains(&commit.hash);
-    }
-    for (commit, shown) in &answer.by_hash {
-        // Found by the hash of a tag on it, which the walk does not see.
-        if !out.given.contains(&commit.hash) {
-            out.take(look.by_its_hash(commit, *shown));
-        }
+    for one in &mut answer.by_hash {
+        let hash = &one.commit.hash;
+        one.down = match out.named.get(hash).copied().flatten() {
+            Some(down) => down,
+            None if out.met.contains(hash) => NOT_COUNTED,
+            None => OUTSIDE,
+        };
     }
     out.say();
     answer.walked = out.waiting.walked;
@@ -346,7 +399,7 @@ pub fn search(
 pub struct CaughtUp {
     pub hits: Hits,
     /// The rows of those found now, by their hash, among the first the list shows.
-    pub rows: HashMap<String, Row>,
+    pub rows: HashMap<String, Arc<Row>>,
     /// The commits the history has no more.
     pub gone: HashSet<String>,
     pub answer: SearchAnswer,
@@ -443,7 +496,28 @@ pub fn catch_up(
         .collect();
 
     let look = Look::new(root, query, &to, usize::MAX, stop);
-    let found = look.these(&look_at)?;
+    // Those asked for by their hash are first whatever came or went, one made since among them.
+    let mut by_hash = look.named()?;
+    for one in &mut by_hash {
+        let hash = &one.commit.hash;
+        let was = (hits.position(hash)).map_or(OUTSIDE, |at| hits.down[at]);
+        // In solo a stash comes and goes with the commit it was made on, and is no tip of the walk.
+        let shown = match solo.contains(hash) {
+            true => here(hash) || based(hash),
+            false => here(hash) || (was != OUTSIDE && !gone.contains(hash)),
+        };
+        one.down = match shown {
+            true if was < NOT_COUNTED && !came_set.contains(hash) => {
+                let came = u32::try_from(came.len()).unwrap_or(u32::MAX);
+                was.saturating_add(came).min(NOT_COUNTED)
+            }
+            true => NOT_COUNTED,
+            false => OUTSIDE,
+        };
+    }
+    let named: HashSet<String> = (by_hash.iter().map(|one| one.commit.hash.clone())).collect();
+    let mut found = look.these(&look_at)?;
+    found.retain(|one| !named.contains(&one.hash));
     if stopped(stop) {
         return Err(AppError::GitError(GIT_CANCELLED.to_string()));
     }
@@ -498,11 +572,18 @@ pub fn catch_up(
             rows.extend(one.commit.map(|commit| (one.hash, look.row(commit))));
         }
     };
+    for one in &by_hash {
+        take(one.looked(), one.down, &mut merged);
+    }
     let later = u32::try_from(came.len()).unwrap_or(u32::MAX);
     for at in 0..hits.len() {
         let (committed, down) = (hits.committed[at], hits.down[at]);
         let looked_again = listed.remove(hits.id(at));
         if down == OUTSIDE || looked_again.is_none() && left_out.contains(hits.id(at)) {
+            continue;
+        }
+        // Given above.
+        if committed == FIRST {
             continue;
         }
         let before = |one: &Looked| match one.committed == committed {
@@ -522,18 +603,6 @@ pub fn catch_up(
         }
     }
     (newer.chain(stashes)).for_each(|one| take(one, NOT_COUNTED, &mut merged));
-    let mut by_hash = answer.by_hash.clone();
-    for (commit, seen) in &mut by_hash {
-        *seen = (*seen && !gone.contains(&commit.hash)) || here(&commit.hash);
-    }
-    for (commit, seen) in &by_hash {
-        if merged.position(&commit.hash).is_some() {
-            continue;
-        }
-        let one = look.by_its_hash(commit, *seen);
-        merged.push(&one.hash, one.committed, one.down);
-        rows.extend(one.commit.map(|commit| (one.hash, look.row(commit))));
-    }
     let walked = (answer.walked + came.len()).saturating_sub(gone.len());
     // A stash a branch left is still shown with the commit it was made on.
     let gone = gone.into_iter().filter(|hash| !based(hash)).collect();
@@ -560,12 +629,12 @@ pub fn found_rows(
     view: &GraphView,
     hits: &Hits,
     range: std::ops::Range<usize>,
-) -> AppResult<Vec<Row>> {
+) -> AppResult<Vec<Arc<Row>>> {
     let never = AtomicBool::new(false);
     let searched = Searched::of(view);
     let look = Look::new(root, query, &searched, usize::MAX, &never);
     let wanted: Vec<String> = range.clone().map(|at| hits.hash(at)).collect();
-    let mut rows: HashMap<String, Row> = look
+    let mut rows: HashMap<String, Arc<Row>> = look
         .rows_of(&wanted)?
         .into_iter()
         .map(|row| (row.hash.clone(), row))
@@ -577,7 +646,7 @@ pub fn found_rows(
                 AppError::General(format!("the commit {hash} is not there any more"))
             })?;
             if hits.place(at) == HitPlace::Outside {
-                row.description = OUTSIDE_THE_GRAPH.to_string();
+                Arc::make_mut(&mut row).description = OUTSIDE_THE_GRAPH.to_string();
             }
             Ok(row)
         })
@@ -813,8 +882,8 @@ struct Given<'a, 'b> {
     said: Instant,
     /// The commits watched that were walked ([`Look::watched`]).
     met: HashSet<String>,
-    /// Those of them that were found.
-    given: HashSet<String>,
+    /// The commits given first, by their hash, and where the walk came to them.
+    named: HashMap<String, Option<u32>>,
     /// The oldest date the walk came by.
     oldest: i64,
     /// [`SearchAnswer::skews`].
@@ -823,8 +892,9 @@ struct Given<'a, 'b> {
 
 impl Given<'_, '_> {
     fn take(&mut self, one: Looked) {
-        if self.look.watched.contains(&one.hash) {
-            self.given.insert(one.hash.clone());
+        if let Some(down) = self.named.get_mut(&one.hash) {
+            *down = Some(one.down);
+            return;
         }
         self.waiting.hits.push(&one.hash, one.committed, one.down);
         // The rows are those of the first found: none after one without.
@@ -901,7 +971,7 @@ impl<'a> Look<'a> {
         }
     }
 
-    fn row(&self, commit: Commit) -> Row {
+    fn row(&self, commit: Commit) -> Arc<Row> {
         self.names.row(commit)
     }
 
@@ -943,23 +1013,6 @@ impl<'a> Look<'a> {
             subject: fields.subject.to_string(),
             description: (self.query.found_in(commit))
                 .unwrap_or_else(|| description_preview(fields.body)),
-        }
-    }
-
-    /// One found by its hash, that the graph shows or not.
-    fn by_its_hash(&self, commit: &Commit, shown: bool) -> Looked {
-        let description = match shown {
-            true => commit.description.clone(),
-            false => OUTSIDE_THE_GRAPH.to_string(),
-        };
-        Looked {
-            hash: commit.hash.clone(),
-            committed: 0,
-            down: if shown { NOT_COUNTED } else { OUTSIDE },
-            commit: Some(Commit {
-                description,
-                ..commit.clone()
-            }),
         }
     }
 
@@ -1184,8 +1237,26 @@ impl<'a> Look<'a> {
         Ok(found)
     }
 
+    /// [`Self::these`], under a path only those that change something of it, as the graph shows them.
+    fn these_of_the_path(&self, ids: &[String]) -> AppResult<Vec<Looked>> {
+        if ids.is_empty() || self.searched.view.path.is_none() {
+            return self.these(ids);
+        }
+        let mut found = Vec::new();
+        let path = self.searched.view.path.as_deref();
+        let mut args = vec![NO_WALK.to_string()];
+        if self.searched.view.first_parent {
+            // What a merge, as a stash is, changes of its first parent.
+            args.push("--first-parent".to_string());
+        }
+        self.log_of(&args, ids, path, &mut |fields| {
+            found.extend(self.at(fields, NOT_COUNTED as usize));
+        })?;
+        Ok(found)
+    }
+
     /// The rows of the commits `ids`, found before.
-    fn rows_of(&self, ids: &[String]) -> AppResult<Vec<Row>> {
+    fn rows_of(&self, ids: &[String]) -> AppResult<Vec<Arc<Row>>> {
         let mut rows = Vec::new();
         self.read_these(ids, &mut |fields| {
             rows.push(self.row(self.commit(fields, &self.searched_commit(fields))));
@@ -1206,18 +1277,36 @@ impl<'a> Look<'a> {
         }
     }
 
-    /// The commits git has for the start `hash` of one, a tag's commit too: the files and folders
-    /// of that name are passed over.
-    fn commits_named(&self, hash: &str) -> AppResult<Vec<Commit>> {
-        let out = git_exec(self.root, &["rev-parse", &format!("--disambiguate={hash}")])?;
-        let ids: Vec<String> = out.lines().map(|line| line.trim().to_string()).collect();
+    /// The commits the repository has for the hash asked for, when it is one or the start of one, a
+    /// tag's commit too: the files and folders of that name are passed over. Where the graph has them
+    /// is not known yet.
+    fn named(&self) -> AppResult<Vec<Named>> {
+        let asked = self.query.only_a_hash();
+        let Some(hash) = asked.filter(|hash| hash.len() >= LOST_HASH_CHARS) else {
+            return Ok(Vec::new());
+        };
         let mut commits = Vec::new();
-        if ids.is_empty() {
-            return Ok(commits);
+        let mut each = |fields: &Fields| {
+            commits.push(Named {
+                commit: self.commit(fields, &self.searched_commit(fields)),
+                down: NOT_COUNTED,
+            });
+        };
+        let read = crate::git::inproc::enabled()
+            .then(|| crate::git::inproc_state::commits_beginning(self.root, hash));
+        match read {
+            Some(Ok(ids)) => self.read_these(&ids, &mut each)?,
+            other => {
+                if let Some(Err(error)) = other {
+                    log::debug!("in-process read of a commit by its id fell back to git: {error}");
+                }
+                let out = git_exec(self.root, &["rev-parse", &format!("--disambiguate={hash}")])?;
+                let ids: Vec<String> = out.lines().map(|line| line.trim().to_string()).collect();
+                if !ids.is_empty() {
+                    self.log(&[NO_WALK.to_string()], &ids, &mut each)?;
+                }
+            }
         }
-        self.log(&[NO_WALK.to_string()], &ids, &mut |fields| {
-            commits.push(self.commit(fields, &self.searched_commit(fields)));
-        })?;
         Ok(commits)
     }
 
@@ -1228,6 +1317,19 @@ impl<'a> Look<'a> {
         tips: &[String],
         each: &mut dyn FnMut(&Fields),
     ) -> AppResult<()> {
+        // The commits asked for one by one are read whatever they change.
+        let walks = !args.iter().any(|arg| arg == NO_WALK);
+        let path = self.searched.view.path.as_deref().filter(|_| walks);
+        self.log_of(args, tips, path, each)
+    }
+
+    fn log_of(
+        &self,
+        args: &[String],
+        tips: &[String],
+        path: Option<&str>,
+        each: &mut dyn FnMut(&Fields),
+    ) -> AppResult<()> {
         let mut log = vec![
             "log".to_string(),
             "-z".to_string(),
@@ -1236,9 +1338,8 @@ impl<'a> Look<'a> {
         ];
         log.extend(args.iter().cloned());
         log.push("--stdin".to_string());
-        let walks = !args.iter().any(|arg| arg == NO_WALK);
-        if let Some(path) = self.searched.view.path.as_ref().filter(|_| walks) {
-            log.extend(["--".to_string(), path.clone()]);
+        if let Some(path) = path {
+            log.extend(["--".to_string(), path.to_string()]);
         }
         let input: String = tips.iter().map(|tip| format!("{tip}\n")).collect();
         // The end of the last piece git wrote, whose commit is not whole yet.

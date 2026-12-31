@@ -2864,6 +2864,49 @@ fn graph_select_commit__two_deletions_apart_while_a_rebase_is_stopped_keep_no_pl
     );
 }
 
+/// A stage while a rebase is stopped leaves the history where it is: the rows stay the ones shown, the
+/// commit selected with them, and once the rebase goes on it is followed to its new version.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_select_commit__a_stage_in_a_stopped_rebase_still_follows_the_commit() {
+    run_isolated!(
+        "graph_select_commit__a_stage_in_a_stopped_rebase_still_follows_the_commit",
+        |area| {
+            let (repo, mut d) = rebase_stopped_with_branches(area, &[]);
+            // Not replayed yet: the one it stopped at.
+            let clash = rev(&repo, "main");
+            d.app.select_commit(clash.clone());
+            d.settle();
+            let rows = d.app.repo_state.as_ref().expect("read").rows.clone();
+            for text in ["half\n", "both\n"] {
+                fs::write(repo.join("clash.txt"), text).expect("resolve");
+                git(&repo, &["add", "clash.txt"]);
+                d.app.refresh_state();
+                d.run_until("the stage read", |app| {
+                    !app.is_refreshing && !app.pending_full_refresh
+                });
+                assert_eq!(d.app.selected_hashes, HashSet::from([clash.clone()]));
+                let now = &d.app.repo_state.as_ref().expect("read").rows;
+                assert!(now.same_history(&rows), "the rows shown");
+            }
+            let ended = std::process::Command::new("git")
+                .args(["-c", "core.editor=true", "rebase", "--continue"])
+                .current_dir(&repo)
+                .output()
+                .expect("rebase");
+            assert!(ended.status.success(), "{ended:?}");
+            d.app.refresh_state();
+            d.run_until("the rebase over", |app| {
+                let repo = app.repo_state.as_ref();
+                !app.is_refreshing && repo.is_some_and(|repo| repo.operation.is_none())
+            });
+            let new = rev(&repo, "main");
+            assert_ne!(new, clash);
+            assert_eq!(d.app.selected_hashes, HashSet::from([new]));
+        }
+    );
+}
+
 /// A commit selected while a rebase is stopped, after it was replayed, is followed to its new
 /// version once the rebase ends, though the rows it was selected in already had both.
 #[test]

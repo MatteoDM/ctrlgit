@@ -65,6 +65,33 @@ fn run_report(d: &mut Driver) {
     }
 }
 
+/// The opening it times is one: every commit is read from the repository, not taken from the graph on
+/// screen, whose history did not move.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn large_repo_performance_report__e2e_the_opening_timed_reads_the_history() {
+    run_isolated!(
+        "large_repo_performance_report__e2e_the_opening_timed_reads_the_history",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.only_refreshes_asked_for();
+            d.settle();
+            let rows = |d: &Driver| d.app.repo_state.as_ref().expect("read").rows.clone();
+            let shown = rows(&d);
+            d.click_label("Help");
+            d.click_label("Performance Report");
+            run_report(&mut d);
+            let read = rows(&d);
+            assert!(!read.same_history(&shown));
+            let each = |(now, was): (&std::sync::Arc<Row>, &std::sync::Arc<Row>)| {
+                now.hash == was.hash && !std::sync::Arc::ptr_eq(now, was)
+            };
+            assert!(read.len() == shown.len() && read.iter().zip(&shown).all(each));
+        }
+    );
+}
+
 #[test]
 fn e2e_the_performance_report_measures_and_changes_nothing_in_the_repository() {
     run_isolated!(

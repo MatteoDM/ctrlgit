@@ -489,7 +489,8 @@ Goes to the previous or next file of the list the diff was opened from, keeping 
   Unstaged list then the Staged one; while a merge or rebase has conflicts, the conflicted files; the last file wraps
   to the first.
 - **Uses**: `diff.show`, `diff.markdown-preview`, `conflict.resolve`.
-- **Tested by**: `ctrlgit-ui/src/app/e2e_tests/markdown.rs::e2e_next_file_from_a_commits_preview_shows_the_commits_version`,
+- **Tested by**: `crates/ctrlgit-core/src/rows.rs::diff_step_file__a_copy_of_the_state_copies_no_commit`,
+  `ctrlgit-ui/src/app/e2e_tests/markdown.rs::e2e_next_file_from_a_commits_preview_shows_the_commits_version`,
   `…/markdown.rs::e2e_next_file_to_a_file_the_commit_deletes_shows_the_version_deleted`,
   `ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_the_edit_mode_starts_at_the_caret_of_the_view`,
   `ctrlgit-ui/src/app/e2e_tests/compare.rs::e2e_previous_comes_before_next_in_the_diff_and_compare_headers`.

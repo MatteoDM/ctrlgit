@@ -309,7 +309,7 @@ fn searching_commits_matches_the_text_not_a_pattern() {
     let root_str = root.to_str().unwrap();
     let subjects = |query: &str| -> Vec<String> {
         let (rows, _) = common::found(root_str, query, None);
-        rows.into_iter().map(|row| row.subject).collect()
+        rows.iter().map(|row| row.subject.clone()).collect()
     };
     assert_eq!(subjects("[WIP]"), ["[WIP] draft"]);
     assert_eq!(subjects("[fix"), ["[fix later"]);

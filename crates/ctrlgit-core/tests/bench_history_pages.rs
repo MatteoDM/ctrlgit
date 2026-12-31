@@ -53,7 +53,7 @@ fn bench_history_pages_give_the_rows_of_a_full_read() {
                 if rows.len() > 500 {
                     longer += 1;
                 }
-                state.rows.extend(rows);
+                state.rows.append(rows);
                 state.has_more = has_more;
                 state.history = cursor;
                 pages += 1;

@@ -1589,6 +1589,19 @@ pub enum GraphAction {
     Branch(BranchAction),
 }
 
+/// How many rows down from the top of the view a commit still in the graph is looked for, to hold the
+/// view by it ([`GraphCanvasState::hold_the_view`]).
+pub const HELD_BY: usize = 5_000;
+
+/// A place of the view a refresh keeps ([`GraphCanvasState::places_kept`]).
+#[derive(Clone, Copy, Debug)]
+pub struct PlaceKept {
+    /// The row at the top there.
+    pub row: usize,
+    /// The rows from that one down to the lower edge of the view.
+    pub rows_under_it: f32,
+}
+
 pub struct GraphCanvasState {
     /// The rows' lane layouts, compact; the rows on screen are rebuilt whole
     /// ([`LaneStore::prepare`]).
@@ -1662,8 +1675,14 @@ pub struct GraphCanvasState {
     pub scroll_drawn: f32,
     /// How far the rows drawn last could be scrolled.
     pub scroll_end: f32,
+    /// How tall the view of the rows was when last drawn.
+    pub view_height: f32,
     /// The scroll position to put the graph at on the next frame (back on a repository).
     pub pending_scroll_y: Option<f32>,
+    /// A commit in view as the history moved, and how far below its row's top the view starts, for the
+    /// graph to be drawn there: the commits in view stay in place under the ones that came above them
+    /// ([`Self::hold_the_view`]).
+    pub held_top: Option<(String, f32)>,
     /// The commit to put at the top of the graph and how far into its row, back on a
     /// repository: its row moves when commits arrived meanwhile or the row of the changes came
     /// or went, and may not be loaded yet. Kept until its row is drawn (more rows are loaded
@@ -1842,9 +1861,11 @@ impl Default for GraphCanvasState {
             current_scroll_y: 0.0,
             scroll_drawn: 0.0,
             scroll_end: 0.0,
+            view_height: 0.0,
             pending_scroll_y: None,
             pending_top: None,
             pending_top_rows: 0,
+            held_top: None,
             pending_top_of_the_whole: false,
             wip_drawn: (String::new(), false),
             target_scroll_y: None,
@@ -1900,6 +1921,10 @@ impl GraphCanvasState {
     /// The commit at the top of the graph drawn last for `repo` and how far into its row the
     /// view starts; `None` when the row of the changes is at the top or nothing is drawn.
     pub fn top_row(&self, repo: &RepoState) -> Option<(String, f32)> {
+        // Read again since, and not drawn.
+        if self.held_top.is_some() {
+            return self.held_top.clone();
+        }
         if self.last_repo_root != repo.root {
             return None;
         }
@@ -1911,6 +1936,102 @@ impl GraphCanvasState {
             row.hash.clone(),
             self.current_scroll_y - index as f32 * ROW_HEIGHT,
         ))
+    }
+
+    /// `new` takes the place of `shown`, its history moved: the view goes where the commits it is on
+    /// are now, `row_of` telling the row of one. A view at the top stays there, for the commits that
+    /// come to be seen; one on its way somewhere goes to the same commit.
+    pub fn hold_the_view(
+        &mut self,
+        shown: &RepoState,
+        new: &RepoState,
+        row_of: impl Fn(&str) -> Option<usize>,
+    ) {
+        if self.pending_top.is_some() || self.pending_scroll_y.is_some() {
+            return;
+        }
+        let (on, held) = (self.top_row(shown), self.row_held(shown));
+        let wip = |repo| usize::from(crate::graph::full_layout::has_wip(repo));
+        // The first commit from the row `from` down that is still in the graph: one rewritten is not.
+        let kept = |from: usize| -> Option<(usize, usize)> {
+            let below = shown.rows.get(from..)?.iter().take(HELD_BY).enumerate();
+            let mut below = below.map(|(past, row)| Some((past, row_of(&row.hash)?)));
+            below.find_map(|kept| kept)
+        };
+        if let Some(((_, within), from)) = on.zip(held)
+            && let Some((past, row)) = kept(from)
+        {
+            let within = within - past as f32 * ROW_HEIGHT;
+            let y = (row + wip(new)) as f32 * ROW_HEIGHT + within;
+            if y < ROW_HEIGHT {
+                // The commits above it are gone: this is the top, for the ones that come to be seen.
+                let y = y.max(0.0);
+                self.held_top = None;
+                self.scroll_anim_start_y += y - self.current_scroll_y;
+                self.current_scroll_y = y;
+                self.pending_scroll_y = Some(y);
+            } else {
+                self.held_top = Some((new.rows[row].hash.clone(), within));
+            }
+        }
+        // The top is where it was.
+        if let Some(target) = self.target_scroll_y
+            && let Some(from) = self.row_gone_to(shown)
+            && let Some((past, row)) = kept(from)
+        {
+            let rows = (row + wip(new)) as f32 - (from + past + wip(shown)) as f32;
+            self.target_scroll_y = Some((target + rows * ROW_HEIGHT).max(0.0));
+        }
+    }
+
+    /// The row of the commit at the top of the view, where the view stays on it; `None` at the top of the
+    /// graph.
+    pub fn row_held(&self, shown: &RepoState) -> Option<usize> {
+        let (top, _) = self.top_row(shown)?;
+        // Not drawn since the last time, it is still on that commit.
+        let at_the_top = self.held_top.is_none() && self.current_scroll_y < ROW_HEIGHT;
+        if at_the_top {
+            return None;
+        }
+        match self.rows_index(shown) {
+            Some(index) => index.get(&top).copied(),
+            None => shown.rows.iter().position(|row| row.hash == top),
+        }
+    }
+
+    /// The row the view is on its way to, below the top.
+    pub fn row_gone_to(&self, shown: &RepoState) -> Option<usize> {
+        let target = self.target_scroll_y.filter(|y| *y >= ROW_HEIGHT)?;
+        let wip = usize::from(crate::graph::full_layout::has_wip(shown));
+        ((target / ROW_HEIGHT) as usize)
+            .checked_sub(wip)
+            .filter(|row| *row < shown.rows.len())
+    }
+
+    /// Where a refresh leaves the view: the row it is on, and the one it is on its way to.
+    pub fn places_kept(&self, shown: &RepoState) -> Vec<PlaceKept> {
+        let place = |row, into_it: f32| PlaceKept {
+            row,
+            rows_under_it: (into_it + self.view_height) / ROW_HEIGHT,
+        };
+        let on = self.row_held(shown).zip(self.top_row(shown));
+        let going = self.row_gone_to(shown).zip(self.target_scroll_y);
+        let on = on.map(|(row, (_, into_it))| place(row, into_it));
+        let going = going.map(|(row, y)| place(row, y % ROW_HEIGHT));
+        on.into_iter().chain(going).collect()
+    }
+
+    /// The names beside the commits are found again as the graph is next drawn, its rows and lines as
+    /// they are.
+    pub fn names_read_again(&mut self) {
+        self.last_refs_hash = 0;
+    }
+
+    /// Each commit's row in `repo`, just read and not drawn yet, when the refresh's thread laid it out
+    /// or its rows are those drawn.
+    pub fn row_index_of(&self, repo: &RepoState) -> Option<&HashMap<String, usize>> {
+        let ahead = self.layout_ahead.as_ref().filter(|ahead| ahead.is_of(repo));
+        ahead.map_or_else(|| self.rows_index(repo), |ahead| Some(&ahead.hash_to_idx))
     }
 
     /// Drops the cached layout and ref lookups together with the keys `update_cache` compares,
@@ -1990,7 +2111,7 @@ impl GraphCanvasState {
         }
     }
 
-    /// Whether `hash` is in the history of `head`, for the rewrite entries of the commit menu:
+    /// Whether `hash` is in the history of `head`, for the entries of the commit menu that depend on it:
     /// the rows' answer ([`Self::is_ancestor`]) or, where they can't tell (a commit in a later
     /// page that is not on HEAD's branch, the rows of a path filter), git's, asked once on a
     /// thread. `None` until git answers. The rows' "can't tell" used to offer the entries,
@@ -2054,7 +2175,7 @@ impl GraphCanvasState {
         #[cfg(test)]
         let changed = changed
             && !(self.last_rows_len > 0
-                && crate::graph_faults::has(crate::graph_faults::Fault::OldLinesUnchecked));
+                && crate::graph_faults::keeps_the_lines_unchecked(self, repo));
         if changed {
             // Taken now, used or not: a layout ahead is for the first layout of its state, a
             // page ahead for the rows that come with it.
@@ -2453,7 +2574,7 @@ fn several_commits_menu(
 /// hash not loaded are left out.
 fn selected_rows<'a>(
     index: &HashMap<String, usize>,
-    rows: &'a [Row],
+    rows: &'a [Arc<Row>],
     selected: &HashSet<String>,
 ) -> Vec<&'a Row> {
     let mut found: Vec<(usize, &Row)> = selected
@@ -2462,7 +2583,7 @@ fn selected_rows<'a>(
             let &at = index.get(hash)?;
             rows.get(at)
                 .filter(|row| row.hash == *hash)
-                .map(|row| (at, row))
+                .map(|row| (at, &**row))
         })
         .collect();
     found.sort_by_key(|(at, _)| *at);
@@ -2473,7 +2594,7 @@ fn selected_rows<'a>(
 /// rows between the two that are in the history of the newer one, so commits of other branches
 /// drawn in between are left out. When the older one is not in that history the two are
 /// unrelated and only they are selected, to be compared with each other.
-pub fn history_range(rows: &[Row], anchor: usize, end: usize) -> Vec<String> {
+pub fn history_range(rows: &[Arc<Row>], anchor: usize, end: usize) -> Vec<String> {
     let (top, bottom) = (
         anchor.min(end),
         anchor.max(end).min(rows.len().saturating_sub(1)),
@@ -2933,6 +3054,16 @@ pub fn render_graph_canvas(
     // bounces at the end: the rows are the same. A place the view is to be at stays asked for. As the
     // row of the changes goes, the commits stay where they are, below.
     let scroll_end = (num_rows as f32 * ROW_HEIGHT - viewport_h).max(0.0);
+    if let Some((hash, within)) = state.held_top.take()
+        && let Some(&row) = state.hash_to_idx.get(&hash)
+    {
+        let y = (row + extra_wip_rows) as f32 * ROW_HEIGHT + within;
+        let y = y.clamp(0.0, scroll_end);
+        state.scroll_anim_start_y += y - state.current_scroll_y;
+        state.current_scroll_y = y;
+        state.pending_scroll_y = Some(y);
+    }
+    state.view_height = viewport_h;
     let shorter = scroll_end < std::mem::replace(&mut state.scroll_end, scroll_end);
     let wip_gone = if had_wip == Some(true) && !has_wip {
         ROW_HEIGHT
@@ -2970,6 +3101,8 @@ pub fn render_graph_canvas(
         };
 
         if let Some(target_idx) = found_pos {
+            // Asked for since: the place the view was to go back to is not where it stays.
+            state.pending_top = None;
             state.reveal_lane_of_row = Some(target_idx);
             let target_y = ((target_idx as f32 * ROW_HEIGHT) - (viewport_h * 0.5)
                 + (ROW_HEIGHT * 0.5))
@@ -3605,6 +3738,14 @@ pub fn render_graph_canvas(
                         });
                     }
                     ui.separator();
+                    // Whether the commit is on the checked-out branch, the rewrite entries' bar:
+                    // `None` while git is asked (the rows loaded can't tell), the entries greyed.
+                    let ctx = ui.ctx().clone();
+                    let on_head = |hash: &str| match (&repo.branch, repo.head.as_deref()) {
+                        (Some(_), Some(head)) => state.on_head_for_menu(&ctx, repo, hash, head),
+                        _ => Some(false),
+                    };
+                    let on_branch_known = on_head(&row.hash);
                     // What is on this commit, to check out. Renaming and deleting it are in the
                     // submenus at the end (interface review 0.33, X3).
                     let no_checkout = crate::branch_menu::checkout_off(repo);
@@ -3637,9 +3778,7 @@ pub fn render_graph_canvas(
                             // Checked out and not behind it, there is nothing to check out or align;
                             // a local branch of that name on this commit has its entry above.
                             let nothing_to_align = repo.branch.as_deref() == Some(short_name)
-                                && repo.head.as_deref().is_some_and(|head| {
-                                    state.is_ancestor(repo, &rb.hash, head) == Some(true)
-                                });
+                                && on_branch_known != Some(false);
                             let local_here = local_branches.is_some_and(|branches| branches.iter().any(|b| b.name == short_name));
                             if nothing_to_align || local_here {
                             } else if local_exists {
@@ -3680,10 +3819,13 @@ pub fn render_graph_canvas(
                     if let Some(ref current) = repo.branch
                         && !is_stash_row
                     {
-                        // Only where the branch is behind the commit: diverged, `--ff-only` refuses.
-                        let can_fast_forward = repo.head.as_deref().is_some_and(|head| {
-                            head != row.hash && state.is_ancestor(repo, head, &row.hash) != Some(false)
-                        });
+                        // Only where the branch is behind the commit: diverged, `--ff-only` refuses, and
+                        // on the branch already it would do nothing. Of a commit the rows loaded can't
+                        // tell of git is asked, once, and nothing is offered before it answers.
+                        let can_fast_forward = on_branch_known == Some(false)
+                            && repo.head.as_deref().is_some_and(|head| {
+                                state.on_head_for_menu(&ctx, repo, head, &row.hash) == Some(true)
+                            });
                         if can_fast_forward
                             && crate::buttons::add_or_why(ui, off("fast-forward").as_deref(), egui::Button::new(format!("\u{E6A6} Fast-forward '{}' to this commit", current))).on_hover_text("Fast-forward merge current branch to this commit (git merge --ff-only)").clicked()
                         {
@@ -3693,11 +3835,8 @@ pub fn render_graph_canvas(
                         if let Some(r_branches) = remote_branches {
                             for rb in r_branches {
                                 let short_name = if let Some(idx) = rb.name.find('/') { &rb.name[idx + 1..] } else { &rb.name };
-                                let ahead_of_branch = repo.head.as_deref().is_some_and(|head| {
-                                    head != rb.hash && state.is_ancestor(repo, head, &rb.hash) != Some(false)
-                                });
                                 if short_name == current
-                                    && ahead_of_branch
+                                    && can_fast_forward
                                     && crate::buttons::add_or_why(ui, off("fast-forward").as_deref(), egui::Button::new(format!("\u{E6A6} Fast-forward '{}' to '{}'", current, rb.name))).on_hover_text("Align local branch with remote commits").clicked()
                                 {
                                     requested_action = Some(GraphAction::FastForward(crate::branch_menu::branch_revision(repo, &rb.name, true)));
@@ -3715,13 +3854,6 @@ pub fn render_graph_canvas(
                         requested_action = Some(GraphAction::CreateTagPrompt(row.hash.clone()));
                         crate::popup::close(ui);
                     }
-                    // Whether the commit is on the checked-out branch, the rewrite entries' bar:
-                    // `None` while git is asked (the rows loaded can't tell), the entries greyed.
-                    let on_head = |hash: &str| match (&repo.branch, repo.head.as_deref()) {
-                        (Some(_), Some(head)) => state.on_head_for_menu(ui.ctx(), repo, hash, head),
-                        _ => Some(false),
-                    };
-                    let on_branch_known = on_head(&row.hash);
                     let on_branch = on_branch_known == Some(true);
                     let maybe_on_branch = on_branch_known != Some(false);
                     // Drop this commit (a selection of several has its own menu, above); greyed
@@ -4828,14 +4960,17 @@ mod tests {
 
     #[test]
     fn two_compared_commits_go_from_the_older_to_the_newer() {
-        let row = |hash: &str| Row {
-            hash: hash.to_string(),
-            parents: vec![],
-            author: "".into(),
-            email: "".into(),
-            date: 0,
-            subject: String::new(),
-            description: String::new(),
+        let row = |hash: &str| {
+            Arc::new(Row {
+                hash: hash.to_string(),
+                parents: vec![],
+                author: "".into(),
+                email: "".into(),
+                date: 0,
+                subject: String::new(),
+                description: String::new(),
+                walked_at: Default::default(),
+            })
         };
         // Newest first, as in the graph.
         let rows = [row("new"), row("mid"), row("old")];
@@ -4859,14 +4994,17 @@ mod tests {
 
     #[test]
     fn a_shift_click_range_keeps_only_the_history_of_the_newer_commit() {
-        let row = |hash: &str, parents: &[&str]| Row {
-            hash: hash.to_string(),
-            parents: parents.iter().map(|p| p.to_string()).collect(),
-            author: "".into(),
-            email: "".into(),
-            date: 0,
-            subject: String::new(),
-            description: String::new(),
+        let row = |hash: &str, parents: &[&str]| {
+            Arc::new(Row {
+                hash: hash.to_string(),
+                parents: parents.iter().map(|p| p.to_string()).collect(),
+                author: "".into(),
+                email: "".into(),
+                date: 0,
+                subject: String::new(),
+                description: String::new(),
+                walked_at: Default::default(),
+            })
         };
         // main: base - m1 - m2, feature: base - f1 - f2, drawn interleaved.
         let rows = [
@@ -5192,7 +5330,7 @@ mod tests {
     #[test]
     fn test_update_cache_immediately_detects_new_branches() {
         let mut state = GraphCanvasState::default();
-        let row = Row {
+        let row = Arc::new(Row {
             hash: "abcd1234ef567890".to_string(),
             parents: vec![],
             author: "Author".into(),
@@ -5200,7 +5338,8 @@ mod tests {
             date: 1729000000,
             subject: "Initial commit".to_string(),
             description: String::new(),
-        };
+            walked_at: Default::default(),
+        });
 
         let mut repo = RepoState {
             root: "/repo".to_string(),
@@ -5213,7 +5352,7 @@ mod tests {
                 current: true,
                 upstream: None,
             }],
-            rows: vec![row],
+            rows: vec![row].into(),
             ..Default::default()
         };
 
@@ -5254,14 +5393,17 @@ mod tests {
 
     #[test]
     fn the_graphs_answers_follow_the_rows_appended_read_again_and_head() {
-        let row = |hash: &str, parents: &[&str]| Row {
-            hash: hash.to_string(),
-            parents: parents.iter().map(|p| p.to_string()).collect(),
-            author: "".into(),
-            email: "".into(),
-            date: 0,
-            subject: String::new(),
-            description: String::new(),
+        let row = |hash: &str, parents: &[&str]| {
+            Arc::new(Row {
+                hash: hash.to_string(),
+                parents: parents.iter().map(|p| p.to_string()).collect(),
+                author: "".into(),
+                email: "".into(),
+                date: 0,
+                subject: String::new(),
+                description: String::new(),
+                walked_at: Default::default(),
+            })
         };
         let hashes = ["a", "b", "c", "d", "x", "y"];
         // Every pair gives what the rows tell.
@@ -5282,7 +5424,7 @@ mod tests {
             root: "/repo".to_string(),
             head: Some("c".to_string()),
             branch: Some("main".to_string()),
-            rows: vec![row("c", &["b"]), row("d", &["a"]), row("b", &["x"])],
+            rows: vec![row("c", &["b"]), row("d", &["a"]), row("b", &["x"])].into(),
             ..Default::default()
         };
         let mut state = GraphCanvasState::default();
@@ -5295,7 +5437,7 @@ mod tests {
 
         // A page appended: walked with a map of the rows until the graph has laid it out, then
         // the graph's answers again, over all the rows.
-        repo.rows.extend([row("x", &["a"]), row("a", &[])]);
+        repo.rows.append(vec![row("x", &["a"]), row("a", &[])]);
         assert!(state.rows_index(&repo).is_none());
         check(&state, &repo, "page not laid out yet");
         state.update_cache(&repo);
@@ -5316,7 +5458,8 @@ mod tests {
             row("b", &["d"]),
             row("x", &["y"]),
             row("a", &[]),
-        ];
+        ]
+        .into();
         state.invalidate_cache();
         check(&state, &repo, "read again, not laid out yet");
         state.update_cache(&repo);

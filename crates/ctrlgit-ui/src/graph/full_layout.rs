@@ -18,6 +18,7 @@ use crate::graph::lane_store::{LaneStore, LaneStoreTail};
 use crate::graph::lanes::{GraphLanes, LaneOptions, max_lane_count};
 use ctrlgit_core::types::{Filter, RepoState, Row};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// Everything the layout of a state's rows depends on: two states with equal inputs have the
 /// same layout.
@@ -44,9 +45,7 @@ pub struct LayoutInputs {
 
 impl LayoutInputs {
     pub fn of(repo: &RepoState) -> Self {
-        let hash = |row: Option<&ctrlgit_core::types::Row>| {
-            row.map(|r| r.hash.clone()).unwrap_or_default()
-        };
+        let hash = |row: Option<&Arc<Row>>| row.map(|r| r.hash.clone()).unwrap_or_default();
         Self {
             root: repo.root.clone(),
             head: repo.head.clone(),
@@ -60,6 +59,23 @@ impl LayoutInputs {
             first_hash: hash(repo.rows.first()),
             last_hash: hash(repo.rows.last()),
         }
+    }
+}
+
+impl LayoutInputs {
+    /// Whether the rows laid out from these need not be laid out again from `other`, the rows aside:
+    /// those of one read of the history, which keep their lines when a page follows them.
+    pub fn lay_out_as(&self, other: &Self) -> bool {
+        #[cfg(test)]
+        if crate::graph_faults::has(crate::graph_faults::Fault::LinesKept) {
+            return true;
+        }
+        let mut other = other.clone();
+        other.rows_at = self.rows_at;
+        other.rows_len = self.rows_len;
+        other.first_hash.clone_from(&self.first_hash);
+        other.last_hash.clone_from(&self.last_hash);
+        *self == other
     }
 }
 
@@ -134,6 +150,12 @@ impl FullLayout {
         Self::with_inputs(repo, LayoutInputs::of(repo))
     }
 
+    /// Whether these are the lines of `repo`'s own rows, whatever else they were made from.
+    pub fn is_of(&self, repo: &RepoState) -> bool {
+        self.inputs.rows_at == repo.rows.as_ptr() as usize
+            && self.inputs.rows_len == repo.rows.len()
+    }
+
     /// The layout of `repo`'s rows, `inputs` being [`LayoutInputs::of`] it.
     pub fn with_inputs(repo: &RepoState, inputs: LayoutInputs) -> Self {
         let mut layout = Self::without_index(repo, inputs);
@@ -143,7 +165,7 @@ impl FullLayout {
 
     /// Each commit's row: [`Self::hash_to_idx`]. The refresh's thread builds it first and
     /// walks the rows with it while they are laid out ([`Self::without_index`]).
-    pub fn index_of(rows: &[Row]) -> HashMap<String, usize> {
+    pub fn index_of(rows: &[Arc<Row>]) -> HashMap<String, usize> {
         rows.iter()
             .enumerate()
             .map(|(i, r)| (r.hash.clone(), i))
@@ -196,7 +218,7 @@ impl PageStart {
     /// The layout of `rows`, appended to the rows this start was taken after: what
     /// [`GraphLanes::extend_each`] would make of them there. `None` when all the rows are to be
     /// laid out again (HEAD, which the working-tree row waits for, is among them).
-    pub fn lay_out(self, rows: &[Row]) -> Option<PageLayout> {
+    pub fn lay_out(self, rows: &[Arc<Row>]) -> Option<PageLayout> {
         let Self {
             lanes: lanes_before,
             mut store,
@@ -243,7 +265,7 @@ impl PageLayout {
     pub fn continues(
         &self,
         lanes: &GraphLanes,
-        rows: &[Row],
+        rows: &[Arc<Row>],
         stash_hashes: &HashSet<String>,
     ) -> bool {
         self.rows.len() == rows.len()
@@ -263,8 +285,8 @@ mod tests {
     use crate::graph::GraphCanvasState;
     use ctrlgit_core::types::{FileChange, Row, Scope, Stash};
 
-    fn row(hash: &str, parents: &[&str]) -> Row {
-        Row {
+    fn row(hash: &str, parents: &[&str]) -> Arc<Row> {
+        Arc::new(Row {
             hash: hash.to_string(),
             parents: parents.iter().map(|p| p.to_string()).collect(),
             author: "".into(),
@@ -272,11 +294,12 @@ mod tests {
             date: 0,
             subject: String::new(),
             description: String::new(),
-        }
+            walked_at: Default::default(),
+        })
     }
 
     /// A stash on `c3`, a merge of a side branch, and the history they share.
-    fn rows() -> Vec<Row> {
+    fn rows() -> Vec<Arc<Row>> {
         vec![
             row("s1", &["c3", "i1"]),
             row("m1", &["c3", "f2"]),
@@ -292,7 +315,7 @@ mod tests {
         RepoState {
             root: "/repo".into(),
             head: Some("m1".into()),
-            rows: rows(),
+            rows: rows().into(),
             stashes: vec![Stash {
                 r#ref: "stash@{0}".into(),
                 hash: "s1".into(),
@@ -404,13 +427,13 @@ mod tests {
 
             // Rows appended later continue from the lanes the layout ahead left.
             let mut longer = repo.clone();
-            longer.rows.truncate(4);
+            longer.rows.edit().truncate(4);
             let mut canvas = GraphCanvasState {
                 layout_ahead: Some(FullLayout::of(&longer)),
                 ..Default::default()
             };
             canvas.update_cache(&longer);
-            longer.rows.extend(rows().into_iter().skip(4));
+            longer.rows.append(rows().into_iter().skip(4).collect());
             canvas.update_cache(&longer);
             let here = laid_out_here(&longer);
             assert_eq!(drawn(&canvas), drawn(&here), "{what}: appended");
@@ -437,8 +460,8 @@ mod tests {
         others.retain(|(what, _)| *what != "plain");
         // The same count, first and last commits and HEAD, other commits between them.
         let mut other_rows = state();
-        other_rows.rows[2] = row("g2", &["f1"]);
-        other_rows.rows[1] = row("m1", &["c3", "g2"]);
+        other_rows.rows.edit()[2] = row("g2", &["f1"]);
+        other_rows.rows.edit()[1] = row("m1", &["c3", "g2"]);
         others.push(("other rows", other_rows));
         // The same rows, read again: a layout is only taken with the rows it was made from.
         others.push(("the rows read again", state()));
@@ -482,12 +505,12 @@ mod tests {
     /// `repo` with its first `n` rows.
     fn first_rows(repo: &RepoState, n: usize) -> RepoState {
         let mut shorter = repo.clone();
-        shorter.rows.truncate(n);
+        shorter.rows.edit().truncate(n);
         shorter
     }
 
     /// The page of `rows` laid out ahead from the canvas of `laid_out`.
-    fn page_after(laid_out: &RepoState, rows: &[Row]) -> Option<PageLayout> {
+    fn page_after(laid_out: &RepoState, rows: &[Arc<Row>]) -> Option<PageLayout> {
         let mut canvas = GraphCanvasState::default();
         canvas.update_cache(laid_out);
         canvas
@@ -548,7 +571,7 @@ mod tests {
         );
 
         let mut other_rows = repo.rows[cut..].to_vec();
-        other_rows[1].parents = vec!["c2".into()];
+        Arc::make_mut(&mut other_rows[1]).parents = vec!["c2".into()];
         let mut path = shorter.clone();
         path.filter = path_filter();
         let mut muted = shorter.clone();

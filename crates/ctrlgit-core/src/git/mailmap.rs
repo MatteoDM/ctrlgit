@@ -51,7 +51,8 @@ impl Mailmap {
         self.names.is_empty()
     }
 
-    pub(crate) fn stamp(&self) -> u64 {
+    /// Another one is another `.mailmap`.
+    pub fn stamp(&self) -> u64 {
         self.stamp
     }
 

@@ -32,6 +32,7 @@ use histories::{FOLDER, History, Kind, Rng, WORD, all_commits, edit, git as try_
 use names::Names;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use truth::{Asked, Listed, Truth, difference, of_the_same_dates};
 
 /// The differences accepted, each as one graph and no other.
@@ -91,10 +92,8 @@ struct Proof {
     scrolled: f32,
     /// The repository whose rows were on screen in the last frame.
     shown: Option<PathBuf>,
-    /// Where the view was scrolled before the actions that only moved the history, and of what.
+    /// Where the view was in the last frame, and of what, while the actions only move the history.
     stays: Option<(PathBuf, Asked, Place)>,
-    /// The fewest rows on screen since then: at the end of a graph too short, the view stays there.
-    fewest: usize,
     /// The rows seen in passing were looked at as they are now.
     passed: (u64, usize, usize, bool),
 }
@@ -108,6 +107,28 @@ struct Place {
     /// The row of the changes was above the commits.
     wip: bool,
     rows: Vec<String>,
+    /// The history goes on past them.
+    has_more: bool,
+}
+
+impl Place {
+    /// The row of the first commit in view, when it is scrolled down past the top.
+    fn first_commit(&self) -> usize {
+        let row = (self.scrolled / crate::graph::canvas::ROW_HEIGHT) as usize;
+        row - usize::from(self.wip)
+    }
+}
+
+/// Where a view scrolled as `was` goes once the graph has `rows`, the row of the changes not counted:
+/// on the first of its commits that is still there. `None` when none is.
+fn held_place(was: &Place, rows: &[String]) -> Option<f32> {
+    use crate::graph::canvas::ROW_HEIGHT;
+    let now: HashMap<&str, usize> = (rows.iter().enumerate())
+        .map(|(at, row)| (row.as_str(), at))
+        .collect();
+    let (past, row) = (was.rows[was.first_commit()..].iter().enumerate())
+        .find_map(|(past, row)| Some((past, *now.get(row.as_str())?)))?;
+    Some((row as f32 - past as f32) * ROW_HEIGHT + was.scrolled % ROW_HEIGHT)
 }
 
 /// In or out.
@@ -164,7 +185,6 @@ impl Proof {
             scrolled: 0.0,
             shown: None,
             stays: None,
-            fewest: usize::MAX,
             passed: (0, 0, 0, false),
         };
         proof.wait("the history");
@@ -197,6 +217,7 @@ impl Proof {
     /// rows.
     fn frame(&mut self) {
         self.d.step(Vec::new());
+        self.view_stayed();
         let app = &self.d.app;
         let Some(repo) = app.repo_state.as_ref().filter(|repo| !repo.rows.is_empty()) else {
             // Of every branch there is always something to show, whatever is being read.
@@ -209,7 +230,6 @@ impl Proof {
             return;
         };
         self.shown = Some(PathBuf::from(&app.repo_root));
-        self.fewest = self.fewest.min(repo.rows.len());
         let state = &app.graph_state;
         let lines = state.layouts.len();
         let now = (
@@ -331,12 +351,14 @@ impl Proof {
     /// Everything read, and with every commit loaded the first rows again, as on opening it: there
     /// is a page to ask for, if the history has one.
     fn something_to_load(&mut self) {
+        self.stays = None;
         self.wait("the rows to go on from");
         let app = &mut self.d.app;
         if app.repo_state.as_ref().is_some_and(|repo| !repo.has_more) && !app.graph_filter_active()
         {
             app.commit_limit = app.config.initial_load_commits as usize;
-            app.refresh_state();
+            // Not the refresh of an action: the history is where it was, and the rows would stay.
+            app.start_whole_read();
             self.wait("the first rows again");
         }
     }
@@ -398,7 +420,6 @@ impl Proof {
             && view.scroll_to_hash.is_none();
         if settled && still(&self.d.app) {
             self.stays = Some((self.root(), Asked::of(&self.d.app), self.place()));
-            self.fewest = usize::MAX;
         }
         let name = match rng.below(106) {
             0..=7 => {
@@ -775,6 +796,12 @@ impl Proof {
     /// *Show in Graph* on a commit of any branch: in the graph shown when it has it, else in the
     /// whole one it was opened from, else from it down.
     fn jump(&mut self, rng: &mut Rng) {
+        self.stays = None;
+        if !self.told {
+            // To a commit made in a terminal and not read yet, the graph rightly starts from it.
+            self.d.app.refresh_state();
+            self.told = true;
+        }
         self.wait("the graph to jump in");
         let root = self.root();
         let whole = Truth::read(&root, &Asked::everything(), &[], false);
@@ -816,6 +843,7 @@ impl Proof {
 
     /// The other repository's tab.
     fn other_tab(&mut self) {
+        self.stays = None;
         let to = match self.root() == self.history.repo {
             true => self.history.other.clone(),
             false => self.history.repo.clone(),
@@ -832,6 +860,7 @@ impl Proof {
     }
 
     fn plain(&mut self) {
+        self.stays = None;
         let app = &mut self.d.app;
         if app.graph_filter_active() {
             app.close_graph_search();
@@ -850,6 +879,7 @@ impl Proof {
     }
 
     fn scroll_to(&mut self, row: usize) {
+        self.stays = None;
         let state = &mut self.d.app.graph_state;
         state.target_scroll_y = None;
         state.pending_scroll_y = Some(row as f32 * crate::graph::canvas::ROW_HEIGHT);
@@ -888,7 +918,7 @@ impl Proof {
     fn compare(&mut self) {
         self.wait("the reads");
         self.truth = None;
-        self.view_stayed();
+        self.stays = None;
         if self.told {
             self.held_to_git();
         }
@@ -915,38 +945,83 @@ impl Proof {
         self.asked_again = false;
     }
 
-    /// What git does moves no view that is scrolled: it stays where it is on the page, but for the
-    /// row of the changes that comes or goes and a graph too short for it. A search's list keeps the
-    /// commit on top instead (`graph.filter-search`).
+    /// What git does moves no view that is scrolled, from one frame to the next: the commits in view stay
+    /// in place under the ones that come (`repo.refresh`), but for the row of the changes that comes or
+    /// goes and a graph too short for it. One at the top stays there, for those to be seen.
     fn view_stayed(&mut self) {
-        use crate::graph::canvas::ROW_HEIGHT;
-        let Some((root, asked, was)) = self.stays.take() else {
+        let Some((root, asked, was)) = &self.stays else {
             return;
         };
-        let now = self.place();
-        if self.root() != root || Asked::of(&self.d.app) != asked || was.scrolled == 0.0 {
+        let app = &self.d.app;
+        let state = &app.graph_state;
+        let rows = app
+            .repo_state
+            .as_ref()
+            .map_or(&[][..], |repo| &repo.rows[..]);
+        let same_rows = rows.len() == was.rows.len()
+            && (rows.iter().zip(&was.rows)).all(|(row, was)| row.hash == *was);
+        if same_rows && state.last_has_wip == was.wip && state.current_scroll_y == was.scrolled {
             return;
         }
-        let height = now.rows.len().min(self.fewest) as f32 * ROW_HEIGHT;
-        let fits = |scrolled: f32| scrolled + self.d.viewport.y < height;
-        let moved = match (asked.search, &was.top) {
-            (true, Some((top, within))) => {
-                let row = now.rows.iter().position(|row| row == top);
-                row.is_some_and(|row| {
-                    let at = row as f32 * ROW_HEIGHT + within;
-                    // With the row of the changes above them or not. With that row alone scrolled
-                    // away the list is at its top, and shows what comes above.
-                    !(was.wip && was.scrolled <= ROW_HEIGHT)
-                        && fits(at)
-                        && !(-0.1..=ROW_HEIGHT + 0.1).contains(&(now.scrolled - at))
-                })
-            }
-            _ => fits(was.scrolled) && (now.scrolled - was.scrolled).abs() > ROW_HEIGHT + 0.1,
-        };
-        if moved {
-            let (was, now) = ((was.top, was.scrolled), (now.top, now.scrolled));
+        // Being read again whole, as a search that starts: there is nothing to be over.
+        if rows.is_empty() {
+            return;
+        }
+        if self.root() != *root || Asked::of(app) != *asked {
+            self.stays = None;
+            return;
+        }
+        let now = self.place();
+        let search = asked.search;
+        if self.view_moved(was, &now, search) {
+            let (was, now) = ((&was.top, was.scrolled), (&now.top, now.scrolled));
             let why = format!("the view went from {was:?} to {now:?} by itself");
             self.wrong(WRONG, why);
+        }
+        if let Some((_, _, was)) = &mut self.stays {
+            *was = now;
+        }
+    }
+
+    fn view_moved(&self, was: &Place, now: &Place, search: bool) -> bool {
+        use crate::graph::canvas::ROW_HEIGHT;
+        if was.scrolled == 0.0 {
+            return now.scrolled != 0.0;
+        }
+        let height = now.rows.len() as f32 * ROW_HEIGHT;
+        // Near the end of the rows it can't be there; the history ends there, or more are to be read.
+        let fits = |scrolled: f32| now.has_more || scrolled + self.d.viewport.y < height;
+        // Under the row of the changes, or not: either as it comes or goes.
+        let off = |at: f32| {
+            let is_at = |wip: bool| {
+                let at = at + if wip { ROW_HEIGHT } else { 0.0 };
+                (now.scrolled - at.max(0.0)).abs() < 0.1
+            };
+            fits(at) && !is_at(now.wip) && !is_at(was.wip)
+        };
+        match (search, &was.top) {
+            // The row of the changes alone scrolled away: without it that is the top.
+            (false, Some(_)) if was.wip && was.scrolled < 2.0 * ROW_HEIGHT => false,
+            // By the first commit from there down that is still in the graph.
+            (false, Some(_)) if was.scrolled >= ROW_HEIGHT => match held_place(was, &now.rows) {
+                Some(at) => off(at),
+                // None is loaded any more: only where the graph has none any more.
+                None => {
+                    let root = self.root();
+                    let whole = Truth::read(&root, &Asked::of(&self.d.app), &[], false);
+                    was.rows[was.first_commit()..]
+                        .iter()
+                        .any(|row| whole.has(row))
+                }
+            },
+            (true, Some((top, within))) => {
+                let row = now.rows.iter().position(|row| row == top);
+                // With the row of the changes alone scrolled away the list is at its top, and shows
+                // what comes above.
+                !(was.wip && was.scrolled <= ROW_HEIGHT)
+                    && row.is_some_and(|row| off(row as f32 * ROW_HEIGHT + within))
+            }
+            _ => fits(was.scrolled) && (now.scrolled - was.scrolled).abs() > ROW_HEIGHT + 0.1,
         }
     }
 
@@ -959,6 +1034,7 @@ impl Proof {
             scrolled: state.current_scroll_y,
             wip: state.last_has_wip,
             rows: rows.unwrap_or_default(),
+            has_more: repo.is_some_and(|repo| repo.has_more),
         }
     }
 
@@ -1025,7 +1101,7 @@ impl Proof {
             if said != Some(found.len()) {
                 return Err(format!("{said:?} commits found, {} with git", found.len()));
             }
-            let first = |found: &[Listed]| -> Vec<Row> {
+            let first = |found: &[Listed]| -> Vec<Arc<Row>> {
                 found
                     .iter()
                     .take(count)
@@ -1332,16 +1408,19 @@ fn graph_load_more__a_long_history_is_drawn_as_git_gives_it() {
 /// another lane, or whatever dot is moved, is seen.
 #[test]
 fn graph_lanes__a_line_lost_or_led_elsewhere_is_seen() {
-    let row = |hash: &str, parents: &[&str]| Row {
-        hash: format!("{hash}{}", "0".repeat(8)),
-        parents: (parents.iter())
-            .map(|parent| format!("{parent}{}", "0".repeat(8)))
-            .collect(),
-        author: "".into(),
-        email: "".into(),
-        date: 0,
-        subject: String::new(),
-        description: String::new(),
+    let row = |hash: &str, parents: &[&str]| {
+        Arc::new(Row {
+            hash: format!("{hash}{}", "0".repeat(8)),
+            parents: (parents.iter())
+                .map(|parent| format!("{parent}{}", "0".repeat(8)))
+                .collect(),
+            author: "".into(),
+            email: "".into(),
+            date: 0,
+            subject: String::new(),
+            description: String::new(),
+            walked_at: Default::default(),
+        })
     };
     // A merge of three, a branch beside it, a stash with what is inside it, two roots.
     let rows = [
@@ -1464,6 +1543,9 @@ fn graph_lanes__the_proof_sees_every_fault() {
             Fault::OldLines => (17, 6),
             Fault::PagesDropped => (5, 6),
             Fault::HiddenForgotten => (8, 6),
+            Fault::GitRowsReused => (32, 6),
+            Fault::HistoryTakenAsStill | Fault::ViewPushed => (20, 6),
+            Fault::LinesKept => (12, 6),
             _ => (9, 6),
         };
         prove(area, &[(seed, kind_of(seed))], actions, Some(*fault));

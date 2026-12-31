@@ -58,6 +58,7 @@ spiegano perché il codice è fatto così.
 | [`STUDIO_RICERCA_0.36.md`](STUDIO_RICERCA_0.36.md) | 2026-12-28 | Lo studio della ricerca corretta, passo 6 della 0.36: la tabella delle domande riprovata sul codice di oggi, la regola unica di *Find* e dell'imbuto, la lettura di git a flusso che si ferma davvero, i costi e le prove scritte prima del codice |
 | [`STUDIO_STORIA_PASSO2_0.37.md`](STUDIO_STORIA_PASSO2_0.37.md) | 2026-12-30 | Lo studio del passo 2 della storia lunga: la ricerca in tutta la storia fuori dall'aggiornamento, che conta tutto e si mette in pari quando la storia si muove, e il grafo a partire da un commit; perché il commit-graph non si usa |
 | [`STUDIO_PROVA_GRAFO_0.37.md`](STUDIO_PROVA_GRAFO_0.37.md) | 2026-12-30 | Lo studio del passo 3 della storia lunga: la prova che confronta il grafo mostrato con git dopo azioni a caso, che cosa confronta e che cosa no, i guasti che deve vedere, i difetti trovati e corretti, i numeri su Linux e Windows |
+| [`STUDIO_RIUSO_RIGHE_0.37.md`](STUDIO_RIUSO_RIGHE_0.37.md) | 2026-12-31 | Lo studio del passo 4 della storia lunga: l'aggiornamento che non rilegge i commit che ha già, la vista che resta sui commit che si guardano, il commit cercato dal suo codice; con *com'è andata*, le misure su Linux, Windows e il kernel e che cosa ha trovato il contro-revisore |
 
 Una nuova revisione va in questa cartella; le sue voci che restano aperte vanno nella roadmap.
 L'unica eccezione è `GIT_SEMANTICS_AUDIT.md`, il registro dei casi in cui CtrlGit si è

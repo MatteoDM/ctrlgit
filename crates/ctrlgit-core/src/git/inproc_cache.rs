@@ -12,7 +12,7 @@
 use crate::types::{CommitDetail, FileBlameResult, FileChange};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 /// Memory the cached results may take in all; diffs dominate.
@@ -55,7 +55,16 @@ enum Key {
         path: String,
         ignore_whitespace_and_moves: bool,
     },
+    /// How far the branches are from their upstreams, all of them ([`Counts`]), in a history cut
+    /// this way ([`crate::git::gitdir::cuts_of`]).
+    AheadBehind {
+        cuts: u64,
+    },
 }
+
+/// By the commits of a branch and of its upstream: how many the first has that the other has not, and
+/// the other way round.
+pub(crate) type Counts = HashMap<(gix::ObjectId, gix::ObjectId), (usize, usize)>;
 
 #[derive(Clone)]
 enum Value {
@@ -63,6 +72,7 @@ enum Value {
     Diff(String),
     Blame(Box<FileBlameResult>),
     Files(Vec<FileChange>),
+    Counts(Arc<Counts>),
 }
 
 struct Entry {
@@ -287,6 +297,24 @@ pub(crate) fn put_file_diff(
     });
 }
 
+/// The counts of the last read of the branches ([`put_ahead_behind`]).
+pub(crate) fn ahead_behind(root: &str, cuts: u64) -> Arc<Counts> {
+    let key = Key::AheadBehind { cuts };
+    match with_repo(root, None, |cache, root| cache.get(root, &key)).flatten() {
+        Some(Value::Counts(counts)) => counts,
+        _ => Arc::default(),
+    }
+}
+
+/// Remembers how far the branches are from their upstreams: those there are now, and no others.
+pub(crate) fn put_ahead_behind(root: &str, mode: ReadMode, cuts: u64, counts: Counts) {
+    let bytes = 256 + counts.len() * 96;
+    let value = Value::Counts(Arc::new(counts));
+    with_repo(root, Some(mode), |cache, root| {
+        cache.put(root, Key::AheadBehind { cuts }, value, bytes)
+    });
+}
+
 fn blame_key(root: &str, path: &str, ignore_whitespace_and_moves: bool) -> Option<Key> {
     let head = crate::git::inproc_state::head_commit(root).ok()??;
     let file = std::fs::symlink_metadata(Path::new(root).join(path))
@@ -476,6 +504,15 @@ pub fn forget_repository(root: &str) {
 /// Drops the Compare tab's diffs of every repository: the tab keeps its own copy of what it
 /// shows, so once it is closed these only hold memory.
 pub fn forget_compare_diffs() {
+    forget_those(|_, key| matches!(key, Key::CompareDiff { .. }));
+}
+
+/// The branches of the repository at `root` are counted against their upstreams again.
+pub(crate) fn forget_ahead_behind(root: &str) {
+    forget_those(|of, key| of == Path::new(root) && matches!(key, Key::AheadBehind { .. }));
+}
+
+fn forget_those(those: impl Fn(&Path, &Key) -> bool) {
     let Some(cache) = CACHE.get() else {
         return;
     };
@@ -484,9 +521,9 @@ pub fn forget_compare_diffs() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let cache = &mut *cache;
     let mut freed = 0;
-    for repo in cache.repos.values_mut() {
+    for ((root, _), repo) in &mut cache.repos {
         repo.entries.retain(|key, entry| {
-            let keep = !matches!(key, Key::CompareDiff { .. });
+            let keep = !those(root, key);
             if !keep {
                 cache.by_use.remove(&entry.used);
                 freed += entry.bytes;

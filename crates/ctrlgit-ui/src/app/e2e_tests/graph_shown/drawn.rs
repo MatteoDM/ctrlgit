@@ -7,10 +7,11 @@ use super::*;
 use crate::graph::lanes::{GraphLine, GraphRowLayout};
 use ctrlgit_core::types::Row;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// Rows and the lines drawn for them.
 pub(super) struct Lines<'a> {
-    pub(super) rows: &'a [Row],
+    pub(super) rows: &'a [Arc<Row>],
     pub(super) layouts: &'a [GraphRowLayout],
     pub(super) head: Option<&'a str>,
     /// The row of the changes is the first.
@@ -330,7 +331,7 @@ fn curve(from: f32, to: f32, top: f32, bottom: f32, half: f32) -> [Pos2; 4] {
 
 /// What the window has to show.
 pub(super) struct Painted<'a> {
-    pub(super) rows: &'a [Row],
+    pub(super) rows: &'a [Arc<Row>],
     pub(super) layouts: &'a [GraphRowLayout],
     pub(super) wip: bool,
     pub(super) stashes: &'a HashSet<String>,

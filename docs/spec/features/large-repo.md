@@ -427,7 +427,7 @@ and copies a short report to the clipboard, changing nothing in the repository.
   has no commit yet*, *A Performance Report is already running*, *A Git operation is running: wait for it to end*, *A
   background fetch is running: wait for it to end* (in any repository), *Close the interactive rebase first*, *Close
   the merge tool first*, *Close the open file first*, *Answer the open dialog first*).
-- **Reads**: the open, three times (median); CtrlGit's status read and `git status` (with `core.fsmonitor=false`, no
+- **Reads**: the open, three times (median), every commit from the repository and none from the graph on screen; CtrlGit's status read and `git status` (with `core.fsmonitor=false`, no
   index lock), nine times each after one untimed read; frames while the graph, the sidebar and the inspector's list
   scroll by themselves; three clicks each: a diff opened, a stage and a discard timed up to the job queue, and a
   refresh; the system, git version, antivirus, tracked files and the git settings that change `git status`.
@@ -451,7 +451,9 @@ and copies a short report to the clipboard, changing nothing in the repository.
   cancel: *Performance Report cancelled*; a switch of repository, or its tab closed, stops it: *Performance Report
   stopped: its repository is no longer shown*.
 - **Uses**: `diff.show`, `changes.stage`, `changes.discard`, `repo.refresh`, `app.status-message`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/perf_report.rs::e2e_the_performance_report_measures_and_changes_nothing_in_the_repository`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::large_repo_performance_report__e2e_an_open_reads_the_first_rows_only`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/perf_report.rs::large_repo_performance_report__e2e_the_opening_timed_reads_the_history`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/perf_report.rs::e2e_the_performance_report_measures_and_changes_nothing_in_the_repository`,
   `perf_report.rs::e2e_the_performance_report_can_be_cancelled_and_says_when_it_cannot_start`,
   `perf_report.rs::e2e_a_switch_stops_the_performance_report_and_gives_the_view_back`,
   `perf_report.rs::e2e_the_performance_report_times_a_diff_too_large_to_show_without_waiting`,

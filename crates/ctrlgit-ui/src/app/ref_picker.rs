@@ -141,13 +141,13 @@ fn ref_choices(query: &str, typed: &str, repo: Option<&RepoState>) -> Vec<RefCho
             .iter()
             .filter(|r| !is_virtual_row(r))
             .take(25)
-            .map(|r| (r, (3, 0)))
+            .map(|r| (&**r, (3, 0)))
             .collect()
     } else {
         repo.rows
             .iter()
             .filter(|r| !is_virtual_row(r))
-            .filter_map(|c| commit_match_rank(c, query).map(|rank| (c, rank)))
+            .filter_map(|c| commit_match_rank(c, query).map(|rank| (&**c, rank)))
             .take(60)
             .collect()
     };

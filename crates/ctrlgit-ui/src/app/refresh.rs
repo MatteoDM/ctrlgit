@@ -3,6 +3,11 @@
 
 use super::conflict_opening::{ConflictWanted, OpeningAs};
 use super::*;
+use crate::graph::canvas::{HELD_BY, PlaceKept};
+use crate::graph::full_layout::{FullLayout, LayoutInputs};
+use ctrlgit_core::rows::{Rows, Shown};
+use std::rc::Rc;
+use std::sync::Arc;
 
 /// Set by a test: the thread that reads a page of the history panics.
 #[cfg(test)]
@@ -184,18 +189,26 @@ impl CtrlGitApp {
             .rows
             .as_ref()
             .filter(|before| {
+                let there = rows_among(&before.rows, &self.selected_hashes);
                 before.filter == new_state.filter
                     && self.selected_hashes.iter().all(|hash| {
                         hash == "WORKTREE"
-                            || before.rows.iter().any(|row| row.hash == *hash)
+                            || there.contains(hash.as_str())
                             || before.stashes.iter().any(|stash| stash.hash == *hash)
                     })
             })
             .unwrap_or(shown);
         let searching = matches!(new_state.filter, Some(Filter::Message { .. }));
+        let there = match self.graph_state.row_index_of(new_state) {
+            Some(index) => (self.selected_hashes.iter())
+                .filter(|hash| index.contains_key(*hash))
+                .map(String::as_str)
+                .collect(),
+            None => rows_among(&new_state.rows, &self.selected_hashes),
+        };
         let listed = |hash: &str| {
             hash == "WORKTREE"
-                || new_state.rows.iter().any(|row| row.hash == hash)
+                || there.contains(hash)
                 || new_state.stashes.iter().any(|stash| stash.hash == hash)
         };
         // A commit can also fall past the rows loaded, as when commits arrive on top: it is
@@ -359,9 +372,8 @@ impl CtrlGitApp {
             .iter()
             .rposition(|row| self.selected_hashes.contains(&row.hash))
             .map_or(0, |at| at + 1);
-        let mut rows = std::mem::take(&mut before.rows).into_iter();
         self.follow_from.rows = Some(RepoState {
-            rows: rows.by_ref().take(deepest + FOLLOWED_ROWS).collect(),
+            rows: before.rows.first_ones(deepest + FOLLOWED_ROWS),
             stashes: std::mem::take(&mut before.stashes),
             head: before.head.take(),
             filter: before.filter.take(),
@@ -369,7 +381,7 @@ impl CtrlGitApp {
         });
         self.follow_from.selected = self.selected_hashes.clone();
         // The rest is freed on a thread: up to 90 ms on 280 000 rows.
-        crate::worker::free_on_thread((rows, before));
+        crate::worker::free_on_thread(before);
     }
 
     /// Nothing writes any more, or another repository is shown.
@@ -405,9 +417,11 @@ impl CtrlGitApp {
         self.refresh_state();
     }
 
-    /// *Refresh*, asked by the user: what can't be read is said again, though the note was dismissed.
+    /// *Refresh*, asked by the user: what can't be read is said again, though the note was dismissed,
+    /// and every commit is read again from the repository, the history moved or not.
     pub(crate) fn refresh_asked(&mut self) {
         self.unread_note_dismissed = None;
+        self.reads_from_nothing.asked += 1;
         self.graph_funnel.search_again = self.graph_filter_active();
         self.refresh_state();
     }
@@ -427,6 +441,13 @@ impl CtrlGitApp {
     /// when refs moved, otherwise just re-reads the working tree.
     pub fn refresh_incremental(&mut self) {
         self.start_refresh(false, false);
+    }
+
+    /// Reads the repository as when it is opened, for the *Performance Report* to time it.
+    pub(super) fn start_whole_read(&mut self) {
+        self.reads_from_nothing.asked += 1;
+        self.reads_from_nothing.as_opened = self.reads_from_nothing.asked;
+        self.start_refresh(false, true);
     }
 
     pub(super) fn start_refresh(&mut self, announce: bool, full: bool) {
@@ -473,6 +494,22 @@ impl CtrlGitApp {
             .map(|detail| detail.hash.clone());
         // The same for the graph search's hits.
         let search = self.graph_search_query();
+        self.reads_from_nothing.under_way = self.reads_from_nothing.asked;
+        let at_hand = match self.reads_from_nothing.is_due() {
+            true => Shown::default(),
+            false => self.commits_at_hand(),
+        };
+        let from_nothing = self.reads_from_nothing.is_due();
+        // An open is of the first rows, wherever the view is.
+        let in_view = match self.reads_from_nothing.is_an_open() {
+            true => InView::default(),
+            false => self.commits_in_view(filter.as_ref(), scope.as_ref()),
+        };
+        let drawn = self
+            .repo_state
+            .as_ref()
+            .filter(|repo| self.graph_state.rows_index(repo).is_some())
+            .map(|repo| (LayoutInputs::of(repo), repo.mailmap.stamp()));
 
         std::thread::Builder::new()
             .name("ctrlgit-bg-refresh".into())
@@ -485,11 +522,109 @@ impl CtrlGitApp {
                     cursor,
                     shown,
                     search,
+                    at_hand,
+                    drawn,
+                    from_nothing,
+                    in_view,
                 };
                 let (res, ahead) = asked.read(&root);
                 let _ = tx.send((epoch, root, res, announce, ahead));
             })
             .ok();
+    }
+
+    /// Where the view is, when it is scrolled down, and where it is going. Nowhere for another view than
+    /// the one shown, whose commits are not to be looked for in it.
+    pub(super) fn commits_in_view(&self, filter: Option<&Filter>, scope: Option<&Scope>) -> InView {
+        let of_the_same_graph = |repo: &&RepoState| {
+            !super::found::shows_the_found(repo)
+                && repo.first_parent == self.first_parent_history()
+                && ctrlgit_core::repo::shows_what_is_asked(repo, filter, scope)
+        };
+        let Some(repo) = self.repo_state.as_ref().filter(of_the_same_graph) else {
+            return InView::default();
+        };
+        InView {
+            rows: repo.rows.clone(),
+            places: self.graph_state.places_kept(repo),
+        }
+    }
+
+    /// Whether the graph goes on with the very rows and lines it has: `read` is of the history they
+    /// are of, and nothing the lines depend on changed. They can have a page more by now.
+    pub(super) fn keeps_the_graph(&self, read: &RepoState, ahead: &RefreshAhead) -> bool {
+        let shown = self.repo_state.as_ref();
+        ahead.same_rows
+            && shown.is_some_and(|shown| {
+                shown.rows.same_history(&read.rows)
+                    && LayoutInputs::of(shown).lay_out_as(&LayoutInputs::of(read))
+            })
+    }
+
+    /// The history moved: the commits in view stay where they are in it, under the ones that come.
+    pub(super) fn hold_the_view(
+        &mut self,
+        new: &RepoState,
+        layout: Option<&crate::graph::full_layout::FullLayout>,
+    ) {
+        let Some(shown) = self.repo_state.as_ref() else {
+            return;
+        };
+        #[cfg(test)]
+        if crate::graph_faults::has(crate::graph_faults::Fault::ViewPushed) {
+            return;
+        }
+        let same_view =
+            ctrlgit_core::repo::same_graph(shown, new) && !super::found::shows_the_found(new);
+        if !same_view {
+            return;
+        }
+        // Laid out by the refresh's thread, but for a layout that failed.
+        let made;
+        let index = match layout.filter(|layout| layout.is_of(new)) {
+            Some(layout) => &layout.hash_to_idx,
+            None => {
+                made = FullLayout::index_of(&new.rows);
+                &made
+            }
+        };
+        // On its way to a commit chosen since this was asked, which is past the rows read: gone to as one
+        // that is not loaded.
+        let chosen = self.selected_hashes.iter().next();
+        let past_the_rows = |hash: &&String| {
+            self.graph_state.target_scroll_y.is_some()
+                && self.selected_hashes.len() == 1
+                && new.has_more
+                && !index.contains_key(*hash)
+                && shown.rows.iter().any(|row| row.hash == **hash)
+        };
+        if let Some(hash) = chosen.filter(past_the_rows) {
+            self.graph_place.once_shown = Some(hash.clone());
+        }
+        self.graph_state
+            .hold_the_view(shown, new, |hash| index.get(hash).copied());
+    }
+
+    /// The commits of the graph, for a refresh not to read them again: those a search has put aside
+    /// too. A copy costs the same however many they are.
+    fn commits_at_hand(&self) -> Shown {
+        let Some(repo) = (self.repo_state.as_ref()).filter(|repo| repo.root == self.repo_root)
+        else {
+            return Shown::default();
+        };
+        if super::found::shows_the_found(repo) {
+            let aside = self.graph_funnel.aside.as_ref();
+            return aside.map_or_else(Shown::default, |graph| Shown {
+                rows: graph.rows.clone(),
+                has_more: graph.has_more,
+                history: graph.history.clone(),
+            });
+        }
+        Shown {
+            rows: repo.rows.clone(),
+            has_more: repo.has_more,
+            history: repo.history.clone(),
+        }
     }
 
     /// Loads `count` more commits into the graph: the history continues where its rows end,
@@ -597,7 +732,7 @@ impl CtrlGitApp {
                     cut_short,
                 } => {
                     let searched = repo.rows.len();
-                    repo.rows.extend(rows);
+                    repo.rows.append(rows);
                     let loaded = repo.rows.len();
                     #[cfg(test)]
                     crate::test_trace::note(
@@ -610,6 +745,7 @@ impl CtrlGitApp {
                     repo.has_more = has_more;
                     repo.history = cursor;
                     if let Some(unread) = cut_short {
+                        repo.rows.cut_short();
                         repo.unread.retain(|known| known.part != RepoPart::History);
                         repo.unread.push(unread);
                     }
@@ -918,42 +1054,254 @@ pub(super) struct AskedOfTheRefresh {
     /// The commit whose details are shown, and what *Find* looks for ([`read_ahead`]).
     pub shown: Option<String>,
     pub search: Option<String>,
+    /// What need not be read again, and what the graph was drawn from, with the `.mailmap` its search
+    /// goes by, when all of it was.
+    pub at_hand: Shown,
+    pub drawn: Option<(LayoutInputs, u64)>,
+    /// Asked by the user: from the disk, not from what was read of it before.
+    pub from_nothing: bool,
+    /// Where the view is and where it is going: as many rows are read as it takes to be there.
+    pub in_view: InView,
+}
+
+/// The rows the view was over when a refresh was asked for, and the places in them it goes on from.
+#[derive(Default)]
+pub(super) struct InView {
+    pub rows: Rows,
+    pub places: Vec<PlaceKept>,
+}
+
+/// One of them, looked for in the rows read.
+struct PlaceSought<'a> {
+    /// How far under the place each of its commits is.
+    commits: HashMap<&'a str, usize>,
+    rows_under_it: f32,
+    /// The first of them that is there: how far under the place it was, and its row.
+    found: Option<(usize, usize)>,
+}
+
+impl<'a> PlaceSought<'a> {
+    fn of(in_view: &'a InView) -> Vec<Self> {
+        let sought = |place: &PlaceKept| {
+            let below = in_view.rows.iter().skip(place.row).take(HELD_BY);
+            let commits = below.enumerate().map(|(past, row)| (&*row.hash, past));
+            Self {
+                commits: commits.collect(),
+                rows_under_it: place.rows_under_it,
+                found: None,
+            }
+        };
+        in_view.places.iter().map(sought).collect()
+    }
+
+    /// Looks for it in `rows`, the first of them being the row `at`.
+    fn look_in(&mut self, rows: &[Arc<Row>], at: usize) {
+        for (row, commit) in rows.iter().enumerate() {
+            if matches!(self.found, Some((0, _))) {
+                return;
+            }
+            if let Some(&past) = self.commits.get(&*commit.hash)
+                && self.found.is_none_or(|(before, _)| past < before)
+            {
+                self.found = Some((past, at + row));
+            }
+        }
+    }
+
+    /// Whether the view can be there over `now`, with rows down to its lower edge.
+    fn is_in(&self, now: &Shown) -> bool {
+        self.found.is_some_and(|(past, row)| {
+            // The row that says there is more counts too: the view goes down to it.
+            let under = (now.rows.len() + past + 1) as f32 - row as f32;
+            !now.has_more || under >= self.rows_under_it - 0.01
+        })
+    }
+}
+
+/// More commits came than there were rows under the view: those it is on are past the rows read, or too
+/// near their end for the view to be there, and it would be left over others. The next ones are read
+/// until it can, as far as the graph goes to a commit chosen ([`super::graph_jump::reached_rows`]); rows
+/// that bring it to no place are not kept. `whole` reads that many rows from the start, over the commits
+/// it is given, where a page can't be put after them. Whether there are more than were asked for.
+pub(super) fn reach_the_view(
+    root: &str,
+    (state, cursor): (&mut RepoState, &mut RefreshCursor),
+    in_view: &InView,
+    whole: &dyn Fn(usize, &Shown) -> Option<(RefreshOutcome, RefreshCursor)>,
+) -> bool {
+    let still = state.rows.same_history(&in_view.rows) && state.rows.len() >= in_view.rows.len();
+    if in_view.places.is_empty() || still || super::found::shows_the_found(state) {
+        return false;
+    }
+    let mut places = PlaceSought::of(in_view);
+    let mut look = |rows: &[Arc<Row>], at: usize, now: &Shown| {
+        for place in &mut places {
+            if at == 0 {
+                place.found = None;
+            }
+            place.look_in(rows, at);
+        }
+        places.iter().filter(|place| place.is_in(now)).count()
+    };
+    let mut now = Shown {
+        rows: state.rows.clone(),
+        has_more: state.has_more,
+        history: state.history.clone(),
+    };
+    let first_read = now.rows.len();
+    let most = first_read + super::graph_jump::reached_rows();
+    let mut there = look(&state.rows, 0, &now);
+    // The whole read `now` goes on from, and both as they were when a place was last found: the other
+    // one may be of commits that are gone.
+    let mut again: Option<Rc<(RepoState, RefreshCursor)>> = None;
+    let mut kept = None;
+    while there < in_view.places.len() && now.has_more && now.rows.len() < most {
+        let Some(from) = now.history.take() else {
+            break;
+        };
+        let had = now.rows.len();
+        // Twice what was read on, not twice the rows: a few are missing most of the times.
+        let more = (had - first_read).max(MORE_COMMITS_PAGE).min(most - had);
+        let found = match load_more_history(root, from.clone(), more) {
+            HistoryPage::More {
+                rows,
+                has_more,
+                cursor,
+                cut_short: None,
+            } => {
+                (now.has_more, now.history) = (has_more, cursor);
+                now.rows.append(rows);
+                look(&now.rows[had..], had, &now)
+            }
+            HistoryPage::More { .. } => break,
+            HistoryPage::Reload => {
+                now.history = Some(from);
+                let Some((RefreshOutcome::Full(read), read_at)) = whole(had + more, &now) else {
+                    break;
+                };
+                if read.unread(RepoPart::History).is_some() || read.rows.len() <= had {
+                    break;
+                }
+                now = Shown {
+                    rows: read.rows.clone(),
+                    has_more: read.has_more,
+                    history: read.history.clone(),
+                };
+                again = Some(Rc::new((*read, read_at)));
+                look(&now.rows, 0, &now)
+            }
+        };
+        if found > there {
+            there = found;
+            kept = Some((now.clone(), again.clone()));
+        }
+    }
+    drop(again);
+    let Some((now, again)) = kept else {
+        return false;
+    };
+    if let Some(again) = again {
+        (*state, *cursor) = Rc::try_unwrap(again).unwrap_or_else(|again| (*again).clone());
+    }
+    (state.rows, state.has_more, state.history) = (now.rows, now.has_more, now.history);
+    true
+}
+
+/// The reads the user asked for (*Refresh*), which take nothing from the commits at hand: what is
+/// damaged since would stay hidden. One is due until a full read begun after it was asked is shown.
+#[derive(Default)]
+pub struct ReadsFromNothing {
+    asked: u64,
+    under_way: u64,
+    done: u64,
+    /// The one of them that is an open timed by the *Performance Report*.
+    as_opened: u64,
+}
+
+impl ReadsFromNothing {
+    fn is_due(&self) -> bool {
+        self.asked > self.done
+    }
+
+    fn is_an_open(&self) -> bool {
+        self.is_due() && self.as_opened == self.asked
+    }
+
+    /// The full read under way is shown.
+    pub(super) fn read(&mut self) {
+        self.done = self.under_way;
+    }
+
+    /// Another repository, read from nothing.
+    pub(super) fn forget(&mut self) {
+        self.done = self.asked;
+        self.under_way = self.asked;
+    }
 }
 
 impl AskedOfTheRefresh {
-    pub fn read(self, root: &str) -> (Option<(RefreshOutcome, RefreshCursor)>, RefreshAhead) {
+    #[cfg_attr(not(test), allow(unused_mut))]
+    pub fn read(mut self, root: &str) -> (Option<(RefreshOutcome, RefreshCursor)>, RefreshAhead) {
         // A panic still answers (as a failed refresh): otherwise `is_refreshing` would stay set
         // and the app would never refresh again.
         let mut refused = None;
-        let res = repo_work::run_caught(|| {
-            refresh_repo_state(
+        if self.from_nothing {
+            ctrlgit_core::git::inproc::read_from_the_disk(root);
+        }
+        #[cfg(test)]
+        crate::graph_faults::spoil_what_is_at_hand(&mut self.at_hand);
+        let read = |limit: usize, cursor: Option<&RefreshCursor>, at_hand: &Shown| {
+            refresh_what_is_shown(
                 root,
-                self.limit,
+                limit,
                 self.filter.as_ref(),
                 self.scope.as_ref(),
                 &self.config,
-                self.cursor.as_ref(),
+                cursor,
+                at_hand,
             )
-        })
-        .ok()
-        .and_then(|read| match read {
-            Ok(read) => Some(read),
-            Err(ctrlgit_core::AppError::Refused(why)) => {
-                refused = Some(why);
-                None
-            }
-            Err(error) => {
-                refused = Some(format!("Failed to refresh repository: {error}"));
-                None
-            }
-        });
+        };
+        let res = repo_work::run_caught(|| read(self.limit, self.cursor.as_ref(), &self.at_hand))
+            .ok()
+            .and_then(|read| match read {
+                Ok(read) => Some(read),
+                Err(ctrlgit_core::AppError::Refused(why)) => {
+                    refused = Some(why);
+                    None
+                }
+                Err(error) => {
+                    refused = Some(format!("Failed to refresh repository: {error}"));
+                    None
+                }
+            });
+        let mut res = res;
+        let reached_the_view = match &mut res {
+            Some((RefreshOutcome::Full(state), cursor)) => repo_work::run_caught(|| {
+                let whole = |limit: usize, at_hand: &Shown| read(limit, None, at_hand).ok();
+                reach_the_view(root, (state, cursor), &self.in_view, &whole)
+            })
+            .unwrap_or(false),
+            _ => false,
+        };
         #[cfg(test)]
         let res = {
-            let mut res = res;
-            crate::graph_faults::spoil_the_rows(&mut res);
+            crate::graph_faults::spoil_the_rows(&mut res, &self.at_hand, self.limit);
             res
         };
-        let mut ahead = read_ahead(&res, self.shown.as_deref(), self.search.as_deref());
+        let same_rows = match (&res, &self.drawn) {
+            (Some((RefreshOutcome::Full(state), _)), Some((drawn, mailmap))) => {
+                state.rows.same_history(&self.at_hand.rows)
+                    && state.mailmap.stamp() == *mailmap
+                    && drawn.lay_out_as(&LayoutInputs::of(state))
+            }
+            _ => false,
+        };
+        let mut ahead = match same_rows {
+            true => RefreshAhead::default(),
+            false => read_ahead(&res, self.shown.as_deref(), self.search.as_deref()),
+        };
+        ahead.same_rows = same_rows;
+        ahead.reached_the_view = reached_the_view;
         ahead.refused = refused;
         (res, ahead)
     }
@@ -982,6 +1330,12 @@ pub(super) fn lay_out_page(
 pub struct RefreshAhead {
     /// Why the repository could not be read, when CtrlGit itself refused to (its `.git` is gone).
     pub refused: Option<String>,
+    /// The rows are those drawn, and nothing their lines depend on changed: all that was made of them
+    /// stays, and nothing is made again.
+    pub same_rows: bool,
+    /// More rows than were asked for were read, for the commits in view to be among them: the next
+    /// reads are of as many.
+    pub reached_the_view: bool,
     /// The graph's rows laid out: the canvas takes this layout instead of laying out every row
     /// on the UI thread, and draws the old rows with theirs until it comes. `None`, and the
     /// canvas lays out itself, when the history was not read again or laying it out failed.
@@ -1010,7 +1364,6 @@ pub(super) fn read_ahead(
     let Some((RefreshOutcome::Full(state), _)) = res else {
         return RefreshAhead::default();
     };
-    use crate::graph::full_layout::{FullLayout, LayoutInputs};
     let state: &RepoState = state;
     // The rows' index first: the walk looks commits up in it while the rows are laid out,
     // instead of building a map of every row of its own beside the old and new rows.
@@ -1072,6 +1425,8 @@ pub(super) fn read_ahead(
     });
     RefreshAhead {
         refused: None,
+        same_rows: false,
+        reached_the_view: false,
         layout,
         on_head,
         search,
@@ -1103,6 +1458,18 @@ pub(super) struct FollowFrom {
     /// it left selected: stashes dropped together go one at a time, and the selection goes to the
     /// row in the place of the first, not of the last one read.
     place: Option<(HashSet<String>, Place)>,
+}
+
+/// Which of `hashes` are in `rows`, looked through once however many they are.
+fn rows_among<'a>(rows: &[Arc<Row>], hashes: &'a HashSet<String>) -> HashSet<&'a str> {
+    let mut found = HashSet::new();
+    for row in rows {
+        if found.len() == hashes.len() {
+            break;
+        }
+        found.extend(hashes.get(&row.hash).map(String::as_str));
+    }
+    found
 }
 
 /// Where commits gone from the selection were: the first of their rows, and for the stashes the
@@ -1210,6 +1577,7 @@ fn new_versions(olds: &[(&RepoState, bool)], new: &RepoState, gone: &[String]) -
             old.rows
                 .iter()
                 .filter(|row| !listed.contains(row.hash.as_str()))
+                .map(|row| &**row)
                 .collect()
         })
         .collect();
@@ -1235,6 +1603,7 @@ fn new_versions(olds: &[(&RepoState, bool)], new: &RepoState, gone: &[String]) -
                     .rows
                     .iter()
                     .filter(|row| alike(row) && position(&row.hash).is_none())
+                    .map(|row| &**row)
                     .collect();
                 if before.len() > 1
                     && before.len() == now.len()
@@ -1284,8 +1653,8 @@ mod tests {
         super::replacements(&[(old, false)], new, gone, others, Place::of(old, gone)).0
     }
 
-    fn row(hash: &str, parents: &[&str]) -> Row {
-        Row {
+    fn row(hash: &str, parents: &[&str]) -> Arc<Row> {
+        Arc::new(Row {
             hash: hash.to_string(),
             parents: parents.iter().map(|p| p.to_string()).collect(),
             author: "".into(),
@@ -1293,7 +1662,8 @@ mod tests {
             date: 0,
             subject: String::new(),
             description: String::new(),
-        }
+            walked_at: Default::default(),
+        })
     }
 
     /// Two commits of the same subject and second, the first replayed before a rebase stopped (it
@@ -1304,9 +1674,11 @@ mod tests {
         let state = |hashes: &[&str]| RepoState {
             rows: hashes
                 .iter()
-                .map(|hash| Row {
-                    date: i64::from(["onto", "later", "base"].contains(hash)),
-                    ..row(hash, &[])
+                .map(|hash| {
+                    Arc::new(Row {
+                        date: i64::from(["onto", "later", "base"].contains(hash)),
+                        ..(*row(hash, &[])).clone()
+                    })
                 })
                 .collect(),
             ..RepoState::default()
@@ -1329,11 +1701,12 @@ mod tests {
                 row("c", &["b"]),
                 row("d", &["a"]),
                 row("b", &["a", "x"]),
-                Row {
+                Arc::new(Row {
                     subject: "a".to_string(),
-                    ..row("a", &[])
-                },
-            ],
+                    ..(*row("a", &[])).clone()
+                }),
+            ]
+            .into(),
             head: Some("c".into()),
             branch: Some("main".into()),
             ..RepoState::default()
@@ -1405,11 +1778,13 @@ mod tests {
     /// in its place in the list (docs/reviews/PIANO_UI_2026-11-17.md, point 16).
     #[test]
     fn a_vanished_selection_goes_to_the_new_version_or_to_the_row_in_its_place() {
-        let dated = |hash: &str, date: i64| Row {
-            author: "Ada".into(),
-            email: "ada@example.invalid".into(),
-            date,
-            ..row(hash, &[])
+        let dated = |hash: &str, date: i64| {
+            Arc::new(Row {
+                author: "Ada".into(),
+                email: "ada@example.invalid".into(),
+                date,
+                ..(*row(hash, &[])).clone()
+            })
         };
         let stash = |hash: &str| ctrlgit_core::types::Stash {
             r#ref: String::new(),
@@ -1419,8 +1794,8 @@ mod tests {
             message: String::new(),
             date: 0,
         };
-        let state = |rows: Vec<Row>, stashes: Vec<&str>| RepoState {
-            rows,
+        let state = |rows: Vec<Arc<Row>>, stashes: Vec<&str>| RepoState {
+            rows: rows.into(),
             stashes: stashes.into_iter().map(stash).collect(),
             ..RepoState::default()
         };
@@ -1479,9 +1854,9 @@ mod tests {
 
         // `t`, a stash the graph does not show, dropped: the stash after it in the list, none
         // when it was the last.
-        let listed = state(old.rows.clone(), vec!["s", "u"]);
+        let listed = state(old.rows.to_vec(), vec!["s", "u"]);
         assert_eq!(replacements(&old, &listed, &gone(&["t"]), false), ["u"]);
-        let last = state(old.rows.clone(), vec!["s"]);
+        let last = state(old.rows.to_vec(), vec!["s"]);
         assert!(replacements(&old, &last, &gone(&["t"]), false).is_empty());
     }
 
@@ -1491,7 +1866,7 @@ mod tests {
     #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
     fn graph_select_commit__a_place_kept_from_a_read_in_the_middle_wins_when_it_is_higher() {
         let state = |stashes: &[&str]| RepoState {
-            rows: vec![row("b", &["a"]), row("a", &[])],
+            rows: vec![row("b", &["a"]), row("a", &[])].into(),
             stashes: stashes
                 .iter()
                 .map(|hash| ctrlgit_core::types::Stash {
@@ -1528,13 +1903,15 @@ mod tests {
     /// A reword in the same second still finds its commit under its new subject.
     #[test]
     fn a_drop_of_commits_made_in_the_same_second_selects_the_row_in_their_place() {
-        let at = |hash: &str, subject: &str| Row {
-            subject: subject.into(),
-            date: 7,
-            ..row(hash, &[])
+        let at = |hash: &str, subject: &str| {
+            Arc::new(Row {
+                subject: subject.into(),
+                date: 7,
+                ..(*row(hash, &[])).clone()
+            })
         };
-        let state = |rows: Vec<Row>| RepoState {
-            rows,
+        let state = |rows: Vec<Arc<Row>>| RepoState {
+            rows: rows.into(),
             ..RepoState::default()
         };
         let gone = |hashes: &[&str]| hashes.iter().map(|h| h.to_string()).collect::<Vec<_>>();

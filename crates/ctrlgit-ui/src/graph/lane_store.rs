@@ -628,6 +628,7 @@ mod tests {
     use crate::graph::lanes::{GraphLanes, LaneOptions};
     use ctrlgit_core::types::Row;
     use std::collections::HashSet;
+    use std::sync::Arc;
 
     struct Rng(u64);
     impl Rng {
@@ -639,8 +640,8 @@ mod tests {
         }
     }
 
-    fn row(hash: String, parents: Vec<String>) -> Row {
-        Row {
+    fn row(hash: String, parents: Vec<String>) -> Arc<Row> {
+        Arc::new(Row {
             hash,
             parents,
             author: "".into(),
@@ -648,11 +649,12 @@ mod tests {
             date: 0,
             subject: String::new(),
             description: String::new(),
-        }
+            walked_at: Default::default(),
+        })
     }
 
     /// A history of `n` commits: up to 4 parents, most near, some far, some not loaded.
-    fn random_rows(rng: &mut Rng, n: usize) -> Vec<Row> {
+    fn random_rows(rng: &mut Rng, n: usize) -> Vec<Arc<Row>> {
         (0..n)
             .map(|i| {
                 let count = match rng.below(20) {

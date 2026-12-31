@@ -973,15 +973,43 @@ impl CtrlGitApp {
                     if state.has_more
                         && self.refresh_limit < self.commit_limit
                         && state.rows.len() < self.commit_limit
-                        && !super::found::shows_the_found(&state) =>
+                        && !super::found::shows_the_found(&state)
+                        && !self.keeps_the_graph(&state, &ahead) =>
                 {
                     // More rows are asked for since it started: a page that came meanwhile, whose
                     // rows it would take away.
                     self.pending_full_refresh = true;
                     continue;
                 }
+                Some((RefreshOutcome::Full(state), _))
+                    if ahead.same_rows && !self.keeps_the_graph(&state, &ahead) =>
+                {
+                    // Nothing was made of rows the graph had then and has no more.
+                    self.pending_full_refresh = true;
+                    continue;
+                }
                 Some((RefreshOutcome::Full(mut state), cursor)) => {
                     self.refresh_cursor = Some(cursor);
+                    // With the funnel on it reads no commit: the graph's are, once it is closed.
+                    if !super::found::shows_the_found(&state) {
+                        self.reads_from_nothing.read();
+                        if ahead.reached_the_view {
+                            self.commit_limit = self.commit_limit.max(state.rows.len());
+                        }
+                    }
+                    let keeps_the_graph = self.keeps_the_graph(&state, &ahead);
+                    let shown = self.repo_state.as_mut();
+                    let shown = shown.filter(|shown| shown.rows.same_history(&state.rows));
+                    let same_history = shown.is_some();
+                    let same_names = (shown.as_ref())
+                        .is_some_and(|shown| shown.mailmap.stamp() == state.mailmap.stamp());
+                    if let Some(shown) = shown {
+                        // With the pages that came since, and the one on its way: it goes on from the
+                        // same commit.
+                        state.rows = shown.rows.clone();
+                        state.has_more = shown.has_more;
+                        state.history = shown.history.take();
+                    }
                     #[cfg(test)]
                     if self.spoil_a_full_read(&mut state) {
                         self.refresh_cursor = None;
@@ -994,13 +1022,20 @@ impl CtrlGitApp {
                     let same_rows = self.keep_what_is_shown(&mut state) && !put_back;
                     // With the funnel on the commits shown stay, and follow the history apart.
                     let same_rows = same_rows
+                        || keeps_the_graph
                         || (super::found::shows_the_found(&state) && self.repo_state.is_some());
                     // The list of changes shown is the disk as this read found it.
                     if state.unread(RepoPart::Changes).is_none() {
                         self.working_read_at = Some(self.refresh_started_at);
                     }
                     // Kept from what is shown, with the layout and the answers found over them.
+                    if keeps_the_graph {
+                        self.graph_state.names_read_again();
+                    }
                     if !same_rows {
+                        if !same_history {
+                            self.hold_the_view(&state, ahead.layout.as_ref());
+                        }
                         // New rows can match the old ones in count, first commit and HEAD while
                         // holding other commits, which the graph's own cache keys would miss.
                         // Laid out with these rows on the refresh's thread: taken when they are
@@ -1013,7 +1048,11 @@ impl CtrlGitApp {
                             self.graph_state.invalidate_cache();
                             self.graph_state.layout_ahead = ahead.layout;
                         }
-                        self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
+                        // The rows are others, or found by other names: the page on its way to the same
+                        // ones is still theirs.
+                        if !same_history || !same_names {
+                            self.graph_rows_epoch = self.graph_rows_epoch.wrapping_add(1);
+                        }
                         // Found over these rows on the refresh's thread: the details panel's answer
                         // for the commit it showed, if it still shows it.
                         if let Some((hash, head, answer)) = ahead.on_head {

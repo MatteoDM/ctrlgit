@@ -832,9 +832,10 @@ impl CtrlGitApp {
             }
         }
         let none = Mailmap::default();
-        let (rows, mailmap) = self.repo_state.as_ref().map_or((&[][..], &none), |repo| {
-            (repo.rows.as_slice(), &repo.mailmap)
-        });
+        let (rows, mailmap) = self
+            .repo_state
+            .as_ref()
+            .map_or((&[][..], &none), |repo| (&repo.rows[..], &repo.mailmap));
         let Some((query, asked)) = self.graph_search_question() else {
             self.graph_search_hits.clear();
             self.graph_search_current = None;
@@ -1242,7 +1243,7 @@ fn refs_stamp(repo: &RepoState) -> u64 {
 /// The hashes of `rows` `query` finds, in graph order.
 pub(super) fn search_rows(
     query: &CommitSearchQuery,
-    rows: &[Row],
+    rows: &[Arc<Row>],
     mailmap: &Mailmap,
 ) -> Vec<String> {
     query

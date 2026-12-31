@@ -684,13 +684,12 @@ Tra parentesi, i client che ce l'hanno.
      - su Linux il processo tiene per sé parte della memoria usata cercando (circa 100–170 MB in più a 300 000 commit), anche se l'app l'ha
        liberata. **Fatto quando** dopo la ricerca torna al sistema, o una misura su Windows dice che lì non succede e resta così. **S**;
      - `↑` dal primo trovato va all'ultimo **elencato**, non all'ultimo trovato. **Fatto quando** ci va, o lo dice. **S**;
-     - **nella 0.37, con il passo 4** (Matteo, 31/12/2026): un commit cercato dal suo **codice** nell'imbuto arriva quando la ricerca passa da lì: 9 s sul kernel (31/12/2026), mentre git lo
-       trova subito. **Fatto quando** il commit che il codice nomina, se è nel grafo, è il primo trovato entro 0,1 s, e il conteggio è lo
-       stesso. **S**;
-     - **nella 0.37, con il passo 4** (Matteo, 31/12/2026): il menu di un commit trovato, vecchio e non caricato, offre *Fast-forward '<ramo>' to this commit* anche quando il ramo lo ha già
-       (`GraphState::is_ancestor` non lo sa): non farebbe niente. **Fatto quando** non lo offre. **S**;
-     - un salto vicino (fino a 50 000 righe) carica le righe sopra, e da lì ogni azione costa di più (0,4 s a 50 000, misura
-       dell'analisi). **Fatto quando**, dopo il passo 4, la soglia è rivista con la misura nuova. **S**.
+     - ✅ un commit cercato dal suo **codice** è il primo trovato, subito e con lo stesso conteggio: con il passo 4 (31/12/2026), 8–9 ms sul
+       kernel, dove arrivava dopo 9 s;
+     - ✅ il menu di un commit trovato e non caricato non offre un *Fast-forward* che non farebbe niente: con il passo 4 (31/12/2026);
+     - ✅ la **soglia del salto vicino** (fino a 50 000 righe) è rivista con le misure del passo 4 (31/12/2026) e **resta**: a 51 419 righe uno
+       stage costa 0,03 s (era 0,4), un commit 0,15 s (era 0,4), caricarle tutte 0,4 s. Più in là ogni commit costerebbe di nuovo: 1,5 s a
+       300 000 righe.
   3. ✅ **La prova sul grafo mostrato** (condizione obbligatoria, decisa da Matteo il 23/12/2026: i passi 4, 5 e 6 non si uniscono
      se trova anche un solo grafo sbagliato, su Linux o su Windows, e ognuno mostra che la prova si accorge del suo guasto tipico):
      fatta il 31/12/2026 ([studio](reviews/STUDIO_PROVA_GRAFO_0.37.md), con i numeri e che cosa non copre). È in
@@ -710,30 +709,19 @@ Tra parentesi, i client che ce l'hanno.
      - la cartella di un altro worktree cancellata a mano si vede (`missing`) solo alla prima lettura intera o con F5, come prima. **Fatto
        quando** l'aggiornamento periodico la nota senza guardare la cartella sul thread di ogni giro: su un disco staccato quello
        sguardo può restare fermo. **S**.
-  4. **L'aggiornamento che riusa le righe** (M + M; dopo il passo 3; in più commit: il tipo delle righe, la storia ferma, il
-     riuso). Un aggiornamento completo non rilegge i commit che ha già e non ne tiene due copie; quando la storia non si è
-     mossa tiene righe e linee come sono. Nel prototipo, a 300 000 righe: dopo un commit e alla prima azione dopo aver
-     scorso 3,1 → 1,5 s, dal secondo stage in poi 3,1 → 0,06 s, memoria 560–610 → 283–332 MB. D21 e D26 sono
-     già corretti (passo 3). **Rischi**: si riusano righe date da
-     git, che ne riscrive i genitori, e mancano commit (senza la protezione la prova dà 456 grafi sbagliati su 1 084); dopo
-     uno stage la selezione salta; 25 punti in silenzio. **Fatto quando** la prova intera non trova grafi sbagliati su Linux
-     e su Windows, e fallisce se si riusano le righe di git o se si tengono linee vecchie; e, con un test ciascuno:
-     - uno stage, anche durante un rebase fermo, tiene la selezione, e dopo *Continue* la selezione segue il commit;
-     - **F5** (*Refresh Repository*) rilegge tutto anche a storia ferma;
-     - in un repository ***reftable*** un commit fatto da CtrlGit e uno fatto nel terminale compaiono senza F5 (l'impronta di
-       oggi non guarda `reftable/`);
-     - il ***Performance Report*** misura un'apertura letta davvero, non le righe tenute;
-     - **lasciata una scheda** oltre la prima pagina, anche con una lettura in corso, le sue righe non restano in memoria
-       (quella ferma alla prima pagina resta pronta, come oggi), e il tetto di ciò che si tiene conta i testi e non solo i
-       puntatori;
-     - *File precedente / seguente* non copia più tutte le righe sul thread della finestra (`app.rs` clona tutto `RepoState`:
-       basta `working`);
-     - **la vista non scivola**: con il grafo scorso in basso, i commit nuovi che arrivano in cima non spostano le righe che si guardano
-       (oggi scendono di altrettante righe; l'elenco dell'imbuto resta già fermo). Visto nella finestra vera il
-       31/12/2026; Matteo lo vuole nella 0.37;
-     - *misura*, con 300 359 commit caricati: dal secondo stage entro 0,15 s su Linux e 0,25 su Windows; la prima azione dopo
-       aver scorso e un commit entro 1,8 e 2,1 s; memoria dopo un commit entro 350 MB. Con la sola prima pagina uno stage e un
-       commit non superano di oltre il 20 % i tempi di oggi (8 e 11–23 ms).
+  4. ✅ **L'aggiornamento che riusa le righe**: fatta il 31/12/2026 ([studio](reviews/STUDIO_RIUSO_RIGHE_0.37.md), con *com'è
+     andata*, le misure e che cosa ha trovato il contro-revisore). Uno stage tiene righe e linee come sono; un commit, un fetch o un checkout
+     leggono solo ciò che è arrivato; la vista resta sui commit che si guardano. A 300 360 righe, su Linux e su Windows: uno stage 3,1–3,3 → 0,05 s
+     e 3,8–3,9 → 0,08; un commit 3,1–3,3 → 1,5–1,6 s e 3,7–3,9 → 1,7–1,8; memoria dopo un commit 509–559 → 259–310 MB e 502–599 → 256–305. Con la sola prima
+     pagina niente è più lento. La prova del grafo: 0 grafi sbagliati su Linux (1 080 storie, 960 con semi nuovi) e su Windows (120 storie). I quattro guasti tipici del passo sono in
+     `graph_faults.rs`, e la prova li vede.
+     Per il passo 5: la prova conta ancora circa 1 690 volte in cui tutte le linee sono rifatte sul thread della finestra (120 storie), e la
+     prima modifica ferma la finestra come prima (1,1 s a 300 000 righe, 15 s sul kernel). Per il passo 6: circa 180 pagine disposte su quel thread.
+     Resta:
+     - sul **kernel intero** (1 510 634 commit caricati) un commit costa ancora 18 s, da 36: quasi tutto è disporre le linee, su un thread a
+       parte. **Fatto quando** le linee si rifanno solo dove cambiano, o è scritto qui che arriva con l'ordine calcolato (opzione 4 dell'analisi,
+       dopo la 1.0). **M**;
+     - un commit **rovinato sul disco** dopo che le sue righe sono state lette si vede solo con *F5*: accettato nello studio, *F5* lo dice.
   5. **La finestra ferma alla prima modifica** (S; dopo il passo 4). Oggi, quando la riga delle modifiche compare o sparisce
      in un aggiornamento leggero, `update_cache` (`graph/canvas.rs`) rifà tutte le linee sul thread della finestra: 64 ms a
      50 000 righe, **1,1 s a 300 000, 15 s sul kernel** (misurato). Le linee si rifanno sul thread dell'aggiornamento. Da
@@ -1751,7 +1739,8 @@ Repository enormi (dal piano Bitbucket, PR e repository enormi):
   `app/repo_tabs.rs` tiene solo le schede ferme alla prima pagina: al ritorno sulle altre si rilegge tutto, 3,1 s a 300 000
   righe (letto; tempo misurato sull'aggiornamento). Matteo scende spesso molto in basso. **Fatto quando** tornare su una scheda
   dove si è scorso non rilegge la storia, e 16 schede grandi stanno sotto un tetto di memoria deciso con la misura.
-  Cambia il criterio del passo 4 sulla scheda lasciata: il suo test va aggiornato qui. **S–M**.
+  Cambia il criterio del passo 4 sulla scheda lasciata: va aggiornato qui il suo test,
+  `repo_switch_tab__e2e_a_repository_left_deep_down_keeps_no_commit_in_memory`. **S–M**.
 - [ ] **Difetti trovati leggendo il codice del grafo** (23/12/2026, [inventario](reviews/ANALISI_F1_F6_dati/inventario.md),
   parte (e), con file e riga; letti, non riprodotti nell'app salvo dove è scritto). Qui quelli che nessun passo della storia
   lunga tocca, dal più utile; gli altri sono nei passi della voce *La storia lunga*. **S** ciascuno. Le quattro schede che

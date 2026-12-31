@@ -8,12 +8,15 @@
 
 use super::commit_text::{CommitText, texts_from_git};
 use super::inproc::{InprocResult, err, lossy, open, require_enabled};
+use super::inproc_cache::Counts;
 use super::inproc_walk::{Between, Skews, sorted_as};
-use crate::types::Commit;
+use crate::rows::{Known, WalkedAt};
+use crate::types::{Commit, Row};
 use gix::bstr::{BStr, ByteSlice};
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::sync::Arc;
 
 /// Where `git log` starts, in the order of its arguments.
 #[derive(Debug, Clone, Copy)]
@@ -58,6 +61,14 @@ pub struct LogWalk {
     missing: Vec<gix::ObjectId>,
     /// Where the dates of the commits given go backwards.
     pub(crate) skews: Skews,
+}
+
+/// A commit of the walk ([`LogWalk::next_given`]).
+pub(crate) enum Given {
+    /// One it had at hand, as it was.
+    Known(Arc<Row>),
+    /// One read from its object, or by git.
+    Read(Commit, WalkedAt),
 }
 
 impl LogWalk {
@@ -113,7 +124,7 @@ impl LogWalk {
             ..Self::default()
         };
         for id in starts {
-            walk.push(&repo, id, None)?;
+            walk.push(&repo, id, None, &Known::default())?;
         }
         Ok(walk)
     }
@@ -128,7 +139,7 @@ impl LogWalk {
         };
         for commit in commits {
             let id = gix::ObjectId::from_hex(commit.as_bytes()).map_err(err)?;
-            walk.push_or_note(&repo, id, None)?;
+            walk.push_or_note(&repo, id, None, &Known::default())?;
         }
         Ok(walk)
     }
@@ -152,7 +163,7 @@ impl LogWalk {
             let data = commit.detach().data;
             commits.push((id, data));
             for parent in parents {
-                self.push_or_note(repo, parent, Some(date))?;
+                self.push_or_note(repo, parent, Some(date), &Known::default())?;
             }
         }
         Ok(())
@@ -182,8 +193,9 @@ impl LogWalk {
         repo: &gix::Repository,
         id: gix::ObjectId,
         child: Option<i64>,
+        known: &Known,
     ) -> InprocResult<()> {
-        let Err(error) = self.push(repo, id, child) else {
+        let Err(error) = self.push(repo, id, child, known) else {
             return Ok(());
         };
         // In a partial clone git would download it.
@@ -203,6 +215,22 @@ impl LogWalk {
     /// The next `count` commits of the walk, fewer at its end. After an error the walk is
     /// left part way through a commit and must not be used again.
     pub fn next(&mut self, root: &str, count: usize) -> InprocResult<Vec<Commit>> {
+        let given = self.next_given(root, count, &Known::default())?;
+        let read = given.into_iter().filter_map(|given| match given {
+            Given::Read(commit, _) => Some(commit),
+            Given::Known(_) => None,
+        });
+        Ok(read.collect())
+    }
+
+    /// [`Self::next`], the commits of `known` given as they are and the others read: what a commit
+    /// says never changes, and neither do the parents its object has.
+    pub(crate) fn next_given(
+        &mut self,
+        root: &str,
+        count: usize,
+        known: &Known,
+    ) -> InprocResult<Vec<Given>> {
         let repo = open(root)?;
         if !std::mem::take(&mut self.checked) {
             walk_supported(&repo)?;
@@ -216,6 +244,19 @@ impl LogWalk {
                 break;
             };
             self.queued.remove(&id);
+            if let Some((row, _)) = known.get(&id) {
+                let walked = if self.first_parent {
+                    1
+                } else {
+                    row.parents.len()
+                };
+                for parent in row.parents.iter().take(walked) {
+                    let parent = gix::ObjectId::from_hex(parent.as_bytes()).map_err(err)?;
+                    self.push_or_note(&repo, parent, Some(date), known)?;
+                }
+                commits.push(Given::Known(row.clone()));
+                continue;
+            }
             let commit = repo.find_commit(id).map_err(err)?;
             let decoded = commit.decode().map_err(err)?;
             let author = decoded.author().map_err(err)?;
@@ -240,20 +281,25 @@ impl LogWalk {
                 }
                 None => left_to_git.push(commits.len()),
             }
-            commits.push(row);
+            commits.push(Given::Read(row, WalkedAt::at(date)));
             let walked = if self.first_parent { 1 } else { parents.len() };
             for parent in parents.into_iter().take(walked) {
-                self.push_or_note(&repo, parent, Some(date))?;
+                self.push_or_note(&repo, parent, Some(date), known)?;
             }
         }
         if !left_to_git.is_empty() {
-            let ids: Vec<String> = left_to_git
-                .iter()
-                .map(|&at| commits[at].hash.clone())
-                .collect();
+            let mut rows: Vec<&mut Commit> = Vec::with_capacity(left_to_git.len());
+            let mut left_to_git = left_to_git.into_iter().peekable();
+            for (at, given) in commits.iter_mut().enumerate() {
+                if let Given::Read(row, _) = given
+                    && left_to_git.next_if_eq(&at).is_some()
+                {
+                    rows.push(row);
+                }
+            }
+            let ids: Vec<String> = rows.iter().map(|row| row.hash.clone()).collect();
             let mut texts = texts_from_git(root, &ids)?;
-            for at in left_to_git {
-                let row: &mut Commit = &mut commits[at];
+            for row in rows {
                 let text = texts.remove(&row.hash).ok_or("a commit git did not give")?;
                 row.author = text.author;
                 row.email = text.email;
@@ -276,22 +322,32 @@ impl LogWalk {
         repo: &gix::Repository,
         id: gix::ObjectId,
         child: Option<i64>,
+        known: &Known,
     ) -> InprocResult<()> {
-        let Some(commit) = peel_to_commit(repo, id)? else {
-            return Ok(()); // a tag of a tree or blob: not part of the history
-        };
-        let new = self.seen.insert(commit.id);
         // One still in the queue is no newer than the child just taken from it.
-        if !new && self.queued.contains(&commit.id) {
-            return Ok(());
-        }
-        let date = sorted_as(commit.committer().map_err(err)?.seconds());
+        let (id, new, date) = if let Some((_, date)) = known.get(&id) {
+            let new = self.seen.insert(id);
+            if !new && self.queued.contains(&id) {
+                return Ok(());
+            }
+            (id, new, date)
+        } else {
+            let Some(commit) = peel_to_commit(repo, id)? else {
+                return Ok(()); // a tag of a tree or blob: not part of the history
+            };
+            let new = self.seen.insert(commit.id);
+            if !new && self.queued.contains(&commit.id) {
+                return Ok(());
+            }
+            let date = sorted_as(commit.committer().map_err(err)?.seconds());
+            (commit.id, new, date)
+        };
         if let Some(child) = child {
             self.skews.note(child, date);
         }
         if new {
-            self.queue.push((date, Reverse(self.arrival), commit.id));
-            self.queued.insert(commit.id);
+            self.queue.push((date, Reverse(self.arrival), id));
+            self.queued.insert(id);
             self.arrival += 1;
         }
         Ok(())
@@ -607,6 +663,32 @@ pub(crate) fn raw_commits(
         .collect()
 }
 
+/// The commits whose id begins with `start`, and those the tags with such an id are on, by id: what
+/// `git rev-parse --disambiguate=<start>` lists and `git log --no-walk` shows. Files and folders are
+/// passed over.
+pub(crate) fn commits_beginning(root: &str, start: &str) -> InprocResult<Vec<String>> {
+    let repo = open(root)?;
+    nothing_replaced(&repo)?;
+    let digits = start.to_ascii_lowercase();
+    let prefix = gix::hash::Prefix::from_hex(&digits).map_err(err)?;
+    let mut ids = HashSet::new();
+    repo.objects
+        .lookup_prefix(prefix, Some(&mut ids))
+        .map_err(err)?;
+    let mut ids: Vec<gix::ObjectId> = ids.into_iter().collect();
+    ids.sort_unstable();
+    let mut commits: Vec<String> = Vec::new();
+    for id in ids {
+        if let Some(commit) = peel_to_commit(&repo, id)? {
+            let hash = commit.id.to_string();
+            if !commits.contains(&hash) {
+                commits.push(hash);
+            }
+        }
+    }
+    Ok(commits)
+}
+
 /// The commits `tips` reach and none of `hidden` does, objects that are no commit passed over:
 /// [`super::inproc_walk::rev_list_skewed`]. Given up with an error once `stop` is set.
 pub(crate) fn commits_not_in(
@@ -825,6 +907,24 @@ pub fn refs_output(root: &str) -> InprocResult<String> {
     }
     refs.sort_by(|a, b| a.name().as_bstr().cmp(b.name().as_bstr()));
 
+    // Counted once for the two commits: without a commit-graph a branch far from its upstream takes
+    // seconds, and the history waits for them.
+    let mode = super::inproc_cache::read_mode();
+    let cuts = super::gitdir::cuts_of(root);
+    let before = super::inproc_cache::ahead_behind(root, cuts);
+    let mut counted = Counts::new();
+    let mut far = |tip: gix::ObjectId, upstream: gix::ObjectId| -> InprocResult<(usize, usize)> {
+        let both = (tip, upstream);
+        let counts = match before.get(&both).or(counted.get(&both)) {
+            Some(counts) => *counts,
+            None => {
+                BRANCHES_COUNTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                super::inproc_walk::ahead_behind(&repo, tip, upstream)?
+            }
+        };
+        counted.insert(both, counts);
+        Ok(counts)
+    };
     let mut out = String::new();
     for mut reference in refs {
         let name = reference.name().to_owned();
@@ -839,7 +939,7 @@ pub fn refs_output(root: &str) -> InprocResult<String> {
         let (mut upstream, mut remote, mut remote_ref, mut track) =
             (String::new(), String::new(), String::new(), String::new());
         if name.category() == Some(gix::reference::Category::LocalBranch)
-            && let Some(info) = upstream_of(&repo, name.as_ref(), target)?
+            && let Some(info) = upstream_of(&repo, name.as_ref(), target, &mut far)?
         {
             (upstream, remote, remote_ref, track) = info;
         }
@@ -860,7 +960,19 @@ pub fn refs_output(root: &str) -> InprocResult<String> {
             is_head
         ));
     }
+    if counted != *before {
+        super::inproc_cache::put_ahead_behind(root, mode, cuts, counted);
+    }
     Ok(out)
+}
+
+static BRANCHES_COUNTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many branches were counted against their upstream so far, for tests that check a refresh does
+/// not count again what did not move.
+#[doc(hidden)]
+pub fn branches_counted() -> usize {
+    BRANCHES_COUNTED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// `%(upstream)`, `%(upstream:remotename)`, `%(upstream:remoteref)` and `%(upstream:track)` of
@@ -869,6 +981,7 @@ fn upstream_of(
     repo: &gix::Repository,
     branch: &gix::refs::FullNameRef,
     tip: gix::ObjectId,
+    far: &mut dyn FnMut(gix::ObjectId, gix::ObjectId) -> InprocResult<(usize, usize)>,
 ) -> InprocResult<Option<(String, String, String, String)>> {
     use gix::remote::Direction;
     let short = branch.shorten();
@@ -894,7 +1007,7 @@ fn upstream_of(
             // As git counts them (`git rev-list --left-right tip...upstream`), walked as git
             // walks it: gix's walk with hidden tips counted commits the other side has when dates
             // are out of order (code review of 2026-11-25, M27).
-            let (ahead, behind) = super::inproc_walk::ahead_behind(repo, tip, upstream)?;
+            let (ahead, behind) = far(tip, upstream)?;
             match (ahead, behind) {
                 (0, 0) => String::new(),
                 (a, 0) => format!("[ahead {a}]"),

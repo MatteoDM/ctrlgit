@@ -87,6 +87,10 @@ pub struct Row {
     pub date: i64,
     pub subject: String,
     pub description: String,
+    /// The committer's date, of a row the walk in process read from its object: the others are read
+    /// again by every refresh ([`crate::rows`]).
+    #[serde(skip)]
+    pub walked_at: crate::rows::WalkedAt,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -852,7 +856,8 @@ pub struct RepoState {
     pub remotes: Vec<String>,
     #[serde(rename = "remoteDetails", default)]
     pub remote_details: Vec<RemoteDetail>,
-    pub rows: Vec<Row>,
+    /// Shared with the reads before and after: a commit's row is made once.
+    pub rows: crate::rows::Rows,
     #[serde(rename = "hasMore")]
     pub has_more: bool,
     /// Where `rows` end, to load the next ones ([`crate::repo::load_more_history`]); `None`

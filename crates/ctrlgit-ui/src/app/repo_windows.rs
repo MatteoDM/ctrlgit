@@ -363,6 +363,7 @@ impl CtrlGitApp {
             _watcher_handle: _,
             is_refreshing: _,
             refresh_epoch: _,
+            reads_from_nothing: _,
             refresh_started_at: _,
             working_read_at: _,
             follow_from: _,
