@@ -2747,6 +2747,14 @@ Raccolte per sistema; l'ordine della sessione Windows, passo per passo, è nella
 
 Accettati durante le revisioni, con il motivo. Si riaprono se diventano un problema reale.
 
+- **Su Windows un'operazione annullata mentre parte la shell di Git può far fallire quella che le sta accanto** (31/12/2026,
+  difetto di Git per Windows, visto nei test e riprodotto): se un `sh.exe` viene chiuso nei primi istanti e un altro sta
+  partendo, la memoria che condividono resta fatta a metà. L'altro aspetta 15 secondi e finisce con `fatal error - add_item
+  … errno 1`, e così i seguenti, finché ce n'è uno aperto. Nell'app servono due operazioni con hook o editor insieme, e
+  passa da sé; nei test, che annullano di proposito, ne ha fatti cadere 49 su GitHub e 194 sul nodo Windows. I test ora
+  tengono aperta una shell (`tests/common/held_shell.rs`): 0 volte su 1 601, contro 3 su 9 senza. Si riapre se un utente
+  lo vede: l'app potrebbe tenerne aperta una mentre un'operazione è in corso.
+
 - **Su Windows un file aperto dopo il controllo, o un `.exe` del repository in esecuzione, può ancora fermare a metà
   un Hard Reset o un discard** (fase 1c della 0.34, decisione D-E, 16/12/2026): CtrlGit prova ogni file che il
   Cestino o git toccheranno subito prima (un'apertura per file, circa 34 µs l'uno sul nodo Windows) e rifiuta,

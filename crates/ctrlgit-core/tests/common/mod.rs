@@ -13,11 +13,14 @@
 #[path = "../../src/test_isolation.rs"]
 mod isolation;
 
+mod held_shell;
+
 use std::path::PathBuf;
 use std::process::Command;
 
 /// `git`, for a test's fixture: see the module.
 pub fn git() -> Command {
+    held_shell::hold();
     let mut command = Command::new("git");
     isolated(&mut command);
     command

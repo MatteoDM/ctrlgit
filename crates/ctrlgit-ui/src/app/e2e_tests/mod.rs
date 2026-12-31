@@ -60,6 +60,9 @@ macro_rules! run_isolated {
     };
 }
 
+#[path = "../../../../ctrlgit-core/tests/common/held_shell.rs"]
+mod held_shell;
+
 fn run_isolated_in(module: &str, test_name: &str, body: impl FnOnce(&Path)) {
     run_isolated_with(module, test_name, &[], body);
 }
@@ -76,6 +79,7 @@ fn run_isolated_with(
         body(&area);
         return None;
     }
+    held_shell::hold();
 
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1130,12 +1134,20 @@ impl Driver {
     }
 
     /// The same check limited to what appeared since `before` was taken: a menu or dialog
-    /// covers the window on purpose, so only its own texts are compared with each other.
+    /// covers the window on purpose, so only its own texts are compared with each other. A text
+    /// of the status bar that only moved along it is not new: a notification ends by itself, some
+    /// seconds after it came, and the branch's name moves, maybe under a menu that reaches the bar.
     fn overlay_problems(&self, before: &[TextHit]) -> Vec<String> {
+        let bar = self
+            .ctx
+            .data(|data| data.get_temp::<Rect>(super::status_bar::status_bar_rect_id()))
+            .unwrap_or(Rect::NOTHING);
         let is_new = |t: &&TextHit| {
-            !before
-                .iter()
-                .any(|b| b.text == t.text && (b.rect.min - t.rect.min).length() < 1.0)
+            !before.iter().any(|b| {
+                let moved = b.rect.min - t.rect.min;
+                let along_the_bar = bar.contains(b.center) && moved.y.abs() < 1.0;
+                b.text == t.text && (moved.length() < 1.0 || along_the_bar)
+            })
         };
         text_problems(self.texts.iter().filter(is_new), &self.inputs)
     }

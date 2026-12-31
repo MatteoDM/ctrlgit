@@ -21,6 +21,9 @@ pub mod forge;
 pub use forge::*;
 pub mod fuzzy;
 pub mod git;
+#[cfg(test)]
+#[path = "../tests/common/held_shell.rs"]
+mod held_shell;
 pub mod hex_diff;
 pub mod history_search;
 pub mod hooks;

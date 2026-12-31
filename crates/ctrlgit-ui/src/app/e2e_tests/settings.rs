@@ -1054,6 +1054,10 @@ fn e2e_menus_dialogs_and_settings_survive_very_long_names() {
                     // bar's text under the menu.
                     let _ = crate::external_editor::diff_tool_state(&d.ctx);
                     crate::tool_probe::settle();
+                    // Nor can the notification of a refresh that ends late (a refused delete's).
+                    d.run_until("the refresh under way", |app| {
+                        !app.is_refreshing && !app.pending_full_refresh
+                    });
                     d.settle_until_still();
                     let before = d.texts.clone();
                     open(d);

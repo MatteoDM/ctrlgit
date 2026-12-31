@@ -107,8 +107,8 @@ conviene lanciarne almeno 480 con semi nuovi (8 minuti).
 
 Nella suite la prova aggiunge cinque test. I test dell'interfaccia passano da 126 a 134 s su Linux.
 
-**La suite completa sul codice finale.** Linux: 4 440 passati, 0 falliti. Windows: il nucleo e il resto 2 411 passati, 0 falliti; **l'interfaccia 1 648 passati
-e 194 falliti, da rifare** sul codice unito. La causa, trovata dalla regia, è fuori da CtrlGit: la memoria condivisa di Git per Windows (msys) resta fatta a
+**La suite completa sul codice finale.** Linux: 4 440 passati, 0 falliti. Windows: il nucleo e il resto 2 411 passati, 0 falliti; l'interfaccia 1 648 passati
+e 194 falliti; **rifatta sul codice unito a `main`, 1 815 passati, 0 falliti**. La causa, trovata dalla regia e poi riprodotta, è fuori da CtrlGit: la memoria condivisa di Git per Windows (msys) resta fatta a
 metà quando un test uccide `sh`, e ogni `sh` dopo aspetta 15 secondi e muore (`add_item ("/") failed, errno 1`). Dei 194, 70 lo scrivono; gli altri 124
 aspettavano un hook, un editor, un sottomodulo o un trasporto di git, cioè `sh`. Fra questi uno dei cinque test di questa prova, fermo su
 `git clone file://…` dopo 54 secondi: che sia la stessa causa è dedotto, perché quel test non scrive l'errore di git. La suite di Windows era passata tutta
@@ -139,7 +139,9 @@ Ognuno con un test visto fallire prima.
 
 Tre sono scelte di Matteo (30/12/2026): il worktree si segue rileggendo **solo i nomi**, mai la storia, che un rebase altrove farebbe rileggere a ogni passo; con
 rami nascosti vale l'ordine del caso normale; D26 anticipato dal passo 4. L'aggiornamento periodico fa in più uno `stat` per `shallow`, la lettura di
-`worktrees/` e, per ogni altro worktree, un elenco della sua cartella e due `stat`: contato leggendo il codice, il tempo non è stato misurato.
+`worktrees/` e, per ogni altro worktree, un elenco della sua cartella e due `stat`: misurato in release,
+un aggiornamento che non trova novità, con 0, 10 e 50 altri worktree: 2,1 / 2,2 / 2,6 ms su Linux, 7,5 / 9,1 / 15,4 su Windows (senza antivirus), su
+un thread a parte.
 
 ### La prima versione non bastava
 

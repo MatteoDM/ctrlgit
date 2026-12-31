@@ -3182,6 +3182,7 @@ mod tests {
         }
     }
     fn scratch_repo(name: &str) -> Scratch {
+        crate::held_shell::hold();
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()

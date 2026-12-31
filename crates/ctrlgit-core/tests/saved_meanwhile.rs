@@ -17,6 +17,14 @@ use std::time::{Duration, Instant};
 static NEXT: AtomicU64 = AtomicU64::new(0);
 /// The tests' bin, and whether discards go there, are the process's.
 static BIN: Mutex<()> = Mutex::new(());
+/// The repositories open: the last one to go takes the tests' bin with it, or its 55 000 files stay in
+/// the temporary folder after every run, until that has no room for more. Held over the removal: a
+/// test starting meanwhile waits, then bins anew.
+static OPEN: Mutex<usize> = Mutex::new(0);
+
+fn open() -> std::sync::MutexGuard<'static, usize> {
+    OPEN.lock().unwrap_or_else(|failed| failed.into_inner())
+}
 
 struct Repo(PathBuf);
 
@@ -26,6 +34,7 @@ impl Repo {
         let root = std::env::temp_dir().join(format!("ctrlgit_saved_{}_{id}", std::process::id()));
         std::fs::create_dir_all(&root).expect("create the repository");
         let repo = Self(ctrlgit_core::git::discover::canonical_path(&root).expect("canonical"));
+        *open() += 1;
         repo.git(&["init", "-q", "-b", "main"]);
         for (key, value) in [
             ("user.name", "CtrlGit Test"),
@@ -94,6 +103,11 @@ impl Repo {
 impl Drop for Repo {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        let mut open = open();
+        *open -= 1;
+        if *open == 0 {
+            let _ = std::fs::remove_dir_all(ctrlgit_core::trash::stand_in_folder());
+        }
     }
 }
 
@@ -311,7 +325,6 @@ fn reset_hard__a_file_saved_without_end_is_named_and_the_others_are_reset() {
         said.contains("'app.log' is saved again and again"),
         "{said}"
     );
-    assert!(in_the_bin("changed\n"));
 }
 
 /// What a Hard Reset says of `app.log`, written all along, when it says something; the other files are the
@@ -354,7 +367,10 @@ fn reset_beside_a_log() -> Option<String> {
     assert_eq!(repo.read("src/a.txt").as_deref(), Some("a\n"), "{said:?}");
     match said {
         Ok(_) => None,
-        Err(AppError::PartlyDone(said)) => Some(said),
+        Err(AppError::PartlyDone(said)) => {
+            assert!(in_the_bin("changed\n"));
+            Some(said)
+        }
         Err(error) => panic!("not reset: {error:?}"),
     }
 }
