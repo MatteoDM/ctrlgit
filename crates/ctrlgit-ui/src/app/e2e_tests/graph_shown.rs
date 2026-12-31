@@ -885,6 +885,32 @@ impl Proof {
         state.pending_scroll_y = Some(row as f32 * crate::graph::canvas::ROW_HEIGHT);
     }
 
+    /// A commit replaced in a terminal by one that skips some of its history (`git replace`), or those
+    /// replaced put back, the repository open: another history of the same commits. With dice of its
+    /// own, not to change what the other actions do.
+    fn replace(&mut self) {
+        self.told = false;
+        let replaced = self.git(&["replace", "-l"], None).unwrap_or_default();
+        if !replaced.is_empty() {
+            for commit in replaced.lines() {
+                self.git(&["replace", "-d", commit], None);
+            }
+            self.did.push("the commits replaced put back".into());
+            self.count("commits put back", 1);
+            return;
+        }
+        let mut rng = Rng::new(!(self.seed << 20) ^ self.step as u64);
+        let commit = self.any_commit(&mut rng);
+        let ancestor = format!("{commit}~{}", 2 + rng.below(8));
+        let ancestor = self.git(&["rev-parse", "-q", "--verify", &ancestor], None);
+        let mut graft = vec!["replace", "--graft", &commit];
+        graft.extend(ancestor.as_deref());
+        if self.git(&graft, None).is_some() {
+            self.did.push("a commit replaced".into());
+            self.count("commits replaced", 1);
+        }
+    }
+
     /// A shallow clone completed in a terminal, with no reference moved: seen by the next look, or
     /// by a page asked before it.
     fn complete(&mut self) {
@@ -1234,6 +1260,9 @@ impl Proof {
             self.step = step;
             // Of its own: what one action finds done does not change the next.
             let mut rng = Rng::new((self.seed << 20) ^ step as u64);
+            if self.seed % 4 == 1 && step % 12 == 5 {
+                self.replace();
+            }
             self.act(&mut rng);
             self.count("actions", 1);
             if self.history.kind == Kind::Shallow && step == actions / 2 {

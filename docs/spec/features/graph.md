@@ -56,7 +56,11 @@ branch at once and picks a commit to look at.
   added to its folder. A search, a path filter or hidden branches can also leave nothing to list.*
 - **Uses**: `repo.unread-part`, `graph.lanes`, `graph.ref-labels`, `graph.select-commit`, `graph.columns`, `graph.avatars`,
   `graph.load-more`, `graph.commit-menu`, `ci.status`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__e2e_a_few_rows_short_of_the_view_a_page_is_read`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__a_view_past_the_rows_read_is_told`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__e2e_commits_in_view_that_are_gone_are_looked_for_once`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__e2e_scrolled_without_end_the_graph_is_read_once_more_only`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__e2e_a_view_scrolled_while_it_is_read_stays`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__e2e_a_few_rows_short_of_the_view_a_page_is_read`,
   `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__of_two_places_the_one_that_is_gone_does_not_lose_the_other`,
   `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__e2e_commits_that_come_leave_the_view_near_the_end_of_the_rows`,
   `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_show__e2e_a_view_a_reset_brought_to_the_top_shows_what_comes`,
@@ -821,7 +825,8 @@ branch's history without the others.
   longer exists: status *'<name>' no longer exists; showing every branch*. Kept per repository tab for the session,
   not saved.
 - **Uses**: `graph.ref-labels`, `graph.hide-ref` (ignored while solo is on).
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_solo__a_place_that_moves_between_two_reads_is_looked_for_again`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_solo__references_that_keep_moving_are_not_read_whole_without_end`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_solo__a_place_that_moves_between_two_reads_is_looked_for_again`,
   `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_solo__a_whole_read_for_the_view_reads_no_commit_twice`,
   `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_solo__a_whole_read_for_the_view_takes_the_place_of_the_first_or_changes_nothing`,
   `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_solo__e2e_many_commits_leave_those_in_view_with_a_stash_further_down`,

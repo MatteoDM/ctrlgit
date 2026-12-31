@@ -988,6 +988,13 @@ impl CtrlGitApp {
                     self.pending_full_refresh = true;
                     continue;
                 }
+                Some((RefreshOutcome::Full(state), _))
+                    if self.reads_again_for_the_view(&state, &ahead) =>
+                {
+                    crate::worker::free_on_thread((state, ahead));
+                    self.start_refresh(announce && !quiet, true);
+                    continue;
+                }
                 Some((RefreshOutcome::Full(mut state), cursor)) => {
                     self.refresh_cursor = Some(cursor);
                     // With the funnel on it reads no commit: the graph's are, once it is closed.

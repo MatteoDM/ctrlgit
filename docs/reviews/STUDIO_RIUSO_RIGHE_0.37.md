@@ -62,7 +62,7 @@ di un ramo si contano una volta per la coppia di commit), il 7 (già fatto nel p
 
 ## Com'è andata
 
-Fatta il 31/12/2026 come nel disegno, in un commit solo. Nessun limite accettato è superato.
+Fatta il 31/12/2026 come nel disegno, in due commit: il passo, e le correzioni nate dalla rilettura della regia (in fondo a *Il contro-revisore*). Nessun limite accettato è superato.
 
 ### Le misure
 
@@ -148,6 +148,42 @@ fallire un test.
 
 Tutto corretto, con un test per ogni difetto. Le ultime due correzioni, piccole, non le ha rilette nessuno: le coprono i loro test e la prova, rifatta dopo.
 
+### La rilettura della regia
+
+Fatta sul primo commit, con una ricerca a caso che cambia tutto ciò da cui le righe dipendono. Cinque cose, corrette nel secondo:
+
+1. **Mancavano commit dopo `git replace -d` a repository aperto.** gitoxide prende le sostituzioni quando apre il repository, che resta aperto: la camminata leggeva
+   ancora i genitori sostituiti. C'era già, ma prima bastava una scrittura della configurazione a guarirlo; con il riuso le righe sbagliate restavano. Ora una lettura intera
+   riapre il repository se le sostituzioni sono altre, e una camminata rifiuta un repository aperto con sostituzioni tolte. Anche il conto *avanti e indietro* e i
+   dettagli già letti seguono.
+2. Dopo *F5* con l'imbuto acceso ogni aggiornamento riapriva il repository, fino alla chiusura dell'imbuto. Ora una volta per richiesta.
+3. La vista scivolava se si scorreva **mentre** un aggiornamento leggeva. Ora si rilegge una volta in più, mai due di fila.
+4. *Avanti e indietro* non guardava `shallow` e `info/grafts` quando i genitori sono sul disco (c'era già). Ora lì conta git.
+5. Con i riferimenti che continuano a muoversi la vista poteva costare otto letture intere di fila. Ora due al più.
+
+`git replace` è entrato nella prova del grafo, con dadi suoi: le altre azioni di ogni seme restano quelle. Ha trovato subito, seme 33, che la prima correzione del punto 1 non bastava, se
+la sostituzione si toglie durante la lettura.
+
+Un **terzo revisore** indipendente ha letto queste correzioni: nessuna da rifare, sette ritocchi. Due stat in più per ogni ramo; una lettura scartata liberata sul thread della finestra; dettagli di un
+commit letti a cavallo di una sostituzione; *F5* che scorrendo non diceva di aver finito; un segno che passava da una scheda all'altra; un panico, vecchio, se una sostituzione è un riferimento
+simbolico; il pannello dei dettagli, in `ROADMAP.md`. Dei suoi otto guasti sette non li vedeva nessun test: sei ora sì, il settimo è stato tolto semplificando il codice. I ritocchi non sono stati
+riletti da altri: li coprono i test e la prova.
+
+Dopo tutte le correzioni, ritocchi compresi:
+
+| | Linux | Windows |
+| :--- | :--- | :--- |
+| test | tutto il workspace: 4 544 passati, 0 falliti | il nucleo nei gruppi toccati, 897, e tutta l'interfaccia, 1 897: 0 falliti |
+| prova del grafo, le 120 storie di sempre | 9 070 grafi, 0 sbagliati | 9 057 grafi, 0 sbagliati |
+| prova, 480 storie nuove (semi 900000–900479) | 35 713 grafi, 0 sbagliati | 35 683 grafi, 0 sbagliati |
+| stage, 300 000 commit tutti caricati | 0,045–0,051 s (prima 0,044–0,048) | 0,080–0,083 s (prima 0,080–0,085) |
+| commit, tutti caricati | 1,48–1,50 s (prima 1,49–1,52) | 1,74–1,84 s (prima 1,74–1,84) |
+| commit con 1 000 commit selezionati, fotogramma peggiore | 3,9–5,9 ms (prima 3,3–3,4) | 5,0–5,5 ms (prima 3,9–4,7) |
+| stage e commit, solo la prima pagina | 46–53 e 53–62 ms (prima 46–50 e 51–58) | 79–83 e 96–99 ms (prima 79–83 e 97–99) |
+
+«Prima» è il primo commit. Nelle 600 storie 446 commit sono stati sostituiti e 299 rimessi. Clippy pulito sui due nodi e sul
+codice per macOS. Il fotogramma con 1 000 commit selezionati è circa 1 ms più lungo, in due giri per nodo: può essere rumore, la causa non è stata cercata.
+
 ### Nella finestra vera
 
 Su Linux, 51 000 commit: la vista e la selezione restano ferme con 90 commit che arrivano dal terminale, con uno stage e con *F5*; in cima i commit nuovi si vedono. Sul
@@ -164,5 +200,6 @@ La prova generata sul codice nell'imbuto prendeva dieci minuti su Windows: nella
 ### Che cosa non copre
 
 - macOS, e Windows con un antivirus acceso: non misurati. La finestra vera su Windows non è stata guardata.
+- Un `info/grafts` scritto a mano si vede alla prima lettura intera, non da solo: come prima.
 - *reftable*: un commit fatto da CtrlGit o nel terminale si vede senza *F5* (un test), ma la prova del grafo non ha storie così, come nel passo 3.
 - Il kernel intero dopo un commit: 18 s, quasi tutti per disporre le linee su un thread a parte. È in `ROADMAP.md`.

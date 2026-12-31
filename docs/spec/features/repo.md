@@ -716,10 +716,12 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   before; with a search on, the graph's commits are read once it is closed. Rows that end where the history could not be read
   (a commit missing, a disk that did not answer) are not taken for the whole of it. The commits are kept by the tab that
   shows them alone: left past its first page, they go. How far a branch is from its upstream is counted once for the two
-  commits.
+  commits. The repository is opened again when the objects replaced (`git replace`) are others than when it was opened: until
+  then what goes by a commit's parents is git's to read.
 - **The view**: commits that come above the ones in view leave those where they are; a view at the top stays there, and shows
   them. Where more came than there are rows loaded under the view, as many more are read, 50 000 at most: past them the view
-  stays at its height, over others. Of the commits in view, the first still in the graph is the one held, when the one on top was rewritten.
+  stays at its height, over others. Of the commits in view, the first still in the graph is the one held, when the one on top was rewritten. Scrolled, while it was read, to where its rows
+  do not reach, the graph is read once more for them, and then shown wherever the view is by then.
 - **After**: "Repository refreshed" (unless something else waits to be said); a part that could not be read is named
   instead (`repo.unread-part`). The index is read again when its size or time is another one, an older one included, or,
   while it was written in the last 3 seconds, when its checksum is.
@@ -735,7 +737,14 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   operation, a file that is not a regular one, or is over 16 MB, is as one not there.
 - **Settings**: `ctrlgit.git.inProcessReads`, `ctrlgit.graph.initialLoadCommits`.
 - **Uses**: `repo.auto-refresh`, `repo.unread-part`, `graph.show`, `changes.show`, `pr.list`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::repo_refresh__e2e_f5_holds_the_view_and_reads_no_further_than_it`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::repo_refresh__e2e_f5_while_scrolling_says_when_it_is_done`,
+  `crates/ctrlgit-core/src/git/inproc_cache.rs::repo_refresh__a_read_begun_before_a_commit_was_replaced_is_not_kept`,
+  `crates/ctrlgit-core/tests/history_pages.rs::repo_refresh__replaced_objects_that_are_not_used_have_nothing_read_again`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::repo_refresh__e2e_f5_with_a_search_on_reads_from_the_disk_once`,
+  `crates/ctrlgit-core/tests/history_pages.rs::repo_refresh__the_details_of_a_commit_replaced_are_read_again`,
+  `crates/ctrlgit-core/tests/history_pages.rs::repo_refresh__a_commit_replaced_as_it_reads_is_left_to_git`,
+  `crates/ctrlgit-core/tests/history_pages.rs::repo_refresh__a_commit_replaced_or_put_back_while_open_is_read_as_git_reads_it`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::repo_refresh__e2e_f5_holds_the_view_and_reads_no_further_than_it`,
   `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::repo_refresh__e2e_pages_asked_while_it_reads_on_for_the_view_are_right`,
   `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::repo_refresh__e2e_the_commits_in_view_are_not_looked_for_without_end`,
   `crates/ctrlgit-core/tests/history_pages.rs::repo_refresh__a_still_history_is_not_walked_and_a_moved_one_reads_what_came`,
@@ -798,6 +807,8 @@ Acceptance:
 - [ ] With no repository, *View: Refresh Repository* says "Open a repository first".
 - [ ] With 250 commits loaded, a stage reads and lays out none of them again, and a commit made in a terminal reads one; `F5`
       then reads all of them.
+- [ ] A commit replaced (`git replace --graft`) and put back in a terminal, the repository open: at the next refresh the graph has
+      the commits of `git log`, and the branch is as far from its upstream as `git status` says.
 - [ ] Out of a path filter, and in a shallow clone completed with no reference moved, the graph has every commit, with the
       parents its object records.
 - [ ] With a commit lost from the repository, `F5` shows the ones above it and says which is missing.

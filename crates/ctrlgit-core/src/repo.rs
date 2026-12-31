@@ -888,6 +888,7 @@ fn assemble_repo_state_with_status(
         .unwrap_or("repo")
         .to_string();
 
+    crate::git::inproc::follow_the_replaced(root);
     // The threads' reads share one look at the configuration.
     let checks = crate::git::inproc::config_checks(root);
     let (

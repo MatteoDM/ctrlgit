@@ -422,6 +422,28 @@ pub fn forget_repository(root: &str) {
     crate::git::inproc_cache::forget_repository(root);
 }
 
+/// The objects git reads in place of others (`git replace`) are taken as a repository is opened: when
+/// they are others now it is opened again at the next read, and what was read of it is forgotten. For
+/// a full read, before it reads anything: the walk would go by the parents of before.
+pub(crate) fn follow_the_replaced(root: &str) {
+    let Ok(repo) = open(root) else {
+        return;
+    };
+    if crate::git::inproc_state::replaced_as_opened(&repo).is_ok() {
+        return;
+    }
+    drop(repo);
+    if let Some(repos) = REPOS.get() {
+        repos
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(std::path::Path::new(root));
+    }
+    crate::git::inproc_cache::forget_repository(root);
+    // Last: a read that began before this one may go by the parents of before.
+    crate::git::inproc_cache::other_objects_replaced();
+}
+
 /// Opens the repository at `root` again at the next read: the objects read so far, which the pooled
 /// handles keep, are read from the disk, and what was worked out from them once is worked out anew. For
 /// *Refresh*: a commit lost or damaged since would not be said.

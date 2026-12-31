@@ -800,14 +800,16 @@ Shows, for each local branch, whether it tracks a remote branch and how many com
 - **Kind**: View
 - **Function**: the LOCAL rows of `crates/ctrlgit-ui/src/sidebar/mod.rs`; the Fetch/Pull and Push buttons of the
   action bar (`crates/ctrlgit-ui/src/app.rs`).
-- **Reads**: `Branch::upstream` (`ahead`, `behind`, `gone`) from the repository's refresh; nothing is read per frame.
+- **Reads**: `Branch::upstream` (`ahead`, `behind`, `gone`) from the repository's refresh; nothing is read per frame. Counted in
+  process, but where a file cuts the history (`shallow`, `info/grafts`): git counts it, in the refresh's one `git for-each-ref`.
 - **Entry points**: the LOCAL section; the action bar.
 - **After**: badges *SYNC*, *↑N*, *↓N*, *↑N ↓N* (diverged, in the warning colour), *GONE* (*Upstream <name> no longer
   exists. Push to recreate it.*), *LOCAL* (*No upstream is configured. Push will set one using the default remote.*);
   the tooltip names the upstream and both counts. The action bar says *Push ↑N*, *Publish* for a branch without
   upstream, and *Pull ↓N* when the Fetch button is set to a pull.
 - **Uses**: `sync.fetch`, `sync.background-fetch`, `ci.status`.
-- **Tested by**: `e2e_tests/remotes.rs::e2e_the_toolbar_counts_the_commits_to_pull_and_to_push`,
+- **Tested by**: `crates/ctrlgit-core/tests/history_pages.rs::branch_tracking_status__a_history_cut_by_a_file_is_counted_as_git_counts_it`,
+  `e2e_tests/remotes.rs::e2e_the_toolbar_counts_the_commits_to_pull_and_to_push`,
   `crates/ctrlgit-core/tests/test_push_ops.rs::first_push_sets_upstream_and_later_shows_ahead_count`,
   `e2e_tests/branches.rs::e2e_long_active_branch_keeps_sidebar_badges_inside_a_narrow_sidebar`.
 

@@ -2231,3 +2231,184 @@ fn repo_refresh__a_branch_moved_within_one_tick_of_the_clock_is_seen() {
     window.refresh();
     assert!(window.shown.rows.iter().all(|row| row.hash != now.trim()));
 }
+
+/// `main` of twelve commits, ten after its upstream.
+fn ten_ahead(name: &str) -> TestRepo {
+    let repo = TestRepo::new(name);
+    for n in 0..12 {
+        repo.commit("a.txt", &format!("m{n}"), 1_700_000_000 + 60 * n);
+    }
+    repo.git(&["branch", "base", "main~10"]);
+    repo.git(&["branch", "-q", "-u", "base", "main"]);
+    repo
+}
+
+/// The rows, and how far `main` is ahead of its upstream: as read, and as git says them.
+fn shown_and_gits(repo: &TestRepo, state: &RepoState) -> [(usize, String); 2] {
+    let main = state.branches.iter().find(|branch| branch.name == "main");
+    let ahead = main.and_then(|main| main.upstream.as_ref());
+    let ahead = ahead.map_or_else(String::new, |far| match far.behind {
+        0 => format!("[ahead {}]", far.ahead),
+        behind => format!("[ahead {}, behind {behind}]", far.ahead),
+    });
+    let log = repo.git(&["log", "--branches", "--format=%H"]);
+    let track = [
+        "for-each-ref",
+        "--format=%(upstream:track)",
+        "refs/heads/main",
+    ];
+    [
+        (state.rows.len(), ahead),
+        (log.lines().count(), repo.git(&track).trim().to_string()),
+    ]
+}
+
+/// A commit replaced (`git replace`) while the repository is open, and put back: the graph and the
+/// count of the branch are git's at the next refresh, and so are the refreshes after it.
+#[test]
+fn repo_refresh__a_commit_replaced_or_put_back_while_open_is_read_as_git_reads_it() {
+    let _turn = turn();
+    inproc::set_enabled(true);
+    let repo = ten_ahead("replaced_while_open");
+    repo.git(&["replace", "--graft", "main~3", "main~8"]);
+    inproc::forget_repository(repo.root());
+    let mut window = Window::open(&repo, 100);
+    let replaced = repo.git(&["rev-parse", "main~3"]);
+    let mut seen = Vec::new();
+    let mut look = |window: &Window, when: &str| {
+        let [shown, gits] = shown_and_gits(&repo, &window.shown);
+        seen.push((when.to_string(), shown, gits));
+    };
+    look(&window, "opened with it");
+    for round in 0..2 {
+        repo.git(&["replace", "-d", replaced.trim()]);
+        window.refresh();
+        look(&window, &format!("{round}: put back"));
+        repo.commit("a.txt", &format!("later {round}"), 1_700_100_000 + round);
+        window.refresh();
+        look(&window, &format!("{round}: a commit after"));
+        let parent = format!("{}~4", replaced.trim());
+        repo.git(&["replace", "--graft", replaced.trim(), &parent]);
+        window.refresh();
+        look(&window, &format!("{round}: replaced"));
+    }
+    let wrong: Vec<_> = (seen.iter())
+        .filter(|(_, shown, gits)| shown != gits)
+        .collect();
+    assert!(wrong.is_empty(), "shown and git's: {wrong:#?}");
+    let rows: Vec<usize> = seen.iter().map(|(_, shown, _)| shown.0).collect();
+    assert_eq!(rows[..4], [8, 12, 13, 10], "{seen:#?}");
+}
+
+/// Replaced, or put back, as a refresh reads: the repository is as it was opened, and what goes by the
+/// parents of a commit is left to git until it is opened again.
+#[test]
+fn repo_refresh__a_commit_replaced_as_it_reads_is_left_to_git() {
+    use ctrlgit_core::git::inproc_state::{parents_of, refs_output};
+    let _turn = turn();
+    inproc::set_enabled(true);
+    let repo = ten_ahead("replaced_as_it_reads");
+    let root = repo.root();
+    let commit = repo.git(&["rev-parse", "main~3"]);
+    let other = repo.git(&["rev-parse", "main~8"]);
+    let (commit, other) = (commit.trim(), other.trim());
+    let in_process = || (parents_of(root, commit).is_ok(), refs_output(root).is_ok());
+    inproc::forget_repository(root);
+    assert_eq!(in_process(), (true, true), "nothing replaced");
+    repo.commit("a.txt", "not counted yet", 1_700_100_000);
+    repo.git(&["replace", "--graft", commit, other]);
+    assert_eq!(in_process(), (false, false), "replaced");
+    inproc::forget_repository(root);
+    assert_eq!(in_process(), (false, true), "opened with it");
+    repo.commit("a.txt", "nor this one", 1_700_100_060);
+    repo.git(&["replace", "-d", commit]);
+    assert_eq!(in_process(), (false, false), "put back");
+    inproc::forget_repository(root);
+    assert_eq!(in_process(), (true, true), "opened again");
+    // By one, then by another.
+    let replace = |parent: &str| {
+        let parent = repo.git(&["rev-parse", parent]);
+        repo.git(&["replace", "-f", "--graft", commit, parent.trim()]);
+    };
+    replace("main~7");
+    inproc::forget_repository(root);
+    assert_eq!(in_process(), (false, true), "opened with the first");
+    repo.commit("a.txt", "the last one", 1_700_100_120);
+    replace("main~11");
+    assert_eq!(in_process(), (false, false), "by another");
+}
+
+/// With `core.useReplaceRefs` off nothing is replaced: the repository is not opened again, nor its
+/// branches counted, at each refresh. Nor for a reference there that names another one.
+#[test]
+fn repo_refresh__replaced_objects_that_are_not_used_have_nothing_read_again() {
+    use ctrlgit_core::git::inproc_state::branches_counted;
+    let _turn = turn();
+    inproc::set_enabled(true);
+    for unused in ["the setting", "a symbolic reference"] {
+        let repo = ten_ahead(&format!("not_used_{}", unused.len()));
+        let commit = repo.git(&["rev-parse", "main~3"]);
+        if unused == "the setting" {
+            repo.git(&["config", "core.useReplaceRefs", "false"]);
+            repo.git(&["replace", "--graft", "main~3", "main~8"]);
+        } else {
+            let name = format!("refs/replace/{}", commit.trim());
+            repo.git(&["symbolic-ref", &name, "refs/heads/base"]);
+        }
+        let mut window = Window::open(&repo, 100);
+        let counted = branches_counted();
+        window.refresh();
+        assert_eq!(branches_counted(), counted, "{unused}");
+        // And it is not left to git.
+        repo.commit("a.txt", "later", 1_700_100_000);
+        window.refresh();
+        assert_eq!(branches_counted(), counted + 1, "{unused}");
+    }
+}
+
+/// What was read of a commit before it was replaced is not shown after.
+#[test]
+fn repo_refresh__the_details_of_a_commit_replaced_are_read_again() {
+    let _turn = turn();
+    inproc::set_enabled(true);
+    let repo = ten_ahead("details_replaced");
+    let mut window = Window::open(&repo, 100);
+    let commit = repo.git(&["rev-parse", "main~3"]);
+    let parents = || {
+        let detail = ctrlgit_core::repo::get_commit_detail(repo.root(), commit.trim());
+        detail.expect("read").expect("its details").parents
+    };
+    let was = parents();
+    let other = repo.git(&["rev-parse", "main~8"]);
+    repo.git(&["replace", "--graft", commit.trim(), other.trim()]);
+    window.refresh();
+    assert_eq!(parents(), [other.trim()], "before: {was:?}");
+}
+
+/// Where a file says that a commit has no parents, or others, and they are on the disk all the same, a
+/// branch is as far from its upstream as git counts it.
+#[test]
+fn branch_tracking_status__a_history_cut_by_a_file_is_counted_as_git_counts_it() {
+    let _turn = turn();
+    inproc::set_enabled(true);
+    let mut wrong = Vec::new();
+    for file in ["shallow", "info/grafts"] {
+        let repo = ten_ahead(&format!("cut_by_{}", file.replace('/', "_")));
+        let at = repo.git(&["rev-parse", "main~3"]);
+        let file = repo.0.join(".git").join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut window = Window::open(&repo, 100);
+        for cut in [true, false] {
+            match cut {
+                true => std::fs::write(&file, format!("{}\n", at.trim())).unwrap(),
+                false => std::fs::remove_file(&file).unwrap(),
+            }
+            window.refresh();
+            let [shown, gits] = shown_and_gits(&repo, &window.shown);
+            if shown.1 != gits.1 || (gits.1 == "[ahead 10]") == cut {
+                wrong.push(format!("{file:?}, cut {cut}: {} not {}", shown.1, gits.1));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

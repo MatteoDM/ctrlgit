@@ -6,6 +6,7 @@
 
 use super::commit_text::{CommitText, texts_from_git};
 use super::inproc::{InprocResult, err, open};
+use super::inproc_state::walk_supported;
 use super::inproc_walk::{Walked, rev_list};
 use gix::bstr::ByteSlice;
 use std::collections::hash_map::Entry;
@@ -426,28 +427,6 @@ fn peeled_commit(
     let object = repo.find_object(id).map_err(err)?;
     let object = object.peel_tags_to_end().map_err(err)?;
     Ok((object.kind == gix::object::Kind::Commit).then_some(object.id))
-}
-
-/// Histories git would walk differently: a shallow clone, grafts, replace refs.
-fn walk_supported(repo: &gix::Repository) -> InprocResult<()> {
-    let common = repo.common_dir();
-    if common.join("shallow").exists() || repo.git_dir().join("shallow").exists() {
-        return Err("shallow clone: git hides the cut-off parents".into());
-    }
-    if common.join("info").join("grafts").exists() {
-        return Err("grafts".into());
-    }
-    if repo
-        .references()
-        .map_err(err)?
-        .prefixed(b"refs/replace/".as_bstr())
-        .map_err(err)?
-        .next()
-        .is_some()
-    {
-        return Err("replace refs change parents".into());
-    }
-    Ok(())
 }
 
 /// Whether the user's git configuration says what a push does with submodules:

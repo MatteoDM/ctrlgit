@@ -108,6 +108,16 @@ static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 pub(crate) struct ReadMode {
     in_process: bool,
     context_lines: u32,
+    /// [`other_objects_replaced`] so far: a read of the commits as they were before files nothing
+    /// under what is read after.
+    replaced: u64,
+}
+
+static OBJECTS_REPLACED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The objects read in place of others changed (`git replace`), and the repository was let go of.
+pub(crate) fn other_objects_replaced() {
+    OBJECTS_REPLACED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The mode reads run in now.
@@ -115,6 +125,7 @@ pub(crate) fn read_mode() -> ReadMode {
     ReadMode {
         in_process: crate::git::inproc::enabled(),
         context_lines: crate::ops::diff_context_lines(),
+        replaced: OBJECTS_REPLACED.load(std::sync::atomic::Ordering::Relaxed),
     }
 }
 
@@ -551,4 +562,27 @@ pub(crate) fn put_compare_file_diff(
     with_repo(root, Some(mode), |cache, root| {
         cache.put(root, key, value, bytes)
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    use super::*;
+
+    /// A read that began before other objects were read in place of a commit, and ends after, is not
+    /// what is read of that commit from then on.
+    #[test]
+    fn repo_refresh__a_read_begun_before_a_commit_was_replaced_is_not_kept() {
+        let root = "/a repository of the test of replaced objects";
+        let one = gix::ObjectId::null(gix::hash::Kind::Sha1);
+        let counts = || Counts::from([((one, one), (1, 2))]);
+        let before = read_mode();
+        put_ahead_behind(root, before, 0, counts());
+        assert_eq!(*ahead_behind(root, 0), counts());
+        forget_repository(root);
+        other_objects_replaced();
+        put_ahead_behind(root, before, 0, counts());
+        assert!(ahead_behind(root, 0).is_empty());
+        forget_repository(root);
+    }
 }

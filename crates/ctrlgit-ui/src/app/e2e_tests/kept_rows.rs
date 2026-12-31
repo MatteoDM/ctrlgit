@@ -1405,8 +1405,10 @@ fn large_repo_performance_report__e2e_an_open_reads_the_first_rows_only() {
             scroll_to(&mut d, 480.0 * ROW_HEIGHT);
             d.app.commit_limit = 50;
             d.app.start_whole_read();
+            let read = d.app.refresh_epoch;
             d.run_until("the first rows", |app| !app.is_refreshing);
             assert_eq!((rows(&d).len(), d.app.commit_limit), (50, 50));
+            assert_eq!(d.app.refresh_epoch, read, "read once");
         }
     );
 }
@@ -1554,6 +1556,205 @@ fn repo_refresh__e2e_f5_holds_the_view_and_reads_no_further_than_it() {
                 all_read(&mut d);
             }
             assert_eq!(rows(&d).len(), had);
+        }
+    );
+}
+
+/// With a search on, `F5` lets go of what was read before once: the refreshes after it count no branch
+/// again.
+#[test]
+fn repo_refresh__e2e_f5_with_a_search_on_reads_from_the_disk_once() {
+    run_isolated!(
+        "repo_refresh__e2e_f5_with_a_search_on_reads_from_the_disk_once",
+        |area| {
+            let counted = ctrlgit_core::git::inproc_state::branches_counted;
+            let (repo, mut d) = opened(area);
+            git(&repo, &["branch", "far", "HEAD~20"]);
+            git(&repo, &["branch", "-q", "-u", "far"]);
+            refresh(&mut d);
+            filter_by(&mut d, "\"main 420\"");
+            let search_over = |d: &mut Driver| {
+                d.run_until("search", |app| {
+                    (app.graph_funnel.search.as_ref()).is_some_and(|s| s.is_still())
+                });
+            };
+            for asked in ["once", "again"] {
+                let before = counted();
+                d.key(Key::F5, Modifiers::NONE);
+                all_read(&mut d);
+                search_over(&mut d);
+                assert_eq!(counted() - before, 1, "{asked}: F5 reads all again");
+                for _ in 0..3 {
+                    refresh(&mut d);
+                }
+                assert_eq!(
+                    counted() - before,
+                    1,
+                    "{asked}: and what comes after does not"
+                );
+            }
+        }
+    );
+}
+
+/// As a refresh reads, the user scrolls to where the rows it will bring do not reach: the commits that
+/// come leave those in view where they are.
+#[test]
+fn graph_show__e2e_a_view_scrolled_while_it_is_read_stays() {
+    run_isolated!(
+        "graph_show__e2e_a_view_scrolled_while_it_is_read_stays",
+        |area| {
+            let mut bad = Vec::new();
+            for came in [5, 40, 100, 300] {
+                let area = area.join(came.to_string());
+                fs::create_dir_all(&area).unwrap();
+                let (repo, mut d) = opened(&area);
+                clean(&repo, &mut d);
+                page(&mut d, 200);
+                scroll_to(&mut d, 30.0 * ROW_HEIGHT);
+                for n in 0..came {
+                    commit_elsewhere(&repo, &format!("came {n}"));
+                }
+                d.app.refresh_state();
+                d.app.graph_state.current_scroll_y = 200.0 * ROW_HEIGHT;
+                let (was, one) = (top(&d), top_said(&d));
+                all_read(&mut d);
+                d.settle_until_still();
+                if top(&d) != was {
+                    bad.push(format!("{came}: {one} then {}", top_said(&d)));
+                }
+            }
+            assert!(bad.is_empty(), "{bad:#?}");
+        }
+    );
+}
+
+/// `F5` as the user scrolls says that it is done, also when the graph is read once more for the view.
+#[test]
+fn repo_refresh__e2e_f5_while_scrolling_says_when_it_is_done() {
+    run_isolated!(
+        "repo_refresh__e2e_f5_while_scrolling_says_when_it_is_done",
+        |area| {
+            let (repo, mut d) = opened(area);
+            clean(&repo, &mut d);
+            page(&mut d, 200);
+            scroll_to(&mut d, 30.0 * ROW_HEIGHT);
+            for n in 0..100 {
+                commit_elsewhere(&repo, &format!("came {n}"));
+            }
+            d.app.status_message = None;
+            let was = d.app.refresh_epoch;
+            d.key(Key::F5, Modifiers::NONE);
+            d.app.graph_state.current_scroll_y = 200.0 * ROW_HEIGHT;
+            all_read(&mut d);
+            assert_eq!(d.app.refresh_epoch - was, 2, "read once more");
+            let said = format!("{:?}", d.app.status_message);
+            assert!(said.contains("Repository refreshed"), "{said}");
+        }
+    );
+}
+
+/// Every commit in view is gone, and a refresh looked for them: it does not look again.
+#[test]
+fn graph_show__e2e_commits_in_view_that_are_gone_are_looked_for_once() {
+    run_isolated!(
+        "graph_show__e2e_commits_in_view_that_are_gone_are_looked_for_once",
+        |area| {
+            let (repo, mut d) = opened(area);
+            git(&repo, &["add", "-A"]);
+            commit_elsewhere(&repo, "clean");
+            orphan_from(&repo, "topic", 400, "topic.txt", 2_110_000_000);
+            refresh(&mut d);
+            page(&mut d, 200);
+            scroll_to(&mut d, 100.0 * ROW_HEIGHT);
+            assert!(top_said(&d).starts_with("topic "), "{}", top_said(&d));
+            git(&repo, &["branch", "-q", "-D", "topic"]);
+            let was = d.app.refresh_epoch;
+            refresh(&mut d);
+            assert_eq!(d.app.refresh_epoch - was, 1);
+        }
+    );
+}
+
+/// What a read that ends before the view is read again for: the row on top, and the one it is on its way
+/// to; not for a place asked for since, nor one the read looked for.
+#[test]
+fn graph_show__a_view_past_the_rows_read_is_told() {
+    run_isolated!("graph_show__a_view_past_the_rows_read_is_told", |area| {
+        let (repo, mut d) = opened(area);
+        clean(&repo, &mut d);
+        page(&mut d, 200);
+        let shown = d.app.repo_state.clone().expect("read");
+        let mut new = shown.clone();
+        new.rows = shown.rows.first_ones(150);
+        assert!(new.has_more);
+        let row_of = |hash: &str| new.rows.iter().position(|row| row.hash == hash);
+        let state = &mut d.app.graph_state;
+        let view = |state: &mut crate::graph::GraphCanvasState, at: f32, to: Option<f32>| {
+            state.current_scroll_y = at * ROW_HEIGHT;
+            state.target_scroll_y = to.map(|to| to * ROW_HEIGHT);
+            state.pending_scroll_y = None;
+        };
+        view(state, 10.0, None);
+        assert!(state.can_be_held(&shown, &new, &[], row_of), "in them");
+        view(state, 180.0, None);
+        assert!(!state.can_be_held(&shown, &new, &[], row_of), "past them");
+        assert!(
+            state.can_be_held(&shown, &new, &[180], row_of),
+            "looked for"
+        );
+        view(state, 10.0, Some(180.0));
+        assert!(
+            !state.can_be_held(&shown, &new, &[], row_of),
+            "going past them"
+        );
+        state.pending_scroll_y = Some(0.0);
+        assert!(
+            state.can_be_held(&shown, &new, &[], row_of),
+            "asked for since"
+        );
+        view(state, 180.0, None);
+        let mut whole = new.clone();
+        whole.has_more = false;
+        assert!(
+            state.can_be_held(&shown, &whole, &[], row_of),
+            "no more of them"
+        );
+    });
+}
+
+/// Scrolled at each read, the graph is shown after one more: it does not wait for the user to stop.
+#[test]
+fn graph_show__e2e_scrolled_without_end_the_graph_is_read_once_more_only() {
+    run_isolated!(
+        "graph_show__e2e_scrolled_without_end_the_graph_is_read_once_more_only",
+        |area| {
+            let (repo, mut d) = opened(area);
+            clean(&repo, &mut d);
+            page(&mut d, 400);
+            for round in 0..2 {
+                scroll_to(&mut d, 30.0 * ROW_HEIGHT);
+                for n in 0..100 {
+                    commit_elsewhere(&repo, &format!("came {round} {n}"));
+                }
+                let tip = head_hash(&repo);
+                let shows_it = |d: &Driver| rows(d).first().is_some_and(|row| row.hash == tip);
+                d.app.refresh_state();
+                let (mut reads, mut epoch) = (1, d.app.refresh_epoch);
+                let mut down = rows(&d).len() - 60;
+                let until = std::time::Instant::now() + Duration::from_secs(60);
+                while !shows_it(&d) && std::time::Instant::now() < until {
+                    if epoch != d.app.refresh_epoch {
+                        (reads, epoch) = (reads + 1, d.app.refresh_epoch);
+                        down += 10;
+                    }
+                    d.app.graph_state.current_scroll_y = down as f32 * ROW_HEIGHT;
+                    d.step(Vec::new());
+                }
+                assert!(shows_it(&d), "{round}: {reads} reads");
+                assert_eq!(reads, 2, "{round}");
+                all_read(&mut d);
+            }
         }
     );
 }
@@ -1766,6 +1967,45 @@ mod reached {
         );
     }
 
+    /// References that move at each read: it is read whole twice, and no more.
+    #[test]
+    fn graph_solo__references_that_keep_moving_are_not_read_whole_without_end() {
+        run_isolated!(
+            "graph_solo__references_that_keep_moving_are_not_read_whole_without_end",
+            |area| {
+                let repo = long_history_repo(area);
+                let scope = alone_with_a_stash(&repo);
+                let (was, _) = read(&repo, 250, Some(&scope), &Shown::default());
+                let gone = InView {
+                    rows: was.rows.first_ones(1),
+                    places: over(&was, &[0]).places,
+                };
+                git(
+                    &repo,
+                    &["commit", "-q", "--amend", "--allow-empty", "-m", "another"],
+                );
+                let (mut now, mut cursor) = read(&repo, 60, Some(&scope), &at_hand(&was));
+                let reads = std::cell::RefCell::new(Vec::new());
+                let whole = |limit: usize, rows: &Shown| {
+                    reads.borrow_mut().push(limit - rows.rows.len());
+                    // A few more rows each time, and a history that is another one after.
+                    let limit = rows.rows.len() + 20;
+                    let read = read(&repo, limit, Some(&scope), rows);
+                    commit_elsewhere(&repo, "moved");
+                    Some((RefreshOutcome::Full(Box::new(read.0)), read.1))
+                };
+                let root = repo.to_string_lossy();
+                assert!(!reach_the_view(
+                    &root,
+                    (&mut now, &mut cursor),
+                    &gone,
+                    &whole
+                ));
+                assert_eq!(*reads.borrow(), [500, 10_000], "rows more");
+            }
+        );
+    }
+
     /// The commits of the first read are not read again by the whole one.
     #[test]
     fn graph_solo__a_whole_read_for_the_view_reads_no_commit_twice() {
@@ -1788,7 +2028,7 @@ mod reached {
                     search: None,
                     at_hand: at_hand(&was),
                     drawn: None,
-                    from_nothing: false,
+                    from_the_disk: false,
                     in_view: over(&was, &[180]),
                 };
                 let before = history_commits_read_on_this_thread();

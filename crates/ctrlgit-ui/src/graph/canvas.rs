@@ -1602,6 +1602,27 @@ pub struct PlaceKept {
     pub rows_under_it: f32,
 }
 
+impl PlaceKept {
+    /// Whether the view can be there over `rows` rows with more to load, its commit `past` rows under
+    /// the top being the row `row` of them.
+    pub fn fits(&self, past: usize, row: usize, rows: usize) -> bool {
+        // The row that says there is more counts too: the view goes down to it.
+        (rows + past + 1) as f32 - row as f32 >= self.rows_under_it - 0.01
+    }
+}
+
+/// The first commit of `shown` from the row `from` down that is still in the graph, and its row there:
+/// one rewritten is not.
+fn first_kept(
+    shown: &RepoState,
+    from: usize,
+    row_of: impl Fn(&str) -> Option<usize>,
+) -> Option<(usize, usize)> {
+    let below = shown.rows.get(from..)?.iter().take(HELD_BY).enumerate();
+    let mut below = below.map(|(past, row)| Some((past, row_of(&row.hash)?)));
+    below.find_map(|kept| kept)
+}
+
 pub struct GraphCanvasState {
     /// The rows' lane layouts, compact; the rows on screen are rebuilt whole
     /// ([`LaneStore::prepare`]).
@@ -1677,6 +1698,8 @@ pub struct GraphCanvasState {
     pub scroll_end: f32,
     /// How tall the view of the rows was when last drawn.
     pub view_height: f32,
+    /// A refresh is read again for the commits in view: the next one is shown, wherever they are.
+    pub read_again_for_the_view: bool,
     /// The scroll position to put the graph at on the next frame (back on a repository).
     pub pending_scroll_y: Option<f32>,
     /// A commit in view as the history moved, and how far below its row's top the view starts, for the
@@ -1862,6 +1885,7 @@ impl Default for GraphCanvasState {
             scroll_drawn: 0.0,
             scroll_end: 0.0,
             view_height: 0.0,
+            read_again_for_the_view: false,
             pending_scroll_y: None,
             pending_top: None,
             pending_top_rows: 0,
@@ -1952,12 +1976,7 @@ impl GraphCanvasState {
         }
         let (on, held) = (self.top_row(shown), self.row_held(shown));
         let wip = |repo| usize::from(crate::graph::full_layout::has_wip(repo));
-        // The first commit from the row `from` down that is still in the graph: one rewritten is not.
-        let kept = |from: usize| -> Option<(usize, usize)> {
-            let below = shown.rows.get(from..)?.iter().take(HELD_BY).enumerate();
-            let mut below = below.map(|(past, row)| Some((past, row_of(&row.hash)?)));
-            below.find_map(|kept| kept)
-        };
+        let kept = |from: usize| first_kept(shown, from, &row_of);
         if let Some(((_, within), from)) = on.zip(held)
             && let Some((past, row)) = kept(from)
         {
@@ -2006,6 +2025,27 @@ impl GraphCanvasState {
         ((target / ROW_HEIGHT) as usize)
             .checked_sub(wip)
             .filter(|row| *row < shown.rows.len())
+    }
+
+    /// Whether the view can stay over the commits it is on, and go to those it is on its way to, once
+    /// `new` takes the place of `shown`: its rows go on to the lower edge there, or the history ends.
+    /// The places at the rows `looked_for` were seen to by the read of `new`.
+    pub fn can_be_held(
+        &self,
+        shown: &RepoState,
+        new: &RepoState,
+        looked_for: &[usize],
+        row_of: impl Fn(&str) -> Option<usize>,
+    ) -> bool {
+        if !new.has_more || self.pending_top.is_some() || self.pending_scroll_y.is_some() {
+            return true;
+        }
+        let places = self.places_kept(shown);
+        let mut others = (places.iter()).filter(|place| !looked_for.contains(&place.row));
+        others.all(|place| {
+            first_kept(shown, place.row, &row_of)
+                .is_some_and(|(past, row)| place.fits(past, row, new.rows.len()))
+        })
     }
 
     /// Where a refresh leaves the view: the row it is on, and the one it is on its way to.

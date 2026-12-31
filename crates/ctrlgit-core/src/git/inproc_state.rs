@@ -15,7 +15,7 @@ use crate::types::{Commit, Row};
 use gix::bstr::{BStr, ByteSlice};
 use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
 
 /// Where `git log` starts, in the order of its arguments.
@@ -759,7 +759,13 @@ pub fn parents_of(root: &str, commit: &str) -> InprocResult<Vec<String>> {
 
 /// An error where git's walk gives other parents than the commits record: a shallow clone,
 /// grafts or replace refs.
-fn walk_supported(repo: &gix::Repository) -> InprocResult<()> {
+pub(crate) fn walk_supported(repo: &gix::Repository) -> InprocResult<()> {
+    nothing_cut(repo)?;
+    nothing_replaced(repo)
+}
+
+/// An error where a file says that commits have other parents: a shallow clone, grafts.
+fn nothing_cut(repo: &gix::Repository) -> InprocResult<()> {
     let common = repo.common_dir();
     if common.join("shallow").exists() || repo.git_dir().join("shallow").exists() {
         return Err("shallow clone: git hides the cut-off parents".into());
@@ -767,7 +773,7 @@ fn walk_supported(repo: &gix::Repository) -> InprocResult<()> {
     if common.join("info").join("grafts").exists() {
         return Err("grafts".into());
     }
-    nothing_replaced(repo)
+    Ok(())
 }
 
 /// An error with replaced objects (`git replace`).
@@ -781,6 +787,9 @@ fn nothing_replaced(repo: &gix::Repository) -> InprocResult<()> {
     {
         return Err("replace refs change parents".into());
     }
+    if repo.objects.store_ref().replacements().next().is_some() {
+        return Err("objects put back since the repository was opened with others for them".into());
+    }
     Ok(())
 }
 
@@ -792,9 +801,34 @@ pub(crate) fn replaced(root: &str) -> InprocResult<Vec<(String, String)>> {
     for reference in refs.prefixed(b"refs/replace/".as_bstr()).map_err(err)? {
         let reference = reference.map_err(err)?;
         let name = reference.name().as_bstr().to_string();
-        found.push((name, reference.target().id().to_string()));
+        // One that names another reference is none to gitoxide.
+        let read_for_it = reference.target().try_id().map(|id| id.to_string());
+        found.push((name, read_for_it.unwrap_or_default()));
     }
     Ok(found)
+}
+
+/// An error where the objects read in place of others are not those `repo` was opened with: gitoxide
+/// takes them then, and reads the commits by them until it is opened again
+/// ([`super::inproc::follow_the_replaced`]).
+pub(crate) fn replaced_as_opened(repo: &gix::Repository) -> InprocResult<()> {
+    if repo.config_snapshot().boolean("core.useReplaceRefs") == Some(false) {
+        return Ok(());
+    }
+    let refs = repo.references().map_err(err)?;
+    let prefix = b"refs/replace/".as_bstr();
+    let found = refs.prefixed(prefix).map_err(err)?.filter_map(Result::ok);
+    let now: BTreeSet<_> = found
+        .filter_map(|reference| {
+            let object = reference.name().as_bstr().strip_prefix(prefix.as_bytes())?;
+            let read_for_it = reference.target().try_id()?.to_owned();
+            Some((gix::ObjectId::from_hex(object).ok()?, read_for_it))
+        })
+        .collect();
+    if now != repo.objects.store_ref().replacements().collect() {
+        return Err("objects replaced, or put back, since the repository was opened".into());
+    }
+    Ok(())
 }
 
 /// The commit `id` points to, through tags; `None` for a tag of something else.
@@ -913,11 +947,17 @@ pub fn refs_output(root: &str) -> InprocResult<String> {
     let cuts = super::gitdir::cuts_of(root);
     let before = super::inproc_cache::ahead_behind(root, cuts);
     let mut counted = Counts::new();
+    let mut looked = false;
     let mut far = |tip: gix::ObjectId, upstream: gix::ObjectId| -> InprocResult<(usize, usize)> {
         let both = (tip, upstream);
         let counts = match before.get(&both).or(counted.get(&both)) {
             Some(counts) => *counts,
             None => {
+                if tip != upstream && !std::mem::replace(&mut looked, true) {
+                    // The parents left out can be there all the same: only git counts without them.
+                    nothing_cut(&repo)?;
+                    replaced_as_opened(&repo)?;
+                }
                 BRANCHES_COUNTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 super::inproc_walk::ahead_behind(&repo, tip, upstream)?
             }

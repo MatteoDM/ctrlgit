@@ -683,6 +683,8 @@ Tra parentesi, i client che ce l'hanno.
        **Fatto quando** i due motori dicono lo stesso, o la guida lo dice. **S**;
      - su Linux il processo tiene per sé parte della memoria usata cercando (circa 100–170 MB in più a 300 000 commit), anche se l'app l'ha
        liberata. **Fatto quando** dopo la ricerca torna al sistema, o una misura su Windows dice che lì non succede e resta così. **S**;
+     - il pannello dei dettagli **aperto su un commit** che viene sostituito nel terminale (`git replace`) tiene i genitori di prima finché non
+       si sceglie di nuovo; la riga nel grafo è giusta. C'era già. **Fatto quando** il pannello rilegge, con un test. **S**;
      - `↑` dal primo trovato va all'ultimo **elencato**, non all'ultimo trovato. **Fatto quando** ci va, o lo dice. **S**;
      - ✅ un commit cercato dal suo **codice** è il primo trovato, subito e con lo stesso conteggio: con il passo 4 (31/12/2026), 8–9 ms sul
        kernel, dove arrivava dopo 9 s;
@@ -704,7 +706,7 @@ Tra parentesi, i client che ce l'hanno.
        controllo del disegno nasconde ancora quasi tutte le linee vecchie (i numeri sono nello studio);
      - oltre alle 120 storie si lanciano **almeno 480 storie con semi mai usati**: i casi rari sono usciti solo da lì.
      Resta:
-     - la prova non copre *reftable*, SHA-256, grafts e `git replace`. **Fatto quando** una parte delle storie li ha, o è scritto qui
+     - la prova non copre *reftable*, SHA-256 e grafts (`git replace` sì, dal passo 4). **Fatto quando** una parte delle storie li ha, o è scritto qui
        perché non serve. **S**;
      - la cartella di un altro worktree cancellata a mano si vede (`missing`) solo alla prima lettura intera o con F5, come prima. **Fatto
        quando** l'aggiornamento periodico la nota senza guardare la cartella sul thread di ogni giro: su un disco staccato quello

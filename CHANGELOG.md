@@ -68,6 +68,9 @@ and stops if the section is missing.
   that far (a commit found by the search): it did nothing. It is offered only where the branch is behind the commit.
 - **With one branch shown alone and a path filter, the search listed stashes that change nothing of that path**, which the graph
   does not show.
+- **After `git replace -d` in a terminal the graph could miss commits**, and a branch say a wrong distance from its upstream, also after a
+  `git replace`, until the repository was opened again. In a clone cut by hand (`info/grafts`, or a `shallow` file over commits
+  that are there) the distance is Git's too.
 - **The list of a search jumped back to its top** at the refresh after a hidden branch, tag or stash was deleted.
 - **With one branch shown alone, a stash made on a commit in the graph could be missing**, also with the whole history loaded, where
   commits are dated before their parents (a computer's clock behind).

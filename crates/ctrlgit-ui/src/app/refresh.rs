@@ -499,7 +499,7 @@ impl CtrlGitApp {
             true => Shown::default(),
             false => self.commits_at_hand(),
         };
-        let from_nothing = self.reads_from_nothing.is_due();
+        let from_the_disk = self.reads_from_nothing.empties_what_is_kept();
         // An open is of the first rows, wherever the view is.
         let in_view = match self.reads_from_nothing.is_an_open() {
             true => InView::default(),
@@ -524,7 +524,7 @@ impl CtrlGitApp {
                     search,
                     at_hand,
                     drawn,
-                    from_nothing,
+                    from_the_disk,
                     in_view,
                 };
                 let (res, ahead) = asked.read(&root);
@@ -559,6 +559,34 @@ impl CtrlGitApp {
                 shown.rows.same_history(&read.rows)
                     && LayoutInputs::of(shown).lay_out_as(&LayoutInputs::of(read))
             })
+    }
+
+    /// The history moved while the user scrolled: the view is over commits the refresh did not look for,
+    /// and `new` ends before them. They are looked for by another read, one: where the user goes on
+    /// scrolling the graph is shown all the same.
+    pub(super) fn reads_again_for_the_view(
+        &mut self,
+        new: &RepoState,
+        ahead: &RefreshAhead,
+    ) -> bool {
+        let read_again = std::mem::take(&mut self.graph_state.read_again_for_the_view);
+        let Some(shown) = self.repo_state.as_ref() else {
+            return false;
+        };
+        let moved = !self.reads_from_nothing.is_an_open()
+            && !shown.rows.same_history(&new.rows)
+            && new.unread(RepoPart::History).is_none()
+            && ctrlgit_core::repo::same_graph(shown, new)
+            && !super::found::shows_the_found(new);
+        // Without a layout there is no index either: it is shown as it is.
+        let index = ahead.layout.as_ref().filter(|layout| layout.is_of(new));
+        let Some(index) = index.filter(|_| moved && !read_again && !ahead.same_rows) else {
+            return false;
+        };
+        let row_of = |hash: &str| index.hash_to_idx.get(hash).copied();
+        let state = &mut self.graph_state;
+        state.read_again_for_the_view = !state.can_be_held(shown, new, &ahead.looked_for, row_of);
+        state.read_again_for_the_view
     }
 
     /// The history moved: the commits in view stay where they are in it, under the ones that come.
@@ -1058,8 +1086,8 @@ pub(super) struct AskedOfTheRefresh {
     /// goes by, when all of it was.
     pub at_hand: Shown,
     pub drawn: Option<(LayoutInputs, u64)>,
-    /// Asked by the user: from the disk, not from what was read of it before.
-    pub from_nothing: bool,
+    /// The first read since the user asked for one: from the disk, not from what was read of it before.
+    pub from_the_disk: bool,
     /// Where the view is and where it is going: as many rows are read as it takes to be there.
     pub in_view: InView,
 }
@@ -1075,7 +1103,7 @@ pub(super) struct InView {
 struct PlaceSought<'a> {
     /// How far under the place each of its commits is.
     commits: HashMap<&'a str, usize>,
-    rows_under_it: f32,
+    place: PlaceKept,
     /// The first of them that is there: how far under the place it was, and its row.
     found: Option<(usize, usize)>,
 }
@@ -1087,7 +1115,7 @@ impl<'a> PlaceSought<'a> {
             let commits = below.enumerate().map(|(past, row)| (&*row.hash, past));
             Self {
                 commits: commits.collect(),
-                rows_under_it: place.rows_under_it,
+                place: *place,
                 found: None,
             }
         };
@@ -1110,13 +1138,14 @@ impl<'a> PlaceSought<'a> {
 
     /// Whether the view can be there over `now`, with rows down to its lower edge.
     fn is_in(&self, now: &Shown) -> bool {
-        self.found.is_some_and(|(past, row)| {
-            // The row that says there is more counts too: the view goes down to it.
-            let under = (now.rows.len() + past + 1) as f32 - row as f32;
-            !now.has_more || under >= self.rows_under_it - 0.01
-        })
+        self.found
+            .is_some_and(|(past, row)| !now.has_more || self.place.fits(past, row, now.rows.len()))
     }
 }
+
+/// How many rows more the whole reads of [`reach_the_view`] bring, one after the other: each is a refresh
+/// of its own, and git goes through the history for it.
+const WHOLE_READS_FOR_THE_VIEW: [usize; 2] = [MORE_COMMITS_PAGE, 20 * MORE_COMMITS_PAGE];
 
 /// More commits came than there were rows under the view: those it is on are past the rows read, or too
 /// near their end for the view to be there, and it would be left over others. The next ones are read
@@ -1155,6 +1184,7 @@ pub(super) fn reach_the_view(
     // one may be of commits that are gone.
     let mut again: Option<Rc<(RepoState, RefreshCursor)>> = None;
     let mut kept = None;
+    let mut whole_reads = 0;
     while there < in_view.places.len() && now.has_more && now.rows.len() < most {
         let Some(from) = now.history.take() else {
             break;
@@ -1174,8 +1204,12 @@ pub(super) fn reach_the_view(
                 look(&now.rows[had..], had, &now)
             }
             HistoryPage::More { .. } => break,
+            // The references that keep moving would have it read whole without end.
+            HistoryPage::Reload if whole_reads == WHOLE_READS_FOR_THE_VIEW.len() => break,
             HistoryPage::Reload => {
                 now.history = Some(from);
+                let more = WHOLE_READS_FOR_THE_VIEW[whole_reads].min(most - had);
+                whole_reads += 1;
                 let Some((RefreshOutcome::Full(read), read_at)) = whole(had + more, &now) else {
                     break;
                 };
@@ -1216,6 +1250,8 @@ pub struct ReadsFromNothing {
     done: u64,
     /// The one of them that is an open timed by the *Performance Report*.
     as_opened: u64,
+    /// The last one what was read before was let go for.
+    emptied: u64,
 }
 
 impl ReadsFromNothing {
@@ -1225,6 +1261,12 @@ impl ReadsFromNothing {
 
     fn is_an_open(&self) -> bool {
         self.is_due() && self.as_opened == self.asked
+    }
+
+    /// Whether a read about to start is the first since one was asked. With a search on the graph's
+    /// commits stay due until it is closed, and what the reads after this one keep is new.
+    fn empties_what_is_kept(&mut self) -> bool {
+        self.is_due() && std::mem::replace(&mut self.emptied, self.asked) != self.asked
     }
 
     /// The full read under way is shown.
@@ -1245,7 +1287,7 @@ impl AskedOfTheRefresh {
         // A panic still answers (as a failed refresh): otherwise `is_refreshing` would stay set
         // and the app would never refresh again.
         let mut refused = None;
-        if self.from_nothing {
+        if self.from_the_disk {
             ctrlgit_core::git::inproc::read_from_the_disk(root);
         }
         #[cfg(test)]
@@ -1302,6 +1344,7 @@ impl AskedOfTheRefresh {
         };
         ahead.same_rows = same_rows;
         ahead.reached_the_view = reached_the_view;
+        ahead.looked_for = self.in_view.places.iter().map(|place| place.row).collect();
         ahead.refused = refused;
         (res, ahead)
     }
@@ -1333,6 +1376,8 @@ pub struct RefreshAhead {
     /// The rows are those drawn, and nothing their lines depend on changed: all that was made of them
     /// stays, and nothing is made again.
     pub same_rows: bool,
+    /// The rows of the places the commits in view were looked for from.
+    pub looked_for: Vec<usize>,
     /// More rows than were asked for were read, for the commits in view to be among them: the next
     /// reads are of as many.
     pub reached_the_view: bool,
@@ -1426,6 +1471,7 @@ pub(super) fn read_ahead(
     RefreshAhead {
         refused: None,
         same_rows: false,
+        looked_for: Vec::new(),
         reached_the_view: false,
         layout,
         on_head,
