@@ -616,6 +616,11 @@ fn lfs_status__e2e_a_read_of_another_repository_is_not_waited_for() {
                         *root == app.repo_root && lfs.tracked_patterns == ["*.psd"]
                     })
             });
+            // Git LFS, where it is installed, writes in the repository as it is asked for its files: the
+            // test's folder could not be removed under it (the Linux runner, 01/01/2027).
+            d.run_until("Git LFS to have answered", |app| {
+                app.settings_state.lfs_state_rx.is_none()
+            });
         }
     );
 }
