@@ -5,7 +5,7 @@ use crate::inspector::file_tree::{
 };
 use crate::theme::*;
 use ctrlgit_core::config::CtrlGitConfig;
-use ctrlgit_core::types::{RepoPart, RepoState};
+use ctrlgit_core::types::{NoCommit, RefOnNoCommit, RepoPart, RepoState};
 use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::collections::HashSet;
 
@@ -47,6 +47,12 @@ pub const FIND_DROPPED_STASHES: &str = "Find dropped stashes";
 
 pub enum SidebarAction {
     SelectCommit(String),
+    /// A remote branch or a tag, by its full name and the commit it is on, unless it is on none
+    /// ([`RepoState::on_no_commit`]).
+    SelectRef {
+        full: String,
+        hash: String,
+    },
     /// Open the Reflog Explorer on the commits nothing reaches any more.
     FindLostCommits,
     /// The Sparse Checkout window, from the Files tab.
@@ -3095,12 +3101,16 @@ Push:  {push}"));
                                     if state.picks.contains(PickKind::Remote, &rb_name) {
                                         paint_picked(ui, row_rect);
                                     }
+                                    let select = || SidebarAction::SelectRef {
+                                        full: format!("refs/remotes/{rb_name}"),
+                                        hash: rb.hash.clone(),
+                                    };
                                     if resp.clicked()
                                         && !eye_resp.clicked()
                                         && !eye_resp.hovered()
                                         && !state.picks.click(ui, PickKind::Remote, &rb_name)
                                     {
-                                        requested_action = Some(SidebarAction::SelectCommit(rb.hash.clone()));
+                                        requested_action = Some(select());
                                     }
 
                                     // In full when a local branch has its name, which git takes first.
@@ -3110,7 +3120,7 @@ Push:  {push}"));
                                     }
                                     match state.keys.row(ui, egui::Id::unique(("sidebar-remote", rb_name.as_str())), &resp) {
                                         Some(keys::RowAsk::Select) => {
-                                            requested_action = Some(SidebarAction::SelectCommit(rb.hash.clone()));
+                                            requested_action = Some(select());
                                         }
                                         Some(keys::RowAsk::Activate) => {
                                             requested_action = Some(checkout());
@@ -3857,12 +3867,16 @@ Right-click for options",
                     if state.picks.contains(PickKind::Tag, &t.name) {
                         paint_picked(ui, row_rect);
                     }
+                    let select = || SidebarAction::SelectRef {
+                        full: format!("refs/tags/{}", t.name),
+                        hash: t.hash.clone(),
+                    };
                     if resp.clicked()
                         && !eye_resp.clicked()
                         && !eye_resp.hovered()
                         && !state.picks.click(ui, PickKind::Tag, &t.name)
                     {
-                        requested_action = Some(SidebarAction::SelectCommit(t.hash.clone()));
+                        requested_action = Some(select());
                     }
 
                     if crate::double_click::on(&resp, ("tag", t.name.as_str())) && !eye_resp.hovered() {
@@ -3870,7 +3884,7 @@ Right-click for options",
                     }
                     match state.keys.row(ui, egui::Id::unique(("sidebar-tag", t.name.as_str())), &resp) {
                         Some(keys::RowAsk::Select) => {
-                            requested_action = Some(SidebarAction::SelectCommit(t.hash.clone()));
+                            requested_action = Some(select());
                         }
                         Some(keys::RowAsk::Activate) => {
                             requested_action = Some(SidebarAction::CheckoutTag(t.name.clone()));
@@ -3941,6 +3955,12 @@ Right-click for options",
                             return;
                         }
                         ui.set_min_width(200.0);
+                        // What needs a commit is off on a tag of a folder; on one of a file, also
+                        // what needs the files of one.
+                        let on = repo.on_no_commit(&format!("refs/tags/{tag_name}"));
+                        let no_commit = on.map(RefOnNoCommit::said);
+                        let no_files = (no_commit.as_deref())
+                            .filter(|_| on.is_some_and(|on| on.names != NoCommit::Folder));
                         if ui.button("ℹ View Tag Details…").clicked() {
                             requested_action = Some(SidebarAction::ViewTagDetails(tag_name.clone()));
                             crate::popup::close(ui);
@@ -3948,13 +3968,14 @@ Right-click for options",
                         ui.separator();
                         if crate::buttons::add_or_why(
                             ui,
-                            crate::branch_menu::checkout_off(repo).as_deref(),
+                            no_commit.clone().or_else(|| crate::branch_menu::checkout_off(repo)).as_deref(),
                             egui::Button::new(format!("\u{E182} {}", crate::labels::CHECK_OUT_TAG)),
                         ).clicked() {
                             requested_action = Some(SidebarAction::CheckoutTag(tag_name.clone()));
                             crate::popup::close(ui);
                         }
-                        if ui.button("\u{E3D4} Create Branch Here…").clicked() {
+                        let branch_here = egui::Button::new("\u{E3D4} Create Branch Here…");
+                        if crate::buttons::add_or_why(ui, no_commit.as_deref(), branch_here).clicked() {
                             requested_action = Some(SidebarAction::CreateBranchPrompt(tag_hash.clone()));
                             crate::popup::close(ui);
                         }
@@ -3965,7 +3986,12 @@ Right-click for options",
                         }
                         // What changed since the tag, on the branch checked out.
                         if let Some(current) = repo.branch.as_deref()
-                            && ui.button(format!("\u{E0A0} Compare with '{current}'")).clicked()
+                            && crate::buttons::add_or_why(
+                                ui,
+                                no_files,
+                                egui::Button::new(format!("\u{E0A0} Compare with '{current}'")),
+                            )
+                            .clicked()
                         {
                             requested_action = Some(SidebarAction::Branch(BranchAction::Compare {
                                 base: crate::branch_menu::tag_revision(repo, &tag_name),
@@ -3973,7 +3999,8 @@ Right-click for options",
                             }));
                             crate::popup::close(ui);
                         }
-                        if ui.button("\u{E00C} Export Tag as Archive…").clicked() {
+                        let export = egui::Button::new("\u{E00C} Export Tag as Archive…");
+                        if crate::buttons::add_or_why(ui, no_files, export).clicked() {
                             requested_action = Some(SidebarAction::ExportArchive(crate::branch_menu::tag_revision(repo, &tag_name)));
                             crate::popup::close(ui);
                         }

@@ -4501,7 +4501,13 @@ pub(super) fn render_prompt_modal(
                         ui.add_space(8.0);
 
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Target Commit:").color(text_secondary()));
+                            use ctrlgit_core::types::NoCommit;
+                            let target = match d.no_commit {
+                                None | Some(NoCommit::Missing) => "Target Commit:",
+                                Some(NoCommit::Folder) => "Target (a folder of files, no commit):",
+                                Some(NoCommit::File) => "Target (a file, no commit):",
+                            };
+                            ui.label(egui::RichText::new(target).color(text_secondary()));
                             let short_hash = d.target_commit.get(..8).unwrap_or(&d.target_commit);
                             ui.monospace(short_hash);
                         });

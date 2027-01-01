@@ -293,6 +293,7 @@ impl RepoState {
                     self.branches = take(&mut before.branches);
                     self.remote_branches = take(&mut before.remote_branches);
                     self.tags = take(&mut before.tags);
+                    self.refs_on_no_commit = take(&mut before.refs_on_no_commit);
                     self.remote_only_tags = take(&mut before.remote_only_tags);
                     self.tags_on_remotes = take(&mut before.tags_on_remotes);
                     self.remote_tag_lists_read = take(&mut before.remote_tag_lists_read);
@@ -450,6 +451,7 @@ impl RepoState {
                 && !now.iter().any(|r| r.name == short)
             {
                 now.push(old.clone());
+                (self.refs_on_no_commit).extend(before.on_no_commit(name).cloned());
                 kept = true;
             }
         }

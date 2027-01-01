@@ -271,8 +271,8 @@ commands.
   gits (`scripts/test-guard-with-git.sh`, R9.7). When the LTS distributions move to a newer git, the oldest tested
   git goes up and the branches below it go, except a check below the oldest tested git that only says what that
   git lacks (D17), instead of a git error: that one stays. *Source: Matteo, 2026-12-13 (0.32 phase 7), against a
-  client split by git version; decision D17; the exception approved by Matteo on 2026-12-13 (0.32 phase 8).* *Followed (review): 0.32 adds two branches, `FOR_EACH_REF_PEELS_GIT` (2.44) and
-  `MERGE_TREE_TREES_GIT` (2.45); `PULL_AUTOSTASH_GIT` (2.51) follows what that git does, and
+  client split by git version; decision D17; the exception approved by Matteo on 2026-12-13 (0.32 phase 8).* *Followed (review): 0.32 adds one branch,
+  `MERGE_TREE_TREES_GIT` (2.45) (the one for a tag of a tag, 2.44, is gone: the type `for-each-ref` gives says it); `PULL_AUTOSTASH_GIT` (2.51) follows what that git does, and
   `HOOK_ENABLED_BY_NAME_ONLY_GIT` (2.54 only, its constant since 0.33) turns off by name the hooks that git does not
   turn off by event. `UPDATE_REFS_GIT`,
   `MERGE_TREE_GIT` (2.38) and `MAINTENANCE_GIT` (2.30) are below the oldest tested git and stay by the exception:

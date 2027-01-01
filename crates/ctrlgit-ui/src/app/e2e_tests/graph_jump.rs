@@ -967,6 +967,191 @@ fn graph_from_commit__a_commit_pruned_brings_the_whole_graph_back() {
     );
 }
 
+/// Tags and a remote branch on no commit, each with what it is said to name: git lets them name
+/// anything (the Linux kernel's `v2.6.11` is of a folder).
+fn tag_no_commits(repo: &Path) -> Vec<(&'static str, &'static str)> {
+    git(repo, &["tag", "-a", "-m", "x", "folder", "HEAD^{tree}"]);
+    git(repo, &["tag", "folder-light", "HEAD^{tree}"]);
+    git(repo, &["tag", "-a", "-m", "x", "folder-again", "folder"]);
+    git(repo, &["tag", "-a", "-m", "x", "file", "HEAD:a.txt"]);
+    let tree = hash_of(repo, "HEAD^{tree}");
+    git(repo, &["update-ref", "refs/remotes/origin/odd", &tree]);
+    vec![
+        ("folder", "a folder of files"),
+        ("folder-light", "a folder of files"),
+        ("folder-again", "a folder of files"),
+        ("file", "a file"),
+    ]
+}
+
+/// Two commits, all of them loaded.
+fn short_history(area: &Path) -> PathBuf {
+    let repo = repo_named(area, "short");
+    fs::write(repo.join("a.txt"), "x\n").expect("write a file");
+    git(&repo, &["add", "a.txt"]);
+    git(&repo, &["commit", "-q", "-m", "a file"]);
+    repo
+}
+
+/// A tag on no commit was said to be too far down the graph, or in no branch, after a walk of the
+/// history, with *Show in Graph* beside it, which did nothing.
+#[test]
+fn graph_load_more__a_tag_on_no_commit_is_said_with_no_walk() {
+    run_isolated!(
+        "graph_load_more__a_tag_on_no_commit_is_said_with_no_walk",
+        |area| {
+            let long = long_history_repo(area);
+            let short = short_history(area);
+            let tags = tag_no_commits(&long);
+            tag_no_commits(&short);
+            let mut d = few(&long);
+            d.click_label("TAGS section");
+            for (repo, in_process) in [
+                (&long, true),
+                (&long, false),
+                (&short, true),
+                (&short, false),
+            ] {
+                d.app.config.git_in_process_reads = in_process;
+                d.app.open_repository(repo.to_string_lossy().into_owned());
+                refresh(&mut d);
+                let more = d.app.repo_state.as_ref().is_some_and(|repo| repo.has_more);
+                assert_eq!(more, repo == &long);
+                let asked = last_git_command_id();
+                let head = hash_of(repo, "HEAD");
+                for (tag, names) in &tags {
+                    d.app.select_commit_in_graph(head.clone());
+                    d.click_label(tag);
+                    d.settle();
+                    let said = format!("The tag {tag} is on no commit: it names {names}");
+                    assert_eq!(missed(&d), said);
+                    assert!(d.has(&said), "{:?}", d.visible_labels());
+                    assert!(!d.has("Show in Graph"), "there is no graph of it");
+                    assert_eq!(selected(&d.app), None, "no commit is");
+                }
+                let odd = SidebarAction::SelectRef {
+                    full: "refs/remotes/origin/odd".into(),
+                    hash: hash_of(repo, "HEAD^{tree}"),
+                };
+                let ctx = d.ctx.clone();
+                d.app.handle_sidebar_action(&ctx, odd);
+                d.settle();
+                let said =
+                    "The remote branch origin/odd is on no commit: it names a folder of files";
+                assert_eq!(missed(&d), said);
+                let ran = git_commands_since(repo, asked);
+                let about_it = |ran: &&String| ran.contains("rev-list") || ran.contains("cat-file");
+                assert_eq!(ran.iter().find(about_it), None);
+                // Another commit chosen: the line is gone.
+                d.app.select_commit_in_graph(head);
+                d.settle();
+                assert_eq!(missed(&d), "");
+            }
+        }
+    );
+}
+
+/// Whatever the id, and wherever it comes from: what the graph can't be shown from is said above
+/// the whole graph, without the button that would end here again.
+#[test]
+fn graph_from_commit__an_id_that_is_no_commit_is_said() {
+    run_isolated!(
+        "graph_from_commit__an_id_that_is_no_commit_is_said",
+        |area| {
+            let long = long_history_repo(area);
+            let short = short_history(area);
+            let mut d = few(&long);
+            for (repo, in_process) in [
+                (&long, true),
+                (&long, false),
+                (&short, true),
+                (&short, false),
+            ] {
+                d.app.config.git_in_process_reads = in_process;
+                d.app.open_repository(repo.to_string_lossy().into_owned());
+                refresh(&mut d);
+                let whole = rows(&d);
+                let (tree, blob) = (hash_of(repo, "HEAD^{tree}"), hash_of(repo, "HEAD:a.txt"));
+                let gone = "12345678".repeat(5);
+                for (id, why) in [
+                    (&tree, "is no commit: it is a folder of files"),
+                    (&blob, "is no commit: it is a file"),
+                    (&gone, "is not in this repository"),
+                ] {
+                    let ways: [fn(&mut CtrlGitApp, String); 3] = [
+                        CtrlGitApp::select_commit,
+                        CtrlGitApp::show_in_graph,
+                        CtrlGitApp::show_graph_from,
+                    ];
+                    for (at, way) in ways.iter().enumerate() {
+                        way(&mut d.app, id.clone());
+                        all_read(&mut d);
+                        let what = format!("{at}, {why}, in process {in_process}");
+                        assert_eq!(missed(&d), format!("{} {why}", &id[..7]), "{what}");
+                        assert!(!d.has("Show in Graph"), "{what}");
+                        assert_eq!((from(&d), rows(&d)), (None, whole), "{what}");
+                        assert_eq!(selected(&d.app), None, "{what}");
+                        let status = status_text(&d.app);
+                        assert!(!status.contains("no longer"), "{what}: {status}");
+                    }
+                }
+            }
+        }
+    );
+}
+
+/// From the first commit the graph is one row: the bar says that nothing comes before it, or, where a
+/// shallow clone ends, that what does is not here.
+#[test]
+fn graph_from_commit__the_first_commit_says_that_nothing_comes_before_it() {
+    run_isolated!(
+        "graph_from_commit__the_first_commit_says_that_nothing_comes_before_it",
+        |area| {
+            let (repo, mut d) = opened(area);
+            let first = git_line(&repo, &["rev-list", "--max-parents=0", "main"]);
+            let second = hash_of(&repo, "main~700");
+            let bar = |d: &mut Driver, commit: &str| {
+                d.app.show_graph_from(commit.to_string());
+                all_read(d);
+                d.run_until("the kind of clone", |app| app.repo_health().is_some());
+                d.settle();
+                let labels = d.visible_labels();
+                let of = |label: &&String| {
+                    label.contains("What came after") || label.contains("not what came after")
+                };
+                labels
+                    .iter()
+                    .find(of)
+                    .cloned()
+                    .unwrap_or_else(|| panic!("{labels:?}"))
+            };
+            let said = bar(&mut d, &first);
+            let wanted = format!(
+                "{} is the first commit: nothing comes before it (",
+                &first[..7]
+            );
+            assert!(said.starts_with(&wanted), "{said}");
+            assert_eq!(rows(&d), 1);
+            let said = bar(&mut d, &second);
+            assert!(said.contains("and what comes before it"), "{said}");
+
+            let shallow = area.join("shallow");
+            let url = format!("file://{}", repo.to_string_lossy().replace('\\', "/"));
+            let to = shallow.to_string_lossy().into_owned();
+            git(
+                area,
+                &["clone", "-q", "--depth=3", "--single-branch", &url, &to],
+            );
+            d.app.open_repository(to);
+            all_read(&mut d);
+            let last = git_line(&shallow, &["rev-list", "--max-parents=0", "HEAD"]);
+            let last = last.lines().next().expect("where it ends").to_string();
+            let said = bar(&mut d, &last);
+            assert!(said.contains("is where this shallow clone ends"), "{said}");
+        }
+    );
+}
+
 /// Back on a tab, the graph is in the view it was left in: the commits found, first parents, from a
 /// commit; and the way back from each is the same.
 #[test]

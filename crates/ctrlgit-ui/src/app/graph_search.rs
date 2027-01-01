@@ -683,7 +683,7 @@ impl CtrlGitApp {
                     CommitDown::Farther | CommitDown::NotShown => {
                         let why = app.why_not_reached(&reach.hash, &Ok(down));
                         app.graph_not_reached = Some(NotReached {
-                            hash: reach.hash.clone(),
+                            hash: Some(reach.hash.clone()),
                             why,
                         });
                         app.held_by(refs);

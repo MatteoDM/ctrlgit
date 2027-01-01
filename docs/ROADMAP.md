@@ -1752,7 +1752,11 @@ Repository enormi (dal piano Bitbucket, PR e repository enormi):
     **Prima di tutto** si prova, in un ramo, se un elenco leggero solo regge tutte le viste, anche quelle lette da git
     (filtro per cartella, *shallow*, SHA-256): se no, i modelli restano due e i vincoli raddoppiano. **Fatto quando** la prova
     sul grafo mostrato (passo 3 della storia lunga) passa sul modello nuovo, il codice delle pagine non c'è più, e sul kernel *Fine*
-    e il salto a un commit stanno sotto 3 s con il commit-graph. **L**, rischio alto.
+    e il salto a un commit stanno sotto 3 s con il commit-graph; e *Show in Graph* su un commit lontano porta al suo posto vero nel
+    grafo intero, con sopra i commit venuti dopo (Matteo, 01/01/2027). La 0.36.0 lo faceva caricando tutta la storia: sul kernel,
+    dal tag `v2.6.12-rc2` (il primo commit), 109 s e oltre 3 GB a macchina occupata, senza dire niente, e poi circa 35 s per ogni
+    azione. La 0.37 oltre 50 000 commit non lo fa più: mostra il grafo da quel commit in giù, dal primo una riga sola. Un secondo
+    pulsante che carica il grafo fino al commit è stato proposto e rifiutato da Matteo: aspetta questo modello. **L**, rischio alto.
 
   Restano anche: decidere se chiedere le firme di più schermate in un solo `git log --no-walk %G?`
   (oggi uno per schermata con un commit firmato: 516 in una corsa di 700 000 righe; `graph/canvas.rs` mette in
@@ -1814,6 +1818,14 @@ Pull request e CI (dallo stesso piano):
 
 ### Bassa priorità
 
+- [ ] **Un branch remoto che non sta su un commit, o che nomina un tag** (01/01/2027, correzione del tag `v2.6.11`; letto, non
+  riprodotto). Succede solo con un refspec scritto a mano (`refs/tags/*:refs/remotes/origin/tags/*`). Il clic su uno che nomina
+  una cartella o un file lo dice subito, come per un tag, ma nel suo menu checkout, merge, rebase, solo e *Create Branch Here…*
+  restano accesi e risponde Git con il suo errore. Uno che nomina un tag con messaggio resta con il codice del tag, non del
+  commit: non ha l'etichetta nel grafo e un clic dice «too far» o «not in the graph». Anche *Take File from Branch…* e i campi
+  di *Compare* elencano i tag che nominano un file solo, e lì l'errore è quello di Git. **Fatto quando** il menu di quel branch
+  è spento con il motivo (`RepoState::on_no_commit`), quello che nomina un tag sta sul commit del tag in grafo e clic senza
+  cambiare ciò che il push confronta, e i due elenchi lasciano fuori i tag di un file; con un test ciascuno. **S.**
 - [ ] **Edit Remote URL e un `pushInsteadOf`** (fase 2 del piano 0.34, 17/12/2026). La finestra prende i due
   indirizzi da `git remote -v`, che scrive l'indirizzo di push già riscritto da `url.<base>.pushInsteadOf`: un remote
   senza `pushurl` si apre con *Use separate Push URL* spuntato, e *Save Changes* scrive quell'indirizzo come

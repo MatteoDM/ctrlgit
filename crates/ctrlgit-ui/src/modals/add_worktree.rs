@@ -25,6 +25,8 @@ pub struct AddWorktreeForm {
     pub refs_ignore_case: bool,
     pub remote_branches: Vec<String>,
     pub tags: Vec<String>,
+    /// `RepoState::refs_on_no_commit`: git checks none of them out.
+    pub on_no_commit: Vec<ctrlgit_core::types::RefOnNoCommit>,
     /// Branches checked out in a worktree, with its folder: git refuses them a second time.
     pub checked_out: Vec<(String, String)>,
     /// Branches a rebase or a bisect in a worktree holds, with its folder: git refuses them too.
@@ -148,6 +150,15 @@ impl AddWorktreeForm {
         let new_branch = self.new_branch.trim();
         if reference.is_empty() {
             return Some("Choose the branch, tag or commit to check out".to_string());
+        }
+        // As git takes the name: a tag before a remote branch. The menus name the rest in full.
+        let on = (["", "refs/tags/", "refs/remotes/"].into_iter()).find_map(|kind| {
+            let full = format!("{kind}{reference}");
+            self.on_no_commit.iter().find(|on| on.name == full)
+        });
+        let is_a_branch = self.local_branches.iter().any(|b| b == reference);
+        if let Some(on) = on.filter(|_| !is_a_branch) {
+            return Some(on.said());
         }
         if !new_branch.is_empty() {
             if self.refs_ignore_case
@@ -431,6 +442,34 @@ mod tests {
             repo_root: "/src/app".into(),
             ..Default::default()
         }
+    }
+
+    /// git refuses it ("invalid reference") once the folder is chosen: said as the tag is.
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn worktree_add__a_tag_on_no_commit_is_refused_with_the_reason() {
+        use ctrlgit_core::types::{NoCommit, RefOnNoCommit};
+        let mut form = AddWorktreeForm {
+            local_branches: vec!["b".into()],
+            tags: vec!["b".into(), "v2".into()],
+            on_no_commit: ["refs/tags/b", "refs/tags/v2"]
+                .map(|name| RefOnNoCommit {
+                    name: name.into(),
+                    names: NoCommit::Folder,
+                })
+                .into(),
+            ..Default::default()
+        };
+        let why = "The tag v2 is on no commit: it names a folder of files";
+        for reference in ["v2", "refs/tags/v2"] {
+            form.reference = reference.into();
+            assert_eq!(form.problem().as_deref(), Some(why));
+        }
+        form.new_branch = "new".into();
+        assert_eq!(form.problem().as_deref(), Some(why));
+        form.new_branch.clear();
+        form.reference = "b".into();
+        assert_eq!(form.problem(), None, "the branch, as git takes it");
     }
 
     #[test]

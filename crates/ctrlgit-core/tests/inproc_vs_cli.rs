@@ -1761,6 +1761,16 @@ fn graph_log_matches_git() {
     git_at(&fx, same, &["tag", "light", "main~2"]);
     git_at(&fx, same, &["tag", "-a", "-m", "nested", "v1-again", "v1"]);
     git_at(&fx, same, &["tag", "tree-tag", "main^{tree}"]);
+    git_at(
+        &fx,
+        same,
+        &["tag", "-a", "-m", "t", "tree-again", "tree-tag"],
+    );
+    git_at(
+        &fx,
+        same,
+        &["tag", "-a", "-m", "t", "tree-nested", "tree-again"],
+    );
     // A remote-tracking branch and its HEAD symref.
     let tip = fx.git(&["rev-parse", "other"]);
     git_at(
@@ -1862,6 +1872,10 @@ fn refresh_reads_match_git(root: &str, what: &str) {
         "{what}: remote branches"
     );
     assert_eq!(json(&ours.tags), json(&theirs.tags), "{what}: tags");
+    assert_eq!(
+        ours.on_no_commit, theirs.on_no_commit,
+        "{what}: on no commit"
+    );
     let format = format!("--format={STASH_FORMAT}");
     assert_eq!(
         st::stash_output(root).unwrap(),

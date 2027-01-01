@@ -6,7 +6,7 @@ pub const LOG_FORMAT: &str = "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b";
 pub const DETAIL_FORMAT: &str =
     "%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%cn%x1f%ce%x1f%ct%x1f%G?%x1f%GS%x1f%GK%x1f%B";
 pub const STASH_FORMAT: &str = "%H%x1f%gd%x1f%gs%x1f%at%x1f%P";
-pub const REF_FORMAT: &str = "%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream)%1f%(upstream:remotename)%1f%(upstream:remoteref)%1f%(upstream:track)%1f%(HEAD)";
+pub const REF_FORMAT: &str = "%(refname)%1f%(objectname)%1f%(*objectname)%1f%(upstream)%1f%(upstream:remotename)%1f%(upstream:remoteref)%1f%(upstream:track)%1f%(HEAD)%1f%(objecttype)%1f%(*objecttype)";
 
 /// Parses output from `git log -z --format=LOG_FORMAT` into `Vec<Commit>`.
 pub fn parse_log(output: &str) -> Vec<Commit> {
@@ -244,6 +244,8 @@ pub struct ParsedRefs {
     pub tags: Vec<NamedRef>,
     /// The remote references no list shows ([`RepoState::unlisted_tips`]).
     pub unlisted: Vec<NamedRef>,
+    /// [`RepoState::refs_on_no_commit`].
+    pub on_no_commit: Vec<RefOnNoCommit>,
 }
 
 /// Parses `git for-each-ref --format=REF_FORMAT` output.
@@ -252,6 +254,7 @@ pub fn parse_refs(output: &str) -> ParsedRefs {
     let mut remote_branches = Vec::new();
     let mut tags = Vec::new();
     let mut unlisted = Vec::new();
+    let mut on_no_commit = Vec::new();
 
     for line in output.lines() {
         if line.trim().is_empty() {
@@ -270,6 +273,17 @@ pub fn parse_refs(output: &str) -> ParsedRefs {
         let remote_ref = parts.get(5).copied().unwrap_or("");
         let track = parts.get(6).copied().unwrap_or("");
         let head = parts.get(7).copied().unwrap_or("");
+        // Through the tags between, as the id.
+        let kind = parts.get(if peeled.is_empty() { 8 } else { 9 });
+        let names = match kind.copied() {
+            Some("tree") => Some(NoCommit::Folder),
+            Some("blob") => Some(NoCommit::File),
+            _ => None,
+        };
+        on_no_commit.extend(names.map(|names| RefOnNoCommit {
+            name: refname.to_string(),
+            names,
+        }));
 
         if let Some(branch_name) = refname.strip_prefix("refs/heads/") {
             let mut upstream_info = None;
@@ -330,6 +344,7 @@ pub fn parse_refs(output: &str) -> ParsedRefs {
         remote_branches,
         tags,
         unlisted,
+        on_no_commit,
     }
 }
 

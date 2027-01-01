@@ -11,7 +11,7 @@ use super::inproc::{InprocResult, err, lossy, open, require_enabled};
 use super::inproc_cache::Counts;
 use super::inproc_walk::{Between, Skews, sorted_as};
 use crate::rows::{Known, WalkedAt};
-use crate::types::{Commit, Row};
+use crate::types::{Commit, NoCommit, Row};
 use gix::bstr::{BStr, ByteSlice};
 use std::borrow::Cow;
 use std::cmp::Reverse;
@@ -500,6 +500,28 @@ pub fn has_commit(root: &str, id: &str) -> InprocResult<bool> {
     Ok(found.is_some_and(|object| object.kind == gix::objs::Kind::Commit))
 }
 
+/// What `id` (a full one) is, through tags, when it is no commit: the headers of one object and of
+/// the tags before it. As [`has_commit`], it downloads nothing.
+pub fn no_commit(root: &str, id: &str) -> InprocResult<Option<NoCommit>> {
+    use gix::objs::Kind;
+    let repo = open(root)?;
+    let mut id = gix::ObjectId::from_hex(id.as_bytes()).map_err(err)?;
+    loop {
+        let Some(header) = repo.try_find_header(id).map_err(err)? else {
+            return Ok(Some(NoCommit::Missing));
+        };
+        match header.kind() {
+            Kind::Commit => return Ok(None),
+            Kind::Tree => return Ok(Some(NoCommit::Folder)),
+            Kind::Blob => return Ok(Some(NoCommit::File)),
+            Kind::Tag => {
+                let tag = repo.find_tag(id).map_err(err)?;
+                id = tag.target_id().map_err(err)?.detach();
+            }
+        }
+    }
+}
+
 /// The gitlinks of `commit` (a full id), `(path, commit)`: those `git ls-tree -r -z` lists. An
 /// error when a tree of it is not here (a partial clone), or for a path that is not UTF-8.
 pub fn commit_gitlinks(root: &str, commit: &str) -> InprocResult<Vec<(String, String)>> {
@@ -972,9 +994,13 @@ pub fn refs_output(root: &str) -> InprocResult<String> {
         let target = reference.follow_to_object().map_err(err)?.detach();
         // `%(*objectname)`: what an annotated tag points to, through nested tags.
         let object = repo.find_object(target).map_err(err)?;
-        let deref = match object.kind {
-            gix::object::Kind::Tag => object.peel_tags_to_end().map_err(err)?.id.to_string(),
-            _ => String::new(),
+        let kind = object.kind;
+        let (deref, deref_kind) = match kind {
+            gix::object::Kind::Tag => {
+                let tagged = object.peel_tags_to_end().map_err(err)?;
+                (tagged.id.to_string(), tagged.kind.to_string())
+            }
+            _ => (String::new(), String::new()),
         };
         let (mut upstream, mut remote, mut remote_ref, mut track) =
             (String::new(), String::new(), String::new(), String::new());
@@ -989,7 +1015,7 @@ pub fn refs_output(root: &str) -> InprocResult<String> {
             " "
         };
         out.push_str(&format!(
-            "{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\n",
+            "{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\x1f{}\n",
             name.as_bstr(),
             target,
             deref,
@@ -997,7 +1023,9 @@ pub fn refs_output(root: &str) -> InprocResult<String> {
             remote,
             remote_ref,
             track,
-            is_head
+            is_head,
+            kind,
+            deref_kind
         ));
     }
     if counted != *before {

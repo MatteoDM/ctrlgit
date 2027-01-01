@@ -5564,6 +5564,7 @@ impl CtrlGitApp {
                 .filter(|n| !n.ends_with("/HEAD"))
                 .collect(),
             tags: repo.tags.iter().map(|t| t.name.clone()).collect(),
+            on_no_commit: repo.refs_on_no_commit.clone(),
             checked_out: repo
                 .worktrees
                 .iter()

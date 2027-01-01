@@ -118,6 +118,45 @@ pub struct NamedRef {
     pub hash: String,
 }
 
+/// What an id names that is no commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NoCommit {
+    /// A tree: the files of a folder, as the Linux kernel's tag `v2.6.11`.
+    Folder,
+    /// A blob.
+    File,
+    /// Nothing: the repository does not have it.
+    Missing,
+}
+
+/// A tag, or a remote branch, on no commit: git lets either name any object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefOnNoCommit {
+    /// The full name.
+    pub name: String,
+    pub names: NoCommit,
+}
+
+impl RefOnNoCommit {
+    /// "The tag v2.6.11 is on no commit: it names a folder of files".
+    pub fn said(&self) -> String {
+        let (kind, name) = if let Some(tag) = self.name.strip_prefix("refs/tags/") {
+            ("tag", tag)
+        } else if let Some(branch) = self.name.strip_prefix("refs/remotes/") {
+            ("remote branch", branch)
+        } else {
+            let name = self.name.strip_prefix("refs/heads/").unwrap_or(&self.name);
+            ("branch", name)
+        };
+        let names = match self.names {
+            NoCommit::Folder => "a folder of files",
+            NoCommit::File => "a file",
+            NoCommit::Missing => "nothing in this repository",
+        };
+        format!("The {kind} {name} is on no commit: it names {names}")
+    }
+}
+
 /// A tag published on one or more remotes that does not exist locally.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub struct RemoteTag {
@@ -153,6 +192,8 @@ pub struct TagDetail {
     pub name: String,
     pub hash: String,
     pub target_commit: String,
+    /// What `target_commit` is when it is no commit.
+    pub no_commit: Option<NoCommit>,
     pub is_annotated: bool,
     pub is_signed: bool,
     pub tagger_name: Option<String>,
@@ -832,6 +873,13 @@ pub struct RepoState {
     #[serde(rename = "remoteBranches")]
     pub remote_branches: Vec<NamedRef>,
     pub tags: Vec<NamedRef>,
+    /// Those of the remote branches and tags that are on no commit: seldom any.
+    #[serde(
+        rename = "refsOnNoCommit",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub refs_on_no_commit: Vec<RefOnNoCommit>,
     /// Two branches, or two tags, whose names differ only by case are one file here (Windows and macOS):
     /// a new name is checked for it as it is typed (`ops::taken_in_another_case`).
     #[serde(rename = "refsIgnoreCase", default)]
@@ -922,6 +970,13 @@ pub struct RepoState {
     /// The hooks git runs here, read with the state (`hooks::active_hooks_with`).
     #[serde(default)]
     pub hooks: crate::hooks::RepoHooks,
+}
+
+impl RepoState {
+    /// What the tag or remote branch `full` (`refs/tags/v1`) is on, when that is no commit.
+    pub fn on_no_commit(&self, full: &str) -> Option<&RefOnNoCommit> {
+        self.refs_on_no_commit.iter().find(|r| r.name == full)
+    }
 }
 
 /// A part of the repository the window shows, read by itself by a refresh: when it can't be read, the

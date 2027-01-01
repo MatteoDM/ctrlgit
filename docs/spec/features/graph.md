@@ -427,14 +427,18 @@ hundreds of thousands of commits opens at once.
   it down (`graph.from-commit`); for one chosen the graph stays, and a line above it says why with *Show in Graph* beside
   it: *1a2b3c4 is more than 50000 commits down the graph, too far to load*; *1a2b3c4 is not in the graph: some branches,
   tags or stashes are hidden* (or *only 'x' is shown*, *it follows first parents only*, *it is filtered by a path*, *the graph is
-  shown from … down*, *no branch, tag or stash has it*); *Where 1a2b3c4 is in the graph can't be read: <error>*. A stash with
+  shown from … down*, *no branch, tag or stash has it*); *Where 1a2b3c4 is in the graph can't be read: <error>*. What is no commit is said so, with no walk of the history,
+  nothing selected and no *Show in Graph*: a tag or a remote branch chosen in the sidebar at once, from the read of the
+  references (*The tag v2.6.11 is on no commit: it names a folder of files*, or *a file*); any other id once it is looked at
+  (one object, on the thread: *1a2b3c4 is no commit: it is a folder of files*, *1a2b3c4 is not in this repository*). A stash with
   no row is reached by the commit it was made on. Another commit chosen, a search of the whole history or the wheel ends a jump: none stays on to
   move the view later. The arrows in the Reflog start none: the graph goes to the last entry once it is shown. A commit
   missing from the repository (a damaged disk) ends the history of its branch: the commits after it are shown, and a
   note names it (*Part of the history can't be read*).
 - **Settings**: `ctrlgit.graph.initialLoadCommits` (1 000; 50 to 50 000).
 - **Uses**: `graph.lanes`, `graph.show`, `graph.from-commit`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_load_more__e2e_a_way_to_a_place_that_falls_past_the_rows_ends_there`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph_jump.rs::graph_load_more__a_tag_on_no_commit_is_said_with_no_walk`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_load_more__e2e_a_way_to_a_place_that_falls_past_the_rows_ends_there`,
   `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_load_more__e2e_a_way_to_a_commit_that_falls_past_the_rows_ends_there`,
   `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_load_more__e2e_the_page_after_the_rows_read_for_the_view_follows_them`,
   `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_load_more__e2e_a_way_to_a_commit_ends_there_though_others_come`,
@@ -733,14 +737,17 @@ its branches and merges without loading the commits after it.
   `--first-parent` with `graph.first-parent`.
 - **Thread**: *background* (the refresh thread), paged as `graph.load-more`.
 - **After**: the commit is the first row, selected; a bar says *Graph from a commit:* *<hash> (<subject>) and what comes
-  before it: not what came after, nor the other branches* (*reading <hash> and what comes before it…* until it is there), with
+  before it: not what came after, nor the other branches* (*reading <hash> and what comes before it…* until it is there; from
+  the first commit, whose graph is one row, *<hash> is the first commit: nothing comes before it (<subject>). What came after
+  is not shown*; in a shallow clone *<hash> is where this shallow clone ends: nothing before it is here…*), with
   **Show the Whole Graph**. The WIP row shows only from
   `HEAD`. Solo, the hidden refs and the path filter wait, their banners away; choosing solo or a path leaves this view. The funnel
   searches what is shown. **Show the Whole Graph**, `Esc` (after a diff, a search and a selection of several) and the
   palette bring back the graph as it was, on the row it was on; the commit selected stays so, also where that graph lacks
   it. Kept per repository tab for the session, not saved.
 - **Refuses**: the palette: *The repository has no commit yet*; *The graph is not shown from a commit*. The commit is in
-  the repository no more: *<hash> is no longer in the repository; showing the whole graph*.
+  the repository no more: *<hash> is no longer in the repository; showing the whole graph*. An id that is no commit: the whole
+  graph, with the reason in the line above it, as in `graph.load-more`.
 - **Uses**: `graph.load-more`, `graph.first-parent`, `graph.solo`, `graph.hide-ref`, `graph.path-filter`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph_jump.rs::graph_from_commit__shows_what_comes_before_it_and_goes_back_where_it_was`,
   `graph_jump.rs::graph_from_commit__solo_and_the_path_filter_come_back_after`,
@@ -750,7 +757,9 @@ its branches and merges without loading the commits after it.
   `graph_jump.rs::graph_from_commit__from_a_commit_found_it_goes_back_where_the_graph_was`,
   `graph_jump.rs::graph_from_commit__its_commits_are_not_the_whole_graph_when_that_is_unread`,
   `graph_jump.rs::graph_from_commit__a_commit_pruned_brings_the_whole_graph_back`,
-  `graph_jump.rs::graph_from_commit__each_view_of_the_graph_comes_back_with_its_tab`.
+  `graph_jump.rs::graph_from_commit__each_view_of_the_graph_comes_back_with_its_tab`,
+  `graph_jump.rs::graph_from_commit__an_id_that_is_no_commit_is_said`,
+  `graph_jump.rs::graph_from_commit__the_first_commit_says_that_nothing_comes_before_it`.
 
 Acceptance:
 
@@ -760,6 +769,7 @@ Acceptance:
 - [ ] From a lost commit of the reflog, **Show the Whole Graph** leaves that commit selected.
 - [ ] *Show in Graph* on a commit found 1 200 000 commits down shows the graph from it, without the rows above it.
 - [ ] Another repository's tab and back: the graph is still from that commit.
+- [ ] From the first commit, the bar says that nothing comes before it.
 
 ### `graph.first-parent` — First-parent history
 

@@ -813,6 +813,57 @@ fn tag_details__a_tag_of_a_tag_gives_the_commit_with_every_git() {
     assert_eq!(outer.message.as_deref(), Some("outer"));
 }
 
+/// git lets a tag name anything: what one is on, when that is no commit, is known with the tags,
+/// through the tags between, as git and the read in process give it.
+#[test]
+fn tag_details__a_tag_on_no_commit_says_what_it_names() {
+    use ctrlgit_core::git::{inproc_state, parse::parse_refs};
+    use ctrlgit_core::types::NoCommit;
+    let area = TestArea::new("tag_on_no_commit");
+    let repo = area.repo("repo");
+    commit_file(&repo, "file.txt", "one\n", "one");
+    git(&repo, &["tag", "-a", "fine", "-m", "x"]);
+    git(&repo, &["tag", "-a", "fine-again", "-m", "x", "fine"]);
+    git(&repo, &["tag", "folder-light", "HEAD^{tree}"]);
+    git(&repo, &["tag", "-a", "folder", "-m", "x", "HEAD^{tree}"]);
+    git(&repo, &["tag", "-a", "folder-again", "-m", "x", "folder"]);
+    git(&repo, &["tag", "-a", "file", "-m", "x", "HEAD:file.txt"]);
+    git(&repo, &["tag", "-a", "file-again", "-m", "x", "file"]);
+    let wanted = [
+        ("file", Some(NoCommit::File)),
+        ("file-again", Some(NoCommit::File)),
+        ("fine", None),
+        ("fine-again", None),
+        ("folder", Some(NoCommit::Folder)),
+        ("folder-again", Some(NoCommit::Folder)),
+        ("folder-light", Some(NoCommit::Folder)),
+    ];
+    let in_process = parse_refs(&inproc_state::refs_output(root(&repo)).expect("in process"));
+    let with_git = parse_refs(&ctrlgit_core::repo::refs_with_git(root(&repo)).expect("with git"));
+    for read in [in_process, with_git] {
+        let found: Vec<_> = (read.on_no_commit.iter())
+            .map(|on| (on.name.as_str(), Some(on.names)))
+            .collect();
+        let named: Vec<_> = (wanted.iter().filter(|(_, names)| names.is_some()))
+            .map(|(tag, names)| (format!("refs/tags/{tag}"), *names))
+            .collect();
+        let named: Vec<_> = named
+            .iter()
+            .map(|(tag, names)| (tag.as_str(), *names))
+            .collect();
+        assert_eq!(found, named);
+    }
+    for (tag, names) in wanted {
+        let detail = ctrlgit_core::ops::read_tag_detail(root(&repo), tag).expect("its details");
+        assert_eq!(detail.no_commit, names, "{tag}");
+        let id = git(&repo, &["rev-parse", tag]).trim().to_string();
+        let looked = ctrlgit_core::repo::no_commit(root(&repo), &id).expect("a look");
+        assert_eq!(looked, names, "{tag}");
+    }
+    let gone = ctrlgit_core::repo::no_commit(root(&repo), &"12345678".repeat(5)).expect("a look");
+    assert_eq!(gone, Some(NoCommit::Missing));
+}
+
 /// The background fetch fetches the repository's remotes, never inside its submodules, even with
 /// `submodule.recurse` or `fetch.recurseSubmodules` on: a fetch there runs with the submodule's
 /// own settings and hooks, which nobody asked for in the background. The user's Fetch still

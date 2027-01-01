@@ -1053,6 +1053,58 @@ fn e2e_annotated_and_signed_tag_creation_and_details() {
 }
 
 /// Checking out a tag from the sidebar moves HEAD there (detached), not only the selection.
+/// What needs a commit is off on a tag of a folder or of a file, with the reason, and a double click
+/// runs nothing; what git allows stays.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn tag_checkout__a_tag_on_no_commit_is_refused_before_git_runs() {
+    run_isolated!(
+        "tag_checkout__a_tag_on_no_commit_is_refused_before_git_runs",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["tag", "-a", "-m", "x", "folder", "HEAD^{tree}"]);
+            git(&repo, &["tag", "file", "HEAD:a.txt"]);
+            git(&repo, &["tag", "fine", "HEAD"]);
+            let mut d = Driver::open(&repo);
+            d.click_label("TAGS section");
+            d.settle();
+            for (tag, names, has_files) in [
+                ("folder", "a folder of files", true),
+                ("file", "a file", false),
+            ] {
+                d.context_click_label(tag);
+                d.settle();
+                for (label, on) in [
+                    ("\u{E182} Check Out Tag (Detached HEAD)", false),
+                    ("\u{E3D4} Create Branch Here…", false),
+                    ("\u{E0A0} Compare with 'main'", has_files),
+                    ("\u{E00C} Export Tag as Archive…", has_files),
+                    ("\u{E4C0} Push Tag to Remote", true),
+                    ("\u{E4A6} Delete Tag…", true),
+                ] {
+                    assert_eq!(d.enabled(label), Some(on), "{tag}: {label}");
+                }
+                d.key(Key::Escape, Modifiers::NONE);
+                d.settle();
+                let asked = last_git_command_id();
+                let ctx = d.ctx.clone();
+                let checkout = SidebarAction::CheckoutTag(tag.to_string());
+                d.app.handle_sidebar_action(&ctx, checkout);
+                d.settle();
+                let said = format!("The tag {tag} is on no commit: it names {names}");
+                assert_eq!(
+                    status_text(&d.app),
+                    format!("{said}. Nothing was checked out.")
+                );
+                assert_eq!(git_commands_since(&repo, asked), Vec::<String>::new());
+                // Nor is a CI status read for what is no commit, once it is pushed.
+                assert!(d.app.tags_pushed_follow_up(&[tag.to_string()]).is_none());
+            }
+            assert!(d.app.tags_pushed_follow_up(&["fine".to_string()]).is_some());
+        }
+    );
+}
+
 #[test]
 fn e2e_sidebar_checks_out_a_tag() {
     run_isolated!("e2e_sidebar_checks_out_a_tag", |area| {

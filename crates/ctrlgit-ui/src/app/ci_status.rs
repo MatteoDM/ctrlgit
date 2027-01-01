@@ -379,10 +379,13 @@ impl CtrlGitApp {
     /// What pushing the tags `names` asks for once it worked: the commits they point at
     /// (annotated tags peeled), whose CI is read again.
     pub(super) fn tags_pushed_follow_up(&self, names: &[String]) -> Option<JobFollowUp> {
-        let tags = &self.repo_state.as_ref()?.tags;
-        let mut commits: Vec<String> = tags
-            .iter()
+        let repo = self.repo_state.as_ref()?;
+        let mut commits: Vec<String> = (repo.tags.iter())
             .filter(|tag| names.contains(&tag.name))
+            .filter(|tag| {
+                repo.on_no_commit(&format!("refs/tags/{}", tag.name))
+                    .is_none()
+            })
             .map(|tag| tag.hash.clone())
             .collect();
         commits.sort();

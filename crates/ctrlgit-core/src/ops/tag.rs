@@ -101,6 +101,12 @@ pub fn read_tag_detail(root: &str, tag_name: &str) -> AppResult<TagDetail> {
         obj_hash.clone()
     };
 
+    let on_a_commit = parts[10].trim_end() == "commit" || obj_type == "commit";
+    let no_commit = match on_a_commit {
+        true => None,
+        false => crate::repo::no_commit(root, &target_commit)?,
+    };
+
     let message = if is_annotated {
         let mut full_msg = String::new();
         if !subject.is_empty() {
@@ -159,6 +165,7 @@ pub fn read_tag_detail(root: &str, tag_name: &str) -> AppResult<TagDetail> {
         name,
         hash: obj_hash,
         target_commit,
+        no_commit,
         is_annotated,
         is_signed,
         tagger_name,

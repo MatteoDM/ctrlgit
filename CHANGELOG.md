@@ -16,7 +16,8 @@ and stops if the section is missing.
 ### Added
 - **Show Graph From Here**: the graph of one commit and what comes before it, wherever it is in the history, as `git log <commit>`
   lists it. In the menu of a commit, of a branch and of a reflog entry (a lost commit too), and in the palette. A bar above the
-  graph says so; **Show the Whole Graph** or `Esc` goes back where the graph was.
+  graph says so, and from the first commit that nothing comes before it; **Show the Whole Graph** or `Esc` goes back where the
+  graph was.
 - **Show in Graph** in the menu of a commit found by the search of the whole history.
 
 ### Changed
@@ -31,9 +32,11 @@ and stops if the section is missing.
   fetch or a checkout reads only what came, and the commits are no longer in memory twice meanwhile. `F5` still reads everything.
 - **Commits that arrive no longer push down the ones you are looking at.** Scrolled down, the graph stays on the same commits; at the
   top it shows the new ones.
-- **A commit you choose that the graph does not go to is said**, above the graph, with the reason (its branch is hidden, it is too
-  far down) and **Show in Graph** beside it. *Show in Graph* reaches any commit: near, by loading the graph up to it; far, or
-  not in the graph, with the graph from it down.
+- **Choosing a commit more than 50 000 commits down no longer loads the graph down to it.** On very large histories that took
+  minutes and gigabytes of memory, with nothing said, and every action was slow after. The graph stays where it is, and a line
+  above it says so, with **Show in Graph** beside it: the graph from that commit down, without the commits after it. The line also
+  says why when the graph does not show a commit (its branch is hidden). *Show in Graph* reaches any commit: near, by loading the
+  graph up to it; far, or not in the graph, with the graph from it down; where there is no commit to show, it says why.
 - **A commit missing from the repository** (a damaged disk) no longer empties the graph: the commits after it are shown, and a note
   names it. The search goes on with the other branches.
 - **What CtrlGit can't read is said, never shown as empty.** When Git can't read the changes, the branches, the history, the
@@ -64,6 +67,9 @@ and stops if the section is missing.
   is not a regular one, of the repository, its worktrees or the submodules in its Git folder: CtrlGit says which file it is, or, for one of a stopped operation, goes on without it.
 - *Continue* of a rebase Git was stopped in no longer leaves a commit out when another one's subject is not in UTF-8, and a *Reword*
   a hook refused there gets its new message.
+- **Choosing a tag on no commit did nothing and said nothing** (Git lets a tag name a folder of files, as the Linux kernel's
+  `v2.6.11`). What it names is said at once above the graph, and what needs a commit (*Check Out Tag*, *Create Branch Here…*, a
+  new worktree) is off with the reason, in place of Git's error once started.
 - **The menu of an old commit offered to fast-forward the branch to it** when the branch already had it and the graph had not loaded
   that far (a commit found by the search): it did nothing. It is offered only where the branch is behind the commit.
 - **With one branch shown alone and a path filter, the search listed stashes that change nothing of that path**, which the graph

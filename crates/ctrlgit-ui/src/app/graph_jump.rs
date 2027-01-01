@@ -4,6 +4,7 @@
 
 use super::*;
 use ctrlgit_core::repo::{CommitDown, GraphView};
+use ctrlgit_core::types::NoCommit;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -67,10 +68,30 @@ impl Drop for Jump {
     }
 }
 
-/// A commit selected that the graph did not go to, and why.
+/// What was chosen that the graph did not go to, and why.
 pub(super) struct NotReached {
-    pub hash: String,
+    /// The commit selected; `None` when it is no commit: nothing is selected, and there is no graph of
+    /// it to offer.
+    pub hash: Option<String>,
     pub why: String,
+}
+
+/// What the look at a commit not loaded found.
+enum Looked {
+    Down(Result<CommitDown, String>),
+    /// Not near in the graph shown, from another commit down, and near in the whole one.
+    InTheWhole,
+    NoCommit(NoCommit),
+}
+
+/// Why there is no graph of `hash`, which is no commit.
+fn why_no_commit(hash: &str, names: NoCommit) -> String {
+    let name = short(hash);
+    match names {
+        NoCommit::Folder => format!("{name} is no commit: it is a folder of files"),
+        NoCommit::File => format!("{name} is no commit: it is a file"),
+        NoCommit::Missing => format!("{name} is not in this repository"),
+    }
 }
 
 fn short(hash: &str) -> &str {
@@ -145,23 +166,29 @@ impl CtrlGitApp {
             self.load_up_to(before);
             return;
         }
-        if place.is_some() || !repo.has_more && self.graph_place.from.is_none() {
-            let down = match place {
-                Some(_) => CommitDown::Farther,
-                None => CommitDown::NotShown,
-            };
+        if place.is_some() {
             self.graph_jump = Some(jump(None));
-            self.not_reached(Ok(down));
+            self.not_reached(Ok(CommitDown::Farther));
             return;
         }
-        // Where it is takes a walk of the history: on a thread, never on the window's.
-        let (view, stop) = (GraphView::of(repo), Arc::new(AtomicBool::new(false)));
+        // Whether it is a commit takes the disk, and where it is a walk of the history, where not all
+        // of it is loaded: on a thread, never on the window's.
+        let all_loaded = !repo.has_more && self.graph_place.from.is_none();
+        let view = (!all_loaded).then(|| GraphView::of(repo));
+        let stop = Arc::new(AtomicBool::new(false));
         let from_a_commit = self.graph_place.from.is_some();
         self.graph_jump = Some(jump(Some(stop.clone())));
         let (looked_for, answer_for) = (row, stop.clone());
         self.read_then(
             "place of the commit in the graph",
             move |root| {
+                // No walk finds what is no commit: the whole history would be gone through.
+                if let Ok(Some(names)) = ctrlgit_core::repo::no_commit(root, &looked_for) {
+                    return Looked::NoCommit(names);
+                }
+                let Some(view) = view else {
+                    return Looked::Down(Ok(CommitDown::NotShown));
+                };
                 let here = view.commit_down(root, &looked_for, reached_rows(), &stop);
                 // The graph from another commit down lacks it: the whole one may have it near.
                 let near = |down: &ctrlgit_core::AppResult<CommitDown>| {
@@ -173,9 +200,12 @@ impl CtrlGitApp {
                             .commit_down(root, &looked_for, reached_rows(), &stop)
                     })
                     .filter(near);
-                (here.map_err(|error| error.to_string()), whole.is_some())
+                match whole {
+                    Some(_) => Looked::InTheWhole,
+                    None => Looked::Down(here.map_err(|error| error.to_string())),
+                }
             },
-            move |app, (here, in_the_whole)| {
+            move |app, looked| {
                 let of_this = |jump: &&mut Jump| {
                     (jump.counting.as_ref()).is_some_and(|stop| Arc::ptr_eq(stop, &answer_for))
                 };
@@ -188,13 +218,17 @@ impl CtrlGitApp {
                     app.forget_the_jump();
                     return;
                 }
-                match here {
-                    Ok(CommitDown::After(before)) => app.load_up_to(before),
-                    _ if in_the_whole => {
+                match looked {
+                    Looked::Down(Ok(CommitDown::After(before))) => app.load_up_to(before),
+                    Looked::Down(down) => app.not_reached(down),
+                    Looked::InTheWhole => {
                         app.forget_the_jump();
                         app.show_whole_graph_at(Some(selected));
                     }
-                    here => app.not_reached(here),
+                    Looked::NoCommit(names) => {
+                        let why = why_no_commit(&jump.row, names);
+                        app.say_no_commit_chosen(why);
+                    }
                 }
             },
         );
@@ -263,9 +297,40 @@ impl CtrlGitApp {
         }
         let why = self.why_not_reached(&jump.selected, &down);
         self.graph_not_reached = Some(NotReached {
-            hash: jump.selected.clone(),
+            hash: Some(jump.selected.clone()),
             why,
         });
+    }
+
+    /// What was chosen is no commit: nothing is selected, and the line above the graph says `why`.
+    fn say_no_commit_chosen(&mut self, why: String) {
+        self.forget_the_jump();
+        self.graph_place.once_shown = None;
+        self.selected_hashes.clear();
+        self.take_the_chosen();
+        self.commit_detail = None;
+        self.multi_commit_detail = None;
+        self.graph_state.last_clicked_hash = None;
+        self.graph_not_reached = Some(NotReached { hash: None, why });
+    }
+
+    /// A tag or a remote branch chosen in the sidebar, by full name: whether it is on no commit, which
+    /// is said. The read of the references knows it: nothing is looked for.
+    pub(super) fn said_on_no_commit(&mut self, full: &str) -> bool {
+        let repo = self.repo_state.as_ref();
+        let Some(said) = repo.and_then(|repo| Some(repo.on_no_commit(full)?.said())) else {
+            return false;
+        };
+        if !self.merge_picks_stay() {
+            self.active_tab = AppTab::Graph;
+            // As a commit chosen does: the graph in place of a diff or the merge tool.
+            self.inspector_state.selected_file = None;
+            self.inspector_state.diff_content = None;
+            self.inspector_state.conflict_editor = None;
+            self.inspector_state.diff_selection.clear();
+            self.say_no_commit_chosen(said);
+        }
+        true
     }
 
     pub(super) fn why_not_reached(&self, hash: &str, down: &Result<CommitDown, String>) -> String {
@@ -426,15 +491,44 @@ impl CtrlGitApp {
             Some(unread) => bad(&unread.why),
             None => read.rows.is_empty() && !super::found::shows_the_found(read),
         };
-        if gone {
-            self.leave_the_graph_from_a_commit();
-            self.let_go_of(&from);
+        if !gone {
+            return false;
+        }
+        let was_shown = (self.repo_state.as_ref())
+            .is_some_and(|repo| crate::branch_menu::shown_from(repo) == Some(from.as_str()));
+        self.leave_the_graph_from_a_commit();
+        self.let_go_of(&from);
+        if was_shown {
             self.status_after_refresh = Some(self.after_read(format!(
                 "{} is no longer in the repository; showing the whole graph",
                 short(&from)
             )));
+        } else {
+            self.say_why_not_from(from);
         }
-        gone
+        true
+    }
+
+    /// The graph was asked for from `hash` down and git has no commit to show from there: why, above
+    /// the graph that is shown instead.
+    fn say_why_not_from(&mut self, hash: String) {
+        let looked_at = hash.clone();
+        self.read_then(
+            "commit the graph was asked from",
+            move |root| ctrlgit_core::repo::no_commit(root, &looked_at),
+            move |app, looked| {
+                // Something else was chosen meanwhile.
+                if !app.selected_hashes.is_empty() {
+                    return;
+                }
+                let name = short(&hash);
+                app.say_no_commit_chosen(match looked {
+                    Ok(Some(names)) => why_no_commit(&hash, names),
+                    Ok(None) => format!("Git lists no commit from {name} down"),
+                    Err(error) => format!("The graph can't be shown from {name}: {error}"),
+                });
+            },
+        );
     }
 
     /// While the graph is shown from a commit down, a bar above it says so, with the way back.
@@ -442,15 +536,25 @@ impl CtrlGitApp {
         let Some(from) = self.graph_place.from.clone() else {
             return;
         };
-        let subject = (self.repo_state.as_ref())
+        let first = (self.repo_state.as_ref())
             .and_then(|repo| repo.rows.first())
-            .filter(|row| row.hash == from)
-            .map(|row| format!(" ({})", row.subject))
-            .unwrap_or_default();
+            .filter(|row| row.hash == from);
+        let subject = first.map_or_else(String::new, |row| format!(" ({})", row.subject));
+        // Where a shallow clone ends, git gives no parent either.
+        let nothing_before = first.is_some_and(|row| row.parents.is_empty());
+        let shallow = self.repo_health().map(|health| health.shallow);
         // The rows under the bar are still those of before.
         let read = (self.repo_state.as_ref())
             .is_some_and(|repo| crate::branch_menu::shown_from(repo) == Some(from.as_str()));
         let said = match read {
+            true if nothing_before && shallow == Some(false) => format!(
+                "{} is the first commit: nothing comes before it{subject}. What came after is not shown",
+                short(&from)
+            ),
+            true if nothing_before && shallow == Some(true) => format!(
+                "{} is where this shallow clone ends: nothing before it is here{subject}. What came after is not shown",
+                short(&from)
+            ),
             true => format!(
                 "{}{subject} and what comes before it: not what came after, nor the other branches",
                 short(&from)
@@ -501,7 +605,11 @@ impl CtrlGitApp {
         let Some(missed) = &self.graph_not_reached else {
             return;
         };
-        if self.selected_hashes.len() != 1 || !self.selected_hashes.contains(&missed.hash) {
+        let still = match &missed.hash {
+            Some(hash) => self.selected_hashes.len() == 1 && self.selected_hashes.contains(hash),
+            None => self.selected_hashes.is_empty(),
+        };
+        if !still {
             self.graph_not_reached = None;
             return;
         }
@@ -521,12 +629,10 @@ impl CtrlGitApp {
                     160.0,
                     |ui| {
                         close = codicon_icon_button(ui, Codicon::Close, 11.0, "Dismiss").clicked();
-                        show = ui
-                            .button(SHOW_IN_GRAPH)
-                            .on_hover_text(
-                                "Shows the graph from this commit down when it can't be reached",
-                            )
-                            .clicked();
+                        let hover =
+                            "Shows the graph from this commit down when it can't be reached";
+                        show = hash.is_some()
+                            && ui.button(SHOW_IN_GRAPH).on_hover_text(hover).clicked();
                     },
                     |ui| {
                         let (icon, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
@@ -540,7 +646,7 @@ impl CtrlGitApp {
         ui.add_space(2.0);
         if close {
             self.graph_not_reached = None;
-        } else if show {
+        } else if let Some(hash) = hash.filter(|_| show) {
             self.show_in_graph(hash);
         }
     }

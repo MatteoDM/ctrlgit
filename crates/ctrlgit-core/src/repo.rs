@@ -1309,6 +1309,7 @@ fn assemble_repo_state_with_status(
         tags_on_remotes: remote_tags.on_remotes,
         remote_tag_lists_read: remote_tags.read,
         tags: parsed_refs.tags,
+        refs_on_no_commit: parsed_refs.on_no_commit,
         refs_ignore_case: crate::ops::refs_ignore_case(root),
         stashes,
         worktrees,
@@ -2248,6 +2249,7 @@ impl GraphView {
                 remote_branches: state.remote_branches.clone(),
                 tags: state.tags.clone(),
                 unlisted: state.unlisted_tips.clone(),
+                on_no_commit: state.refs_on_no_commit.clone(),
             },
             head: state.head.clone(),
             stashes: state.stashes.clone(),
@@ -2703,18 +2705,10 @@ pub(crate) fn read_or<T: Into<ReadOutput>>(
     with_git()
 }
 
-/// The git whose `for-each-ref` peels `%(*objectname)` to the end (`peel_iterated_oid` in
-/// `ref-filter.c`): before it a tag of a tag gives the inner tag. A version branch (rule R9.8):
-/// git offers no format that peels to the end before 2.44. It goes once the oldest tested git
-/// (`RECOMMENDED_GIT`) is 2.44 or newer.
-pub const FOR_EACH_REF_PEELS_GIT: (u32, u32) = (2, 44);
-
 /// `git for-each-ref --format=REF_FORMAT`, the refs as git gives them when they are not read in
-/// process. Before 2.44 git peels `%(*objectname)` once: a tag of a tag
-/// gave the inner tag, not the commit both point to, as git 2.44 and the read in process give it.
-/// With such a git, the annotated tags take the object `git show-ref --tags -d` peels to (its
-/// `^{}` lines, to the end in every git): one process more, and only when there is an annotated
-/// tag.
+/// process. Before 2.44 git peels `%(*objectname)` once: a tag of a tag gave the inner tag, not what
+/// both point to, as git 2.44 and the read in process give it. Its type says so (`tag`), and only then
+/// one process more peels those to the end.
 pub fn refs_with_git(root: &str) -> AppResult<String> {
     refs_with_git_and_left_out(root).map(|(out, _)| out)
 }
@@ -2801,44 +2795,59 @@ fn refs_to_nothing(root: &str) -> AppResult<Vec<LeftOut>> {
         .collect())
 }
 
-/// `out` with the object each annotated tag points to, through every tag between
+/// `out` with what each tag of a tag points to, through every tag between, and its type
 /// ([`refs_with_git`]).
 fn peel_to_the_end(root: &str, out: String) -> AppResult<String> {
-    let annotated = |line: &str| {
-        let mut fields = line.split(FIELD_SEP);
-        fields
-            .next()
-            .is_some_and(|name| name.starts_with("refs/tags/"))
-            && fields.nth(1).is_some_and(|peeled| !peeled.is_empty())
-    };
-    if !out.lines().any(annotated)
-        || crate::ops::git_version(root)
-            .is_none_or(|(major, minor, _)| (major, minor) >= FOR_EACH_REF_PEELS_GIT)
-    {
+    let of_a_tag = |line: &str| line.ends_with(&format!("{FIELD_SEP}tag"));
+    let peeled: String = (out.lines().filter(|line| of_a_tag(line)))
+        .filter_map(|line| line.split(FIELD_SEP).nth(1))
+        .map(|id| format!("{id}^{{}}\n"))
+        .collect();
+    if peeled.is_empty() {
         return Ok(out);
     }
-    let Ok(shown) = git_exec(root, &["show-ref", "--tags", "-d"]) else {
+    let check = ["cat-file", "--batch-check=%(objectname) %(objecttype)"];
+    let Ok(said) = git_exec_stdin(root, &check, &peeled) else {
         return Ok(out);
     };
-    let peeled: HashMap<&str, &str> = shown
-        .lines()
-        .filter_map(|line| {
-            let (id, name) = line.split_once(' ')?;
-            Some((name.strip_suffix("^{}")?, id))
-        })
-        .collect();
+    let mut said = said.lines();
     let mut fixed = String::with_capacity(out.len());
     for line in out.lines() {
         let mut fields: Vec<&str> = line.split(FIELD_SEP).collect();
-        if annotated(line)
-            && let Some(id) = peeled.get(fields[0])
+        if of_a_tag(line)
+            && let Some((id, kind)) = said.next().and_then(|said| said.split_once(' '))
+            && kind != "missing"
         {
-            fields[2] = id;
+            (fields[2], fields[9]) = (id, kind);
         }
         fixed.push_str(&fields.join(&FIELD_SEP.to_string()));
         fixed.push('\n');
     }
     Ok(fixed)
+}
+
+/// What `id` (a full one) is, through tags, when it is no commit. Read in process when possible, else
+/// `git cat-file --batch-check`; neither downloads anything in a partial clone.
+pub fn no_commit(root: &str, id: &str) -> AppResult<Option<NoCommit>> {
+    if crate::git::inproc::enabled() {
+        match inproc_state::no_commit(root, id) {
+            Ok(said) => return Ok(said),
+            Err(e) => log::debug!("in-process look at {id} fell back to git: {e}"),
+        }
+    }
+    let said = crate::git::exec::git_exec_stdin_env(
+        root,
+        &["cat-file", "--batch-check=%(objecttype)"],
+        &format!("{id}^{{}}\n"),
+        &[("GIT_NO_LAZY_FETCH", "1")],
+    )?;
+    match said.trim() {
+        "commit" => Ok(None),
+        "tree" => Ok(Some(NoCommit::Folder)),
+        "blob" => Ok(Some(NoCommit::File)),
+        said if said.ends_with(" missing") => Ok(Some(NoCommit::Missing)),
+        said => Err(AppError::GitError(format!("git says of {id}: {said}"))),
+    }
 }
 
 /// The first git whose `worktree list --porcelain` takes `-z`: before it, a path is written as

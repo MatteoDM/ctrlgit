@@ -196,13 +196,17 @@ Checks out the commit a tag points to, on a detached HEAD.
 - **Danger**: None.
 - **Undo**: `undo.undo` checks the branch out again.
 - **After**: *Checked out '<tag>'*; HEAD is detached, the palette's branch commands say "HEAD is not on a branch".
-- **Refuses**: *Checkout failed: <git's message>*.
+- **Refuses**: *Checkout failed: <git's message>*. A tag on no commit, before git runs (`RepoState::on_no_commit`): the
+  sidebar menu's **Check Out Tag (Detached HEAD)** and **Create Branch Here…** are off with *The tag <t> is on no commit:
+  it names a folder of files* (or *a file*: then **Compare with '<branch>'** and **Export Tag as Archive…** too, which git
+  does for a folder); a double click or `Enter` says it with *Nothing was checked out.* Push, hide and delete stay.
 - **Settings**: `ctrlgit.checkout.autostash`.
 - **Uses**: `branch.checkout-with-changes`, `branch.create`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_sidebar_checks_out_a_tag`,
   `crates/ctrlgit-core/tests/branch_ops.rs::tag_checkout__a_tag_beside_a_branch_or_the_stash_of_its_name_detaches_at_the_tag`,
   `crates/ctrlgit-ui/src/branch_menu.rs::tag_checkout__a_tag_beside_a_branch_or_the_stash_of_its_name_is_named_in_full`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::tag_checkout__a_tag_beside_a_branch_of_its_name_detaches_at_the_tag`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::tag_checkout__a_tag_beside_a_branch_of_its_name_detaches_at_the_tag`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::tag_checkout__a_tag_on_no_commit_is_refused_before_git_runs`.
 
 Acceptance:
 
@@ -210,6 +214,7 @@ Acceptance:
 - [ ] Undo afterwards puts the branch checked out before back.
 - [ ] After it *Git: Push to Remote* is dimmed with "HEAD is not on a branch".
 - [ ] *Check Out Tag* `b` beside a branch `b` detaches HEAD at the tag's commit.
+- [ ] On a tag made with `git tag t HEAD^{tree}` it is off, with the reason, and a double click runs no git.
 
 ### `tag.remote-tags` — Remote tags
 
@@ -305,11 +310,12 @@ Shows what a tag is: its kind, its commit, and for an annotated or signed tag it
   slow); the dialog opens once read. A tag of a tag, which `for-each-ref` peels only once before Git 2.44 (its peeled
   type is `tag`), is peeled to the end by `git rev-parse <t>^{}`: one process more, only for such a tag and only with
   a git older than 2.44 (a newer one gives its commit already).
-- **After**: **Tag Details**: the name and *(Lightweight Tag)*, *(Annotated Tag)* or *(Signed Tag)*, *Target Commit:*,
+- **After**: **Tag Details**: the name and *(Lightweight Tag)*, *(Annotated Tag)* or *(Signed Tag)*, *Target Commit:* (*Target (a folder of files, no commit):*, *Target (a file, no commit):*),
   for an annotated tag *Tagger:*, its date and message, for a signed one the signature's state and signer.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_annotated_and_signed_tag_creation_and_details`,
   `crates/ctrlgit-core/tests/test_repo.rs::test_tag_annotated_and_signed_crud`,
-  `crates/ctrlgit-core/tests/refresh_ops.rs::tag_details__a_tag_of_a_tag_gives_the_commit_with_every_git`.
+  `crates/ctrlgit-core/tests/refresh_ops.rs::tag_details__a_tag_of_a_tag_gives_the_commit_with_every_git`,
+  `refresh_ops.rs::tag_details__a_tag_on_no_commit_says_what_it_names`.
 
 Acceptance:
 

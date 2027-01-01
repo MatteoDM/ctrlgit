@@ -105,6 +105,12 @@ impl CtrlGitApp {
                 self.select_commit(hash);
                 self.active_tab = AppTab::Graph;
             }
+            SidebarAction::SelectRef { full, hash } => {
+                if !self.said_on_no_commit(&full) {
+                    let select = SidebarAction::SelectCommit(hash);
+                    self.dispatch_sidebar_action(ctx, select, next_open_repo);
+                }
+            }
             SidebarAction::CheckoutBranch(branch) => {
                 self.checkout_branch(&branch);
             }
@@ -322,6 +328,13 @@ impl CtrlGitApp {
             }
             SidebarAction::PushTags(names) => self.push_tags(names, false),
             SidebarAction::CheckoutTag(tag_name) => {
+                // A double click or Enter, which no menu entry turned off.
+                let full = format!("refs/tags/{tag_name}");
+                let on = (self.repo_state.as_ref()).and_then(|repo| repo.on_no_commit(&full));
+                if let Some(on) = on {
+                    self.set_status(format!("{}. Nothing was checked out.", on.said()));
+                    return;
+                }
                 if !self.merge_picks_unsaved() {
                     self.inspector_state.selected_file = None;
                     self.inspector_state.diff_content = None;
