@@ -560,6 +560,7 @@ impl CtrlGitApp {
             Step::Idle(next) => {
                 if !self.is_refreshing
                     && self.more_commits_epoch.is_none()
+                    && self.graph_state.lines_under_way.is_none()
                     && !self.git_action_running()
                     && !self.repo_busy(&self.repo_root)
                     && !self.dialog_open()

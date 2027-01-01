@@ -548,6 +548,8 @@ struct Driver {
 fn reading_in_background(app: &CtrlGitApp) -> bool {
     app.reads_pending > 0
         || app.signature_in_flight
+        // The lines of the graph, as the row of the changes comes or goes: the frames after it.
+        || app.graph_state.lines_are_laid_out_again()
         || app.editor_revision_read.is_some()
         || app.detail_reader.busy() + app.diff_reader.busy() > 0
         || crate::inspector::lfs_reads::IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst) > 0

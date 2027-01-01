@@ -63,6 +63,13 @@ and stops if the section is missing.
   repository; **Abort** ends it.
 
 ### Fixed
+- **The window stood still at the first change of a file**, and when the last one was saved or discarded, with much of a long history
+  loaded: over a second with 300 000 commits. The files are listed at once and the window stays free; the row of the
+  uncommitted changes comes to the graph, or goes, once its lines are drawn again beside everything else. The same when scrolling
+  down brought the commit checked out.
+- The menu of a commit looked through every commit loaded while it was open.
+- **Commits could be missing from a graph gone back to**, until `F5` or the next action: a commit that came, or *First-Parent History*
+  turned off, while a search of the whole history had found nothing yet, and the tab left just after closing it.
 - On Linux and macOS, opening and refreshing a repository no longer wait forever for a settings, index, reference or state file that
   is not a regular one, of the repository, its worktrees or the submodules in its Git folder: CtrlGit says which file it is, or, for one of a stopped operation, goes on without it.
 - *Continue* of a rebase Git was stopped in no longer leaves a commit out when another one's subject is not in UTF-8, and a *Reword*

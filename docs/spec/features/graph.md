@@ -124,9 +124,13 @@ that the graph can be drawn and extended page by page.
   thread in `graph/full_layout.rs`.
 - **Implemented in**: `GraphCanvasState::update_cache` (`graph/canvas.rs`); `read_ahead` and `lay_out_page`
   (`app/refresh.rs`).
-- **Thread**: a full read is laid out on the refresh thread, a page of more history on the history thread; the canvas
-  takes a layout only when its inputs are exactly its own (`LayoutInputs`, `PageLayout::continues`), else lays out
-  on the window's thread.
+- **Thread**: a full read is laid out on the refresh thread, a page of more history on the history thread, with every row
+  again when it brings the `HEAD` the WIP row waits for; the canvas takes a layout only of its own rows, one by one, from
+  its own inputs (`LayoutInputs`, `PageLayout::continues`). When only the WIP row comes or goes the rows are laid out again on
+  `ctrlgit-bg-lines` (`LinesUnderWay`): meanwhile the graph is drawn as it was, without that row, or with it saying *No
+  changes*, and the files changed are listed at once. Changes that go back, or a history that moves, stop it; pages that come
+  meanwhile are added. The window's thread lays out only the list of a search (dots, no line), and lines in rare cases: a
+  thread fails, the stashes can't be read as the history moves, a search is left with a history that can't be read.
 - **Uses**: `graph.show`, `graph.load-more`, `graph.first-parent`, `graph.path-filter`, `graph.filter-search`.
 - **Tested by**: `crates/ctrlgit-ui/src/graph/lanes.rs::test_merge_and_convergence`,
   `graph/lanes.rs::a_first_parent_history_draws_its_merges_without_a_lane_for_what_they_merged`,
@@ -135,7 +139,22 @@ that the graph can be drawn and extended page by page.
   `graph/lanes.rs::rows_appended_in_pages_get_the_layouts_of_laying_out_all_at_once`,
   `graph/lane_store.rs::every_row_is_rebuilt_as_laid_out_whatever_the_history_and_options`,
   `crates/ctrlgit-ui/src/app/e2e_tests/graph_shown.rs::graph_lanes__a_line_lost_or_led_elsewhere_is_seen`,
-  `graph_shown.rs::graph_lanes__the_proof_sees_every_fault`.
+  `graph_shown.rs::graph_lanes__the_proof_sees_every_fault`,
+  `graph/full_layout.rs::graph_lanes__the_row_of_the_changes_comes_and_goes_laid_out_on_a_thread`,
+  `graph/full_layout.rs::graph_lanes__pages_that_come_meanwhile_are_laid_out_too`,
+  `graph/full_layout.rs::graph_lanes__lines_no_thread_gives_are_laid_out_here`,
+  `graph/full_layout.rs::graph_lanes__lines_let_go_of_are_not_gone_on_with`,
+  `e2e_tests/kept_rows.rs::graph_lanes__e2e_the_row_of_the_changes_comes_and_goes_with_the_window_free`,
+  `graph/full_layout.rs::graph_lanes__the_line_of_the_changes_follows_head_laid_out_on_a_thread`,
+  `graph/full_layout.rs::graph_lanes__lines_to_a_head_that_moved_on_are_not_drawn`,
+  `graph/full_layout.rs::graph_lanes__a_page_goes_on_from_the_lines_drawn`,
+  `graph/full_layout.rs::graph_lanes__a_page_of_rows_not_drawn_yet_goes_on_from_theirs`,
+  `graph/full_layout.rs::graph_lanes__a_page_of_rows_that_went_holds_nothing_back`,
+  `graph/full_layout.rs::graph_lanes__the_lines_laid_out_wake_the_window`,
+  `graph/full_layout.rs::graph_lanes__a_way_to_a_commit_counts_the_rows_drawn`,
+  `graph/full_layout.rs::repo_switch_tab__the_lines_of_a_tab_go_with_its_rows`,
+  `kept_rows.rs::graph_lanes__e2e_the_row_that_comes_on_the_way_to_a_commit_does_not_move_its_end`,
+  `kept_rows.rs::graph_lanes__e2e_the_page_that_brings_head_leaves_the_window_free`.
 
 Rules of its result:
 
@@ -157,7 +176,8 @@ Rules of its result:
 - **Stash**: only its first parent is linked; its lines are dashed and drawn purple.
 - **WIP row**: laid out as `WORKTREE` with parent `HEAD`; its lines are dashed in its colour down to `HEAD`, which
   keeps that colour. When `HEAD` is not loaded, the WIP row has no line; once a later page brings `HEAD`, everything
-  is laid out again.
+  is laid out again. A commit above `HEAD` takes the colours of every row below by one, so the lines without the WIP row
+  are not those with it: all of them are laid out again when it comes or goes.
 - **Path filter**: every line is dashed.
 - **First-parent**: parents after the first are never linked; a merge is still a merge, with no line to what it merged.
 - **Search results** (the funnel): no parent is linked; every row is lane 0, colour 0, without lines, the WIP row too.
@@ -184,6 +204,8 @@ Acceptance:
 - [ ] With search results, every row is in lane 0 with no line.
 - [ ] Under a path filter every line is dashed.
 - [ ] A stash's lines are dashed and link only its first parent.
+- [ ] The first change of a clean tree, and the last one that goes, lay out no line on the window's thread: the files are
+      listed in that frame, and the commits in view and the selection stay where they are as the WIP row comes or goes.
 
 ### `graph.ref-labels` — Branch / Tag column and its chips
 
@@ -801,6 +823,9 @@ requests reads as one merge per pull request.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_first_parent__e2e_the_commits_in_view_are_not_looked_for_in_another_view`,
   `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_the_graph_shows_the_first_parent_history_from_the_view_menu_and_the_palette`,
   `e2e_tests/graph_jump.rs::graph_first_parent__a_tab_left_before_it_is_read_comes_back_with_it`,
+  `e2e_tests/kept_rows.rs::graph_first_parent__e2e_a_tab_left_with_the_rows_of_before_is_read_again`,
+  `e2e_tests/kept_rows.rs::repo_switch_tab__e2e_a_commit_that_came_under_a_search_is_there_on_the_return`,
+  `crates/ctrlgit-ui/src/graph/full_layout.rs::graph_first_parent__rows_that_stay_keep_their_lines`,
   `crates/ctrlgit-core/tests/history_pages.rs::a_first_parent_history_gives_git_log_first_parent_and_its_pages_the_full_reads`,
   `crates/ctrlgit-ui/src/graph/lanes.rs::a_first_parent_history_draws_its_merges_without_a_lane_for_what_they_merged`.
 
@@ -1013,7 +1038,8 @@ The menu of a commit's row: the actions of the other areas on that commit, or on
   `branches.rs::graph_commit_menu__has_only_what_acts_on_the_commit`,
   `branches.rs::graph_commit_menu__a_stash_row_offers_nothing_that_takes_its_commit_for_one_of_the_history`,
   `e2e_tests/menus.rs::graph_commit_menu__the_branches_and_tags_submenus_keep_to_420_points`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::graph_commit_menu__copy_hashes_with_a_stash_selected_copies_its_id_too`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::graph_commit_menu__copy_hashes_with_a_stash_selected_copies_its_id_too`,
+  `e2e_tests/kept_rows.rs::graph_commit_menu__looks_only_at_the_parents_of_its_commit`.
 
 Acceptance:
 

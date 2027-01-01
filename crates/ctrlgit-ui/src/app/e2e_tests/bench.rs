@@ -2775,6 +2775,9 @@ fn bench_refresh_deep() {
     let measure = |d: &mut Driver, what: &str, start: &dyn Fn(&mut Driver)| {
         reset_peak_mb();
         let (started, mut worst) = (std::time::Instant::now(), Duration::ZERO);
+        // The files changed are listed before the row of the changes is in the graph.
+        let changes_of = |d: &Driver| d.app.repo_state.as_ref().map(|repo| repo.changes);
+        let (changes, mut listed) = (changes_of(d), None);
         start(d);
         let mut still = 0;
         while still < 2 {
@@ -2782,8 +2785,12 @@ fn bench_refresh_deep() {
             let frame = std::time::Instant::now();
             d.step(Vec::new());
             worst = worst.max(frame.elapsed());
+            if listed.is_none() && changes_of(d) != changes {
+                listed = Some(started.elapsed());
+            }
             let app = &d.app;
-            let done = app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty())
+            let done = app.graph_state.lines_under_way.is_none()
+                && app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty())
                 && !app.is_refreshing
                 && !app.pending_full_refresh
                 && app.more_commits_epoch.is_none();
@@ -2794,8 +2801,9 @@ fn bench_refresh_deep() {
             }
         }
         eprintln!(
-            "{what}: {:.3} s, worst frame {:.1} ms, {:.0} MB live, peak {:.0} MB",
+            "{what}: {:.3} s, files {:.3} s, worst frame {:.1} ms, {:.0} MB live, peak {:.0} MB",
             started.elapsed().as_secs_f64(),
+            listed.unwrap_or_default().as_secs_f64(),
             worst.as_secs_f64() * 1000.0,
             live_mb(),
             peak_mb()

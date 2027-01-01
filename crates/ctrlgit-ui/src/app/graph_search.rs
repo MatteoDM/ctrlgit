@@ -30,6 +30,10 @@ pub(crate) struct Funnel {
     pub(super) listed_before: usize,
     /// The rows of the graph the commits found took the place of.
     pub(super) aside: Option<GraphRows>,
+    /// The rows shown, kept until there are commits found, are those of before the repository was read last:
+    /// a commit came since, a branch was hidden, *First-Parent History* was turned off. What was read says
+    /// nothing of it, so they are read again before they are taken for its history.
+    pub(super) rows_of_before: bool,
     /// What to select once the first answer to a new question comes.
     pick: Option<PickFound>,
     /// *Find* has just taken over from the funnel: it stays on the commit selected.

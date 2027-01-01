@@ -51,18 +51,21 @@ pub fn paint_commit_drag_ghost(ctx: &egui::Context) {
         text_bright(),
     );
 }
-use crate::graph::full_layout::{FullLayout, LayoutInputs, PageLayout, PageStart};
+use crate::graph::full_layout::{
+    FullLayout, LayoutInputs, LinesUnderWay, PageAhead, PageLayout, PageLines, PageStart,
+};
 use crate::graph::lane_store::LaneStore;
 use crate::graph::lanes::{GraphLanes, max_lane_count};
 use crate::icons::*;
 use crate::theme::*;
+use crossbeam_channel::TryRecvError;
 use ctrlgit_core::types::{
     Branch, NamedRef, RemoteTag, RepoPart, RepoState, Row, Stash, TagOnRemotes, Worktree,
 };
 use egui::{Align2, Color32, CornerRadius, Key, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 pub const ROW_HEIGHT: f32 = 28.0;
 pub const LANE_WIDTH: f32 = 16.0;
@@ -1623,6 +1626,15 @@ fn first_kept(
     below.find_map(|kept| kept)
 }
 
+/// Whether `made` has the lines of all of `repo`'s rows, not only of those there were when it began.
+fn is_whole(made: &FullLayout, repo: &RepoState) -> bool {
+    #[cfg(test)]
+    if crate::graph_faults::has(crate::graph_faults::Fault::LateLines) {
+        return true;
+    }
+    made.is_of(repo)
+}
+
 pub struct GraphCanvasState {
     /// The rows' lane layouts, compact; the rows on screen are rebuilt whole
     /// ([`LaneStore::prepare`]).
@@ -1632,20 +1644,27 @@ pub struct GraphCanvasState {
     pub lanes: Option<GraphLanes>,
     /// The next state's rows laid out by the thread that read them ([`FullLayout`]), taken by
     /// [`Self::update_cache`] in place of laying them out when it was made from what it draws.
-    /// Set only together with that state, and dropped by [`Self::invalidate_cache`]: whatever
-    /// replaces the state otherwise must invalidate too, or a new rows buffer at the old one's
-    /// address could pass for the rows it was made from.
+    /// Set only together with that state, and dropped by [`Self::invalidate_cache`].
     pub layout_ahead: Option<FullLayout>,
-    /// How many times all the rows were laid out here, on the UI thread, rather than taken
-    /// from a [`Self::layout_ahead`]: what the tests and the benchmark watch.
+    /// The same rows laid out again, as the row of the changes came or went
+    /// ([`Self::follow_the_changes`]): until they come, the rows are drawn with the lines there are.
+    pub lines_under_way: Option<LinesUnderWay>,
+    /// How many times the lines of all the rows were laid out here, on the window's thread, because no
+    /// thread had: what the tests and the benchmark watch.
     pub full_layouts_here: usize,
     /// The page of commits just appended to the rows, laid out by the thread that read it
-    /// from a [`Self::page_start`] ([`PageLayout`]): taken by [`Self::update_cache`] in place
+    /// from a [`Self::page_start`]: taken by [`Self::update_cache`] in place
     /// of laying the page out when it continues the very lanes and rows drawn.
-    pub page_ahead: Option<PageLayout>,
+    pub page_ahead: Option<PageAhead>,
+    /// Alive while a page of commits laid out from the lines drawn is on its way: they stay, or it would
+    /// go on from others.
+    pub page_asked: Weak<()>,
     /// How many pages of commits appended were laid out here, on the UI thread, rather than
     /// taken from a [`Self::page_ahead`]: what the tests and the benchmark watch.
     pub pages_laid_out_here: usize,
+    /// How many times a list of commits found was laid out here, whole or a page more: dots in one lane,
+    /// with no line.
+    pub found_laid_out_here: usize,
     /// The last row laid out, to tell rows appended from rows read again.
     pub last_row_hash: String,
     /// Row index of each commit, for keyboard navigation.
@@ -1659,12 +1678,18 @@ pub struct GraphCanvasState {
     pub on_head_from_git: RefCell<HashMap<(String, String), Arc<OnceLock<bool>>>>,
     pub last_repo_root: String,
     pub last_rows_len: usize,
-    pub last_head: String,
+    /// The commit the line of the row of the changes goes to in the lines drawn ([`LayoutInputs::head`]).
+    pub last_head: Option<String>,
     pub last_first_hash: String,
+    /// The row of the changes is in the lines drawn. It follows the changes
+    /// ([`crate::graph::full_layout::has_wip`]) as soon as a thread has laid the rows out again.
     pub last_has_wip: bool,
     pub last_filter_path: Option<String>,
-    /// The rows laid out were read with `--first-parent` ([`RepoState::first_parent`]).
+    /// The rows laid out were read with `--first-parent` ([`RepoState::first_parent`]): of the rows, which
+    /// stay a moment when another history is asked for with a search.
     pub last_first_parent: bool,
+    /// The stashes among the rows laid out ([`LayoutInputs::stash_hashes`]): of the rows too.
+    pub last_stashes: HashSet<String>,
     /// The rows laid out were the commits a search found
     /// ([`crate::graph::full_layout::search_results`]).
     pub last_search_results: bool,
@@ -1852,20 +1877,24 @@ impl Default for GraphCanvasState {
             layouts: LaneStore::default(),
             lanes: None,
             layout_ahead: None,
+            lines_under_way: None,
             full_layouts_here: 0,
             page_ahead: None,
+            page_asked: Weak::new(),
             pages_laid_out_here: 0,
+            found_laid_out_here: 0,
             last_row_hash: String::new(),
             hash_to_idx: HashMap::new(),
             ancestry: crate::branch_menu::Ancestry::default(),
             on_head_from_git: RefCell::default(),
             last_repo_root: String::new(),
             last_rows_len: 0,
-            last_head: String::new(),
+            last_head: None,
             last_first_hash: String::new(),
             last_has_wip: false,
             last_filter_path: None,
             last_first_parent: false,
+            last_stashes: HashSet::new(),
             last_search_results: false,
             signatures: HashMap::new(),
             signatures_root: String::new(),
@@ -1963,25 +1992,25 @@ impl GraphCanvasState {
     }
 
     /// `new` takes the place of `shown`, its history moved: the view goes where the commits it is on
-    /// are now, `row_of` telling the row of one. A view at the top stays there, for the commits that
+    /// are now, `row_of` telling the row of one and `wip` whether the row of the changes is drawn above them. A view at the top stays there, for the commits that
     /// come to be seen; one on its way somewhere goes to the same commit.
     pub fn hold_the_view(
         &mut self,
         shown: &RepoState,
-        new: &RepoState,
+        (new, wip): (&RepoState, bool),
         row_of: impl Fn(&str) -> Option<usize>,
     ) {
         if self.pending_top.is_some() || self.pending_scroll_y.is_some() {
             return;
         }
         let (on, held) = (self.top_row(shown), self.row_held(shown));
-        let wip = |repo| usize::from(crate::graph::full_layout::has_wip(repo));
+        let wip_now = usize::from(wip);
         let kept = |from: usize| first_kept(shown, from, &row_of);
         if let Some(((_, within), from)) = on.zip(held)
             && let Some((past, row)) = kept(from)
         {
             let within = within - past as f32 * ROW_HEIGHT;
-            let y = (row + wip(new)) as f32 * ROW_HEIGHT + within;
+            let y = (row + wip_now) as f32 * ROW_HEIGHT + within;
             if y < ROW_HEIGHT {
                 // The commits above it are gone: this is the top, for the ones that come to be seen.
                 let y = y.max(0.0);
@@ -1998,7 +2027,8 @@ impl GraphCanvasState {
             && let Some(from) = self.row_gone_to(shown)
             && let Some((past, row)) = kept(from)
         {
-            let rows = (row + wip(new)) as f32 - (from + past + wip(shown)) as f32;
+            let wip_was = self.wip_rows(shown);
+            let rows = (row + wip_now) as f32 - (from + past + wip_was) as f32;
             self.target_scroll_y = Some((target + rows * ROW_HEIGHT).max(0.0));
         }
     }
@@ -2018,12 +2048,20 @@ impl GraphCanvasState {
         }
     }
 
+    /// The rows above the commits of `shown`, the one of the changes or none: as they are drawn, or will
+    /// be when they were not yet.
+    fn wip_rows(&self, shown: &RepoState) -> usize {
+        usize::from(match self.last_repo_root == shown.root {
+            true => self.last_has_wip,
+            false => crate::graph::full_layout::has_wip(shown),
+        })
+    }
+
     /// The row the view is on its way to, below the top.
     pub fn row_gone_to(&self, shown: &RepoState) -> Option<usize> {
         let target = self.target_scroll_y.filter(|y| *y >= ROW_HEIGHT)?;
-        let wip = usize::from(crate::graph::full_layout::has_wip(shown));
         ((target / ROW_HEIGHT) as usize)
-            .checked_sub(wip)
+            .checked_sub(self.wip_rows(shown))
             .filter(|row| *row < shown.rows.len())
     }
 
@@ -2083,17 +2121,21 @@ impl GraphCanvasState {
         self.ancestry = crate::branch_menu::Ancestry::new(None, self.ancestry.walks());
         self.lanes = None;
         self.layout_ahead = None;
+        self.lines_under_way = None;
         self.page_ahead = None;
+        // One on its way is of the rows that go: nothing waits for it.
+        self.page_asked = Weak::new();
         self.last_row_hash.clear();
         self.max_lanes = 0;
         self.stash_lanes = 0;
         self.last_repo_root.clear();
         self.last_rows_len = 0;
-        self.last_head.clear();
+        self.last_head = None;
         self.last_first_hash.clear();
         self.last_has_wip = false;
         self.last_filter_path = None;
         self.last_first_parent = false;
+        self.last_stashes.clear();
         self.last_search_results = false;
         self.last_refs_hash = 0;
         self.detached_head = None;
@@ -2109,20 +2151,79 @@ impl GraphCanvasState {
     /// Where the rows laid out stand after the last one, for the next page of `repo`'s
     /// commits to be laid out by the thread that reads it; `None` unless they are `repo`'s
     /// rows, all laid out.
-    pub fn page_start(&self, repo: &RepoState) -> Option<PageStart> {
-        let lanes = self.lanes.as_ref()?;
-        let last = repo.rows.last()?;
-        if self.last_repo_root != repo.root
-            || self.last_rows_len != repo.rows.len()
-            || self.last_row_hash != last.hash
-        {
+    pub fn page_start(&mut self, repo: &RepoState) -> Option<PageStart> {
+        // Read again, and not drawn yet: after the lines that came with them.
+        let ahead = self.layout_ahead.as_ref().filter(|ahead| ahead.is_of(repo));
+        let (inputs, lanes, store) = match ahead {
+            Some(ahead) => (
+                ahead.inputs.clone(),
+                ahead.lanes.clone(),
+                ahead.layouts.tail(),
+            ),
+            None if self.has_all_the_lines_of(repo) => (
+                self.inputs_drawn(repo),
+                self.lanes.clone()?,
+                self.layouts.tail(),
+            ),
+            None => return None,
+        };
+        if repo.rows.is_empty() {
             return None;
         }
+        let asked = Arc::new(());
+        self.page_asked = Arc::downgrade(&asked);
         Some(PageStart {
-            lanes: lanes.clone(),
-            store: self.layouts.tail(),
-            stash_hashes: crate::graph::full_layout::drawn_stashes(repo),
+            rows: repo.rows.clone(),
+            inputs,
+            lanes,
+            store,
+            asked,
         })
+    }
+
+    /// What the lines drawn of `repo`'s rows were laid out from.
+    fn inputs_drawn(&self, repo: &RepoState) -> LayoutInputs {
+        LayoutInputs {
+            has_wip: self.last_has_wip,
+            head: self.last_head.clone(),
+            ..self.inputs_wanted(repo)
+        }
+    }
+
+    /// What the lines of the rows drawn are to be laid out from, with the changes and `HEAD` as they are.
+    fn inputs_wanted(&self, repo: &RepoState) -> LayoutInputs {
+        LayoutInputs {
+            first_parent: self.last_first_parent,
+            stash_hashes: self.last_stashes.clone(),
+            ..LayoutInputs::of(repo)
+        }
+    }
+
+    /// The lines of `repo`'s rows, for the graph to be drawn with them when it is gone back to; `None`
+    /// when it does not have them all. It has none after.
+    pub fn take_the_lines_of(&mut self, repo: &RepoState) -> Option<FullLayout> {
+        if let Some(ahead) = self.layout_ahead.take().filter(|ahead| ahead.is_of(repo)) {
+            return Some(ahead);
+        }
+        if !self.has_all_the_lines_of(repo) {
+            return None;
+        }
+        Some(FullLayout {
+            rows: repo.rows.clone(),
+            inputs: self.inputs_drawn(repo),
+            lanes: self.lanes.take()?,
+            layouts: std::mem::take(&mut self.layouts),
+            max_lanes: self.max_lanes,
+            hash_to_idx: std::mem::take(&mut self.hash_to_idx),
+            head_reachable: None,
+        })
+    }
+
+    /// Whether another answer is to come for the lines drawn to be those of the repository as read; not
+    /// while a page is waited for, as they wait for it too.
+    #[cfg(test)]
+    pub fn lines_are_laid_out_again(&self) -> bool {
+        self.lines_under_way.is_some() && self.page_asked.strong_count() == 0
     }
 
     /// Each of `repo`'s commits' row ([`Self::hash_to_idx`]), when the graph has laid out
@@ -2198,114 +2299,226 @@ impl GraphCanvasState {
         answer.get().copied()
     }
 
-    pub fn update_cache(&mut self, repo: &RepoState) {
-        let first_hash = repo.rows.first().map(|r| r.hash.as_str()).unwrap_or("");
-        let head_hash = repo.head.as_deref().unwrap_or("");
-        let filter_path = crate::graph::full_layout::filter_path(repo);
-        let has_wip = crate::graph::full_layout::has_wip(repo);
-        let search_results = crate::graph::full_layout::search_results(repo);
-        let same_top = self.last_repo_root == repo.root
-            && self.last_head == head_hash
-            && self.last_first_hash == first_hash
-            && self.last_has_wip == has_wip
-            && self.last_filter_path == filter_path
-            && self.last_first_parent == repo.first_parent
-            && self.last_search_results == search_results;
-        let changed = !same_top || self.last_rows_len != repo.rows.len();
+    /// Brings what is drawn of `repo` up to date with it: the lines, and the names beside the commits.
+    pub fn update_cache(&mut self, ctx: &egui::Context, repo: &RepoState) {
         #[cfg(test)]
-        let changed = changed
-            && !(self.last_rows_len > 0
-                && crate::graph_faults::keeps_the_lines_unchecked(self, repo));
-        if changed {
-            // Taken now, used or not: a layout ahead is for the first layout of its state, a
-            // page ahead for the rows that come with it.
-            let ahead = self.layout_ahead.take();
-            let page = self.page_ahead.take();
-            let inputs = LayoutInputs::of(repo);
-            self.stash_lanes = inputs.stash_hashes.len();
-            // More commits loaded: the rows laid out are still the first ones.
-            let laid_out = self.last_rows_len;
-            let appended = same_top
-                && laid_out > 0
-                && repo.rows.len() > laid_out
-                && repo.rows[laid_out - 1].hash == self.last_row_hash;
-            let mut max_lanes = 1;
-            let extended = match self.lanes.as_mut() {
-                Some(lanes) if appended => {
-                    let rows = &repo.rows[laid_out..];
-                    // Laid out by the thread that read the page, when it was laid out from
-                    // these lanes, rows and stashes, for the store as it is; otherwise here.
-                    let taken = page
-                        .filter(|page| page.continues(lanes, rows, &inputs.stash_hashes))
-                        .is_some_and(|page| {
-                            let PageLayout {
-                                lanes: after,
-                                layouts,
-                                max_lanes: widest,
-                                ..
-                            } = page;
-                            let appended = self.layouts.append(layouts);
-                            if appended {
-                                *lanes = after;
-                                max_lanes = widest;
-                            }
-                            appended
-                        });
-                    taken || {
-                        // Each row's layout is stored compact as soon as it is made: whole, a
-                        // page of a history with hundreds of lanes open is a thousand lines a
-                        // row.
-                        let layouts = &mut self.layouts;
-                        let here = lanes.extend_each(rows, &inputs.stash_hashes, |layout| {
-                            max_lanes =
-                                max_lanes.max(max_lane_count(std::slice::from_ref(&layout)));
-                            layouts.push(&layout);
-                        });
-                        self.pages_laid_out_here += usize::from(here);
-                        here
-                    }
-                }
-                _ => false,
-            };
-            if extended {
-                self.max_lanes = self.max_lanes.max(max_lanes);
-                self.ancestry.rows_appended();
-                self.hash_to_idx.extend(
-                    repo.rows[laid_out..]
-                        .iter()
-                        .enumerate()
-                        .map(|(i, r)| (r.hash.clone(), laid_out + i)),
-                );
-            } else {
-                // Laid out by the thread that read the rows, when it was made from these rows
-                // and these settings; otherwise here.
-                let full = match ahead {
-                    Some(full) if full.inputs == inputs => full,
-                    _ => {
-                        self.full_layouts_here += 1;
-                        FullLayout::with_inputs(repo, inputs)
-                    }
-                };
-                self.lanes = Some(full.lanes);
-                self.max_lanes = full.max_lanes;
-                self.layouts = full.layouts;
-                self.ancestry =
-                    crate::branch_menu::Ancestry::new(full.head_reachable, self.ancestry.walks());
-                // The index of the rows replaced is freed on a thread: 25 ms on 280 000 rows.
-                let replaced = std::mem::replace(&mut self.hash_to_idx, full.hash_to_idx);
-                crate::worker::free_on_thread(replaced);
-            }
-            self.last_repo_root = repo.root.clone();
-            self.last_rows_len = repo.rows.len();
-            self.last_row_hash = repo.rows.last().map(|r| r.hash.clone()).unwrap_or_default();
-            self.last_head = head_hash.to_string();
-            self.last_first_hash = first_hash.to_string();
-            self.last_has_wip = has_wip;
-            self.last_filter_path = filter_path;
-            self.last_first_parent = repo.first_parent;
-            self.last_search_results = search_results;
+        let told = self.last_rows_len == 0 || !crate::graph_faults::keeps_the_lines_unchecked();
+        #[cfg(not(test))]
+        let told = true;
+        if told {
+            self.update_lines(ctx, repo);
         }
+        self.update_names(repo);
+    }
 
+    /// Whether the lines there are are of the first of `repo`'s rows, and right for them but for the row
+    /// of the changes. What takes the place of the rows otherwise says so ([`Self::invalidate_cache`]).
+    fn has_lines_of(&self, repo: &RepoState) -> bool {
+        let search_results = crate::graph::full_layout::search_results(repo);
+        let hash_of = |row: Option<&Arc<Row>>, hash: &str| row.is_some_and(|row| row.hash == hash);
+        let same_rows = match self.last_rows_len.checked_sub(1) {
+            Some(last) => {
+                hash_of(repo.rows.first(), &self.last_first_hash)
+                    && hash_of(repo.rows.get(last), &self.last_row_hash)
+            }
+            None => repo.rows.is_empty(),
+        };
+        self.lanes.is_some()
+            && self.last_repo_root == repo.root
+            && self.last_filter_path == crate::graph::full_layout::filter_path(repo)
+            && self.last_search_results == search_results
+            && same_rows
+    }
+
+    fn has_all_the_lines_of(&self, repo: &RepoState) -> bool {
+        self.last_rows_len == repo.rows.len() && self.has_lines_of(repo)
+    }
+
+    fn update_lines(&mut self, ctx: &egui::Context, repo: &RepoState) {
+        // Taken now, used or not: a layout ahead is for the first layout of its state, a
+        // page ahead for the rows that come with it.
+        let (ahead, page) = (self.layout_ahead.take(), self.page_ahead.take());
+        // Of the rows as they were read: a page can have come before they are drawn.
+        let of_the_first_rows = |ahead: &FullLayout| {
+            repo.rows.go_on_from(&ahead.rows)
+                && ahead.rows.is_empty() == repo.rows.is_empty()
+                && (ahead.inputs).same_but_for_the_changes(&LayoutInputs::of(repo))
+        };
+        if let Some(ahead) = ahead.filter(of_the_first_rows) {
+            self.take_the_rows(ahead);
+        }
+        let goes_on = self.has_lines_of(repo)
+            && (self.last_rows_len == repo.rows.len() || self.add_the_page(repo, page));
+        if !goes_on {
+            self.lay_out_here(repo);
+        }
+        self.follow_the_changes(ctx, repo);
+    }
+
+    /// No thread laid them out.
+    fn lay_out_here(&mut self, repo: &RepoState) {
+        match crate::graph::full_layout::search_results(repo) {
+            true => self.found_laid_out_here += 1,
+            false => self.full_layouts_here += 1,
+        }
+        self.take_the_rows(FullLayout::of(repo));
+    }
+
+    /// More commits loaded after the rows laid out: laid out by the thread that read them, when it did
+    /// from these lanes, rows and stashes, for the store as it is; otherwise here. `false`, and nothing
+    /// done, when all the rows are to be laid out again.
+    fn add_the_page(&mut self, repo: &RepoState, page: Option<PageAhead>) -> bool {
+        let inputs = self.inputs_drawn(repo);
+        let laid_out = self.last_rows_len;
+        let rows = &repo.rows[laid_out..];
+        let Some(lanes) = self.lanes.as_mut() else {
+            return false;
+        };
+        let taken = match page.map(|page| page.lines) {
+            Some(PageLines::WithThoseAbove(whole))
+                if whole.is_of(repo) && whole.inputs == inputs =>
+            {
+                self.take_the_lines(*whole);
+                true
+            }
+            Some(PageLines::Alone(page)) if page.continues(lanes, rows, &inputs.stash_hashes) => {
+                let PageLayout {
+                    lanes: after,
+                    layouts,
+                    max_lanes,
+                    ..
+                } = *page;
+                let added = self.layouts.append(layouts);
+                if added {
+                    *lanes = after;
+                    self.max_lanes = self.max_lanes.max(max_lanes);
+                }
+                added
+            }
+            _ => false,
+        };
+        if !taken {
+            // Each row's layout is stored compact as soon as it is made: whole, a page of a
+            // history with hundreds of lanes open is a thousand lines a row.
+            let Some(lanes) = self.lanes.as_mut() else {
+                return false;
+            };
+            let (layouts, max_lanes) = (&mut self.layouts, &mut self.max_lanes);
+            let here = lanes.extend_each(rows, &inputs.stash_hashes, |layout| {
+                *max_lanes = (*max_lanes).max(max_lane_count(std::slice::from_ref(&layout)));
+                layouts.push(&layout);
+            });
+            if !here {
+                return false;
+            }
+            match inputs.search_results {
+                true => self.found_laid_out_here += 1,
+                false => self.pages_laid_out_here += 1,
+            }
+        }
+        self.stash_lanes = inputs.stash_hashes.len();
+        self.ancestry.rows_appended();
+        self.hash_to_idx.extend(
+            rows.iter()
+                .enumerate()
+                .map(|(i, r)| (r.hash.clone(), laid_out + i)),
+        );
+        self.last_rows_len = repo.rows.len();
+        self.last_row_hash = repo.rows.last().map(|r| r.hash.clone()).unwrap_or_default();
+        true
+    }
+
+    /// Other rows than the ones drawn, with their lines.
+    fn take_the_rows(&mut self, mut full: FullLayout) {
+        self.lines_under_way = None;
+        self.ancestry =
+            crate::branch_menu::Ancestry::new(full.head_reachable.take(), self.ancestry.walks());
+        // The index of the rows replaced is freed on a thread: 25 ms on 280 000 rows.
+        let index = std::mem::take(&mut full.hash_to_idx);
+        crate::worker::free_on_thread(std::mem::replace(&mut self.hash_to_idx, index));
+        let hash_of = |row: Option<&Arc<Row>>| row.map(|row| row.hash.clone()).unwrap_or_default();
+        self.last_rows_len = full.rows.len();
+        self.last_first_hash = hash_of(full.rows.first());
+        self.last_row_hash = hash_of(full.rows.last());
+        self.stash_lanes = full.inputs.stash_hashes.len();
+        self.last_repo_root.clone_from(&full.inputs.root);
+        self.last_filter_path.clone_from(&full.inputs.filter_path);
+        self.last_first_parent = full.inputs.first_parent;
+        self.last_stashes.clone_from(&full.inputs.stash_hashes);
+        self.last_search_results = full.inputs.search_results;
+        self.take_the_lines(full);
+    }
+
+    /// The lines of `full` are the ones drawn, with the row of the changes or without as they have it.
+    fn take_the_lines(&mut self, full: FullLayout) {
+        self.lanes = Some(full.lanes);
+        self.max_lanes = full.max_lanes;
+        self.last_has_wip = full.inputs.has_wip;
+        self.last_head = full.inputs.head;
+        let replaced = std::mem::replace(&mut self.layouts, full.layouts);
+        // With the list of the rows they were laid out from, when nothing else has it.
+        crate::worker::free_on_thread((replaced, full.rows));
+    }
+
+    /// The row of the changes came or went, or `HEAD` moved under it, and its line goes through the rows
+    /// down to that commit: a thread
+    /// lays them all out again, and the graph is drawn as it was, without that row or with it, until it
+    /// has. Laid out here they took 1.1 s on 300 000 rows, the window still.
+    fn follow_the_changes(&mut self, ctx: &egui::Context, repo: &RepoState) {
+        #[cfg(test)]
+        if crate::graph_faults::has(crate::graph_faults::Fault::LinesKept) {
+            return;
+        }
+        let has_wip = crate::graph::full_layout::has_wip(repo);
+        let goes_to = (repo.head.as_ref()).filter(|_| has_wip && !self.last_search_results);
+        if (self.last_has_wip, self.last_head.as_ref()) == (has_wip, goes_to) {
+            self.lines_under_way = None;
+            return;
+        }
+        let made = match &self.lines_under_way {
+            // A page on its way goes on from the lines there are.
+            Some(_) if self.page_asked.strong_count() > 0 => return,
+            Some(under_way) => match under_way.answer() {
+                Ok(made) => made,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {
+                    self.lay_out_here(repo);
+                    return;
+                }
+            },
+            None => None,
+        };
+        let inputs = self.inputs_wanted(repo);
+        match made {
+            Some(made) if made.inputs == inputs && is_whole(&made, repo) => {
+                self.lines_under_way = None;
+                let above = usize::from(self.last_has_wip);
+                self.take_the_lines(made);
+                // On its way to a commit, which is a row further down or up.
+                let now = usize::from(self.last_has_wip);
+                if let Some(row) = self
+                    .reveal_lane_of_row
+                    .as_mut()
+                    .filter(|row| **row >= above)
+                {
+                    *row = *row - above + now;
+                }
+                let moved = (now as f32 - above as f32) * ROW_HEIGHT;
+                if let Some(to) = self.target_scroll_y.as_mut().filter(|y| **y >= ROW_HEIGHT) {
+                    *to += moved;
+                    self.scroll_anim_start_y += moved;
+                }
+            }
+            // None yet, or pages came meanwhile: of the rows after those it has.
+            made => {
+                let rows = repo.rows.clone();
+                self.lines_under_way = Some(LinesUnderWay::start(ctx, rows, inputs, made));
+            }
+        }
+    }
+
+    /// The names beside the commits, when a reference came, went or moved.
+    fn update_names(&mut self, repo: &RepoState) {
         // Fast fingerprint over all references to immediately detect new, renamed, or checked-out branches/tags
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         use std::hash::{Hash, Hasher};
@@ -2706,7 +2919,7 @@ pub fn render_graph_canvas(
     crate::test_trace::take_reason();
 
     // Cache layouts & hash lookups (zero per-frame allocations)
-    state.update_cache(repo);
+    state.update_cache(ui.ctx(), repo);
     // Whether the row of the changes was drawn last frame, for this repository.
     let had_wip = (state.wip_drawn.0 == repo.root).then_some(state.wip_drawn.1);
     if had_wip.is_none() {
@@ -3599,11 +3812,15 @@ pub fn render_graph_canvas(
                     let stat_rect = Rect::from_min_size(pos2(badge_x, y_mid - chip_h / 2.0), vec2(stat_w, chip_h));
 
                     let wip_painter = painter.with_clip_rect(rect);
-                    wip_painter.rect_filled(stat_rect, CornerRadius::same(crate::theme::RADIUS_ROW), success().linear_multiply(0.2));
-                    wip_painter.rect_stroke(stat_rect, CornerRadius::same(crate::theme::RADIUS_ROW), Stroke::new(1.0, success()), egui::epaint::StrokeKind::Inside);
-                    wip_painter.text(stat_rect.center(), Align2::CENTER_CENTER, &stat_text, font_small(), success());
+                    // None left, and the row still there until the lines without it come.
+                    let counted = repo.changes > 0;
+                    if counted {
+                        wip_painter.rect_filled(stat_rect, CornerRadius::same(crate::theme::RADIUS_ROW), success().linear_multiply(0.2));
+                        wip_painter.rect_stroke(stat_rect, CornerRadius::same(crate::theme::RADIUS_ROW), Stroke::new(1.0, success()), egui::epaint::StrokeKind::Inside);
+                        wip_painter.text(stat_rect.center(), Align2::CENTER_CENTER, &stat_text, font_small(), success());
+                    }
 
-                    let wip_text_x = badge_x + stat_w + 8.0;
+                    let wip_text_x = if counted { badge_x + stat_w + 8.0 } else { badge_x };
                     let max_wip_x = rect.right() - 10.0;
                     if wip_text_x < max_wip_x {
                         let text_painter = wip_painter.with_clip_rect(Rect::from_min_max(
@@ -3612,9 +3829,12 @@ pub fn render_graph_canvas(
                         ));
                         // The commit being written, once it has a title.
                         let wip_title = wip_message.0.trim();
-                        if wip_title.is_empty() {
+                        if wip_title.is_empty() || !counted {
                             text_painter.text(pos2(wip_text_x, y_mid), Align2::LEFT_CENTER, "// WIP", font_body(), purple());
-                            let sub_text = format!(": Uncommitted changes ({})", wip_summary(repo));
+                            let sub_text = match counted {
+                                true => format!(": Uncommitted changes ({})", wip_summary(repo)),
+                                false => ": No changes".to_string(),
+                            };
                             let sub_x = wip_text_x + crate::fit::text_width(ui, "// WIP", font_body()) + 2.0;
                             crate::fit::paint_elided(
                                 &text_painter,
@@ -3956,10 +4176,7 @@ pub fn render_graph_canvas(
                         let selection: Vec<String> = vec![row.hash.clone()];
                         // "..." only when a window opens first: the cherry-pick editor, or the choice of
                         // parent a merge needs; a revert of ordinary commits runs at once.
-                        let has_merge = repo
-                            .rows
-                            .iter()
-                            .any(|row| row.parents.len() > 1 && selection.contains(&row.hash));
+                        let has_merge = row.parents.len() > 1;
                         if crate::buttons::add_or_why(ui, off("cherry-pick").as_deref(), egui::Button::new(format!("\u{E830} Cherry-Pick {} commit(s)...", selection.len()))).clicked() {
                             requested_action = Some(GraphAction::CherryPick(selection.clone()));
                             crate::popup::close(ui);
@@ -5396,7 +5613,7 @@ mod tests {
             ..Default::default()
         };
 
-        state.update_cache(&repo);
+        state.update_cache(&egui::Context::default(), &repo);
         assert_eq!(
             state
                 .branches_by_hash
@@ -5414,7 +5631,7 @@ mod tests {
         });
 
         // update_cache must immediately update branches_by_hash!
-        state.update_cache(&repo);
+        state.update_cache(&egui::Context::default(), &repo);
         assert_eq!(
             state
                 .branches_by_hash
@@ -5468,7 +5685,7 @@ mod tests {
             ..Default::default()
         };
         let mut state = GraphCanvasState::default();
-        state.update_cache(&repo);
+        state.update_cache(&egui::Context::default(), &repo);
         assert!(state.rows_index(&repo).is_some());
         check(&state, &repo, "first page");
         let walks = state.ancestry.walks();
@@ -5480,14 +5697,14 @@ mod tests {
         repo.rows.append(vec![row("x", &["a"]), row("a", &[])]);
         assert!(state.rows_index(&repo).is_none());
         check(&state, &repo, "page not laid out yet");
-        state.update_cache(&repo);
+        state.update_cache(&egui::Context::default(), &repo);
         assert!(state.rows_index(&repo).is_some());
         check(&state, &repo, "page laid out");
 
         // HEAD moved to `d` over the same rows.
         repo.head = Some("d".to_string());
         check(&state, &repo, "HEAD moved, not laid out yet");
-        state.update_cache(&repo);
+        state.update_cache(&egui::Context::default(), &repo);
         check(&state, &repo, "HEAD moved");
 
         // Rows read again with as many rows and the same last one, other parents (`b` on `d`):
@@ -5502,7 +5719,7 @@ mod tests {
         .into();
         state.invalidate_cache();
         check(&state, &repo, "read again, not laid out yet");
-        state.update_cache(&repo);
+        state.update_cache(&egui::Context::default(), &repo);
         check(&state, &repo, "read again");
     }
 }

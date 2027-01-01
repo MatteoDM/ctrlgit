@@ -271,6 +271,300 @@ fn graph_show__e2e_commits_that_come_leave_those_in_view_where_they_are() {
     );
 }
 
+/// The first change of a clean tree, and the last one that goes: the files are listed at once, and the
+/// graph is drawn as it was until a thread has laid its rows out again, never the window. The commits in
+/// view and the one selected stay where they are.
+#[test]
+fn graph_lanes__e2e_the_row_of_the_changes_comes_and_goes_with_the_window_free() {
+    run_isolated!(
+        "graph_lanes__e2e_the_row_of_the_changes_comes_and_goes_with_the_window_free",
+        |area| {
+            let (repo, mut d) = opened(area);
+            git(&repo, &["reset", "-q", "--hard"]);
+            git(&repo, &["clean", "-fdq"]);
+            refresh(&mut d);
+            page(&mut d, 200);
+            scroll_to(&mut d, 60.0 * ROW_HEIGHT + 9.0);
+            let chosen = rows(&d)[70].hash.clone();
+            d.app.select_commit_in_graph(chosen.clone());
+            d.settle_until_still();
+            let was = top(&d);
+            let before = rows(&d);
+            let here = |d: &Driver| {
+                let graph = &d.app.graph_state;
+                (graph.full_layouts_here, graph.pages_laid_out_here)
+            };
+            assert_eq!(here(&d), (0, 0));
+            let file = repo.join("first.txt");
+            // At the top, where that row is, it says so until it goes.
+            scroll_to(&mut d, 0.0);
+            fs::write(&file, "x\n").expect("write");
+            refresh(&mut d);
+            assert!(d.has(": Uncommitted changes (1 file modified)"));
+            fs::remove_file(&file).expect("remove");
+            d.app.refresh_state();
+            d.run_until("the files", |app| {
+                (app.repo_state.as_ref()).is_some_and(|repo| repo.changes == 0)
+            });
+            assert!(d.app.graph_state.last_has_wip);
+            assert!(
+                d.has(": No changes") && !d.has("+0"),
+                "{:?}",
+                d.visible_labels()
+            );
+            // With a commit being written too: there is nothing left for it.
+            let under_way = d.app.graph_state.lines_under_way.as_mut().expect("asked");
+            let held = std::mem::replace(&mut under_way.answer, crossbeam_channel::never());
+            d.app.inspector_state.commit_message = "Being written".into();
+            d.step(Vec::new());
+            assert!(d.has(": No changes"), "{:?}", d.visible_labels());
+            d.app.inspector_state.commit_message.clear();
+            let under_way = d.app.graph_state.lines_under_way.as_mut();
+            under_way.expect("still asked").answer = held;
+            all_read(&mut d);
+            assert!(!d.has(": No changes"));
+            scroll_to(&mut d, 60.0 * ROW_HEIGHT + 9.0);
+            // By the look the app has by itself, and by the whole refresh of an action.
+            for whole in [false, true] {
+                for comes in [true, false] {
+                    match comes {
+                        true => fs::write(&file, "x\n").expect("write"),
+                        false => fs::remove_file(&file).expect("remove"),
+                    }
+                    match whole {
+                        true => d.app.refresh_state(),
+                        false => d.app.refresh_incremental(),
+                    }
+                    let changes = usize::from(comes);
+                    d.run_until("the files", |app| {
+                        (app.repo_state.as_ref()).is_some_and(|repo| repo.changes == changes)
+                    });
+                    // The very frame that lists them, the lines kept back.
+                    let under_way = d.app.graph_state.lines_under_way.as_mut();
+                    let none = crossbeam_channel::never();
+                    let held = std::mem::replace(&mut under_way.expect("asked").answer, none);
+                    for _ in 0..3 {
+                        let graph = &d.app.graph_state;
+                        assert_eq!(graph.last_has_wip, !comes, "as it was drawn");
+                        assert_eq!(graph.layouts.len(), before.len() + usize::from(!comes));
+                        assert_eq!(top(&d), was, "whole {whole}, comes {comes}");
+                        d.step(Vec::new());
+                    }
+                    let under_way = d.app.graph_state.lines_under_way.as_mut();
+                    under_way.expect("still asked").answer = held;
+                    while d.app.graph_state.lines_under_way.is_some() {
+                        d.step(Vec::new());
+                        assert_eq!(top(&d), was, "whole {whole}, comes {comes}");
+                    }
+                    d.settle_until_still();
+                    assert_eq!(d.app.graph_state.last_has_wip, comes);
+                    assert_eq!(top(&d), was, "whole {whole}, comes {comes}");
+                    assert_eq!(selected(&d.app), Some(chosen.clone()));
+                    assert_eq!(rows(&d).as_ptr(), before.as_ptr(), "the list itself");
+                    assert_eq!(here(&d), (0, 0), "never on the window's thread");
+                }
+            }
+        }
+    );
+}
+
+/// The row of the changes comes while the view is on its way to a commit: it ends on that one.
+#[test]
+fn graph_lanes__e2e_the_row_that_comes_on_the_way_to_a_commit_does_not_move_its_end() {
+    run_isolated!(
+        "graph_lanes__e2e_the_row_that_comes_on_the_way_to_a_commit_does_not_move_its_end",
+        |area| {
+            let (repo, mut d) = opened(area);
+            git(&repo, &["reset", "-q", "--hard"]);
+            git(&repo, &["clean", "-fdq"]);
+            refresh(&mut d);
+            page(&mut d, 250);
+            let to = rows(&d)[200].hash.clone();
+            let mut ends = Vec::new();
+            for on_the_way in [false, true] {
+                scroll_to(&mut d, 20.0 * ROW_HEIGHT);
+                if on_the_way {
+                    fs::write(repo.join("first.txt"), "x\n").expect("write");
+                    d.app.refresh_incremental();
+                    d.run_until("the files", |app| {
+                        app.repo_state
+                            .as_ref()
+                            .is_some_and(|repo| repo.changes == 1)
+                    });
+                    let under_way = d.app.graph_state.lines_under_way.as_mut();
+                    let under_way = under_way.expect("asked");
+                    let never = crossbeam_channel::never();
+                    let held = std::mem::replace(&mut under_way.answer, never);
+                    d.app.graph_state.scroll_to_hash = Some(to.clone());
+                    d.step(Vec::new());
+                    assert!(d.app.graph_state.target_scroll_y.is_some(), "on its way");
+                    let under_way = d.app.graph_state.lines_under_way.as_mut();
+                    under_way.expect("still asked").answer = held;
+                } else {
+                    d.app.graph_state.scroll_to_hash = Some(to.clone());
+                }
+                all_read(&mut d);
+                d.settle_until_still();
+                let wip = f32::from(u8::from(d.app.graph_state.last_has_wip));
+                assert_eq!(wip == 1.0, on_the_way);
+                ends.push((200.0 + wip) * ROW_HEIGHT - d.app.graph_state.current_scroll_y);
+            }
+            assert_eq!(ends[0], ends[1], "as far from the top");
+        }
+    );
+}
+
+/// *First-Parent History* is turned off with a search asked for at once, and the tab left before either
+/// is read: its rows are not those of the whole history, and it is read again on the return.
+#[test]
+fn graph_first_parent__e2e_a_tab_left_with_the_rows_of_before_is_read_again() {
+    run_isolated!(
+        "graph_first_parent__e2e_a_tab_left_with_the_rows_of_before_is_read_again",
+        |area| {
+            let other = area.join("b");
+            fs::create_dir_all(&other).expect("a folder");
+            let other = fixture_repo(&other);
+            let (repo, mut d) = opened(area);
+            git(&repo, &["checkout", "-q", "-f", "-b", "merged"]);
+            let side = commit_elsewhere(&repo, "aside");
+            git(&repo, &["checkout", "-q", "main"]);
+            git(&repo, &["merge", "-q", "--no-ff", "-m", "joined", "merged"]);
+            git(&repo, &["branch", "-D", "merged"]);
+            d.app.set_first_parent_history(true);
+            refresh(&mut d);
+            let has = |d: &Driver| rows(d).iter().any(|row| row.hash == side);
+            assert!(!has(&d));
+            d.app.set_first_parent_history(false);
+            d.app.graph_search_open = true;
+            d.app.search_query = "nothing at all".into();
+            d.app.graph_search_filter = false;
+            d.app.set_graph_search_filter(true);
+            // The repository is read, and the search finds nothing yet.
+            let until = std::time::Instant::now() + Duration::from_secs(30);
+            let first_parent = |d: &Driver| {
+                let repo = d.app.repo_state.as_ref();
+                repo.is_none_or(|repo| repo.first_parent)
+            };
+            while first_parent(&d) || d.app.is_refreshing {
+                assert!(std::time::Instant::now() < until, "never read");
+                if let Some(search) = &mut d.app.graph_funnel.search {
+                    search.say_nothing();
+                }
+                d.step(Vec::new());
+            }
+            assert!(!has(&d), "the rows of before");
+            assert_eq!(d.app.graph_state.full_layouts_here, 0);
+            d.app.close_graph_search();
+            d.app.open_repository(other.to_string_lossy().to_string());
+            d.only_refreshes_asked_for();
+            all_read(&mut d);
+            d.app.open_repository(repo.to_string_lossy().to_string());
+            d.only_refreshes_asked_for();
+            all_read(&mut d);
+            assert!(has(&d), "the commit merged is missing");
+            assert_eq!(d.app.graph_state.full_layouts_here, 0);
+        }
+    );
+}
+
+/// The history moves while a search has found nothing yet, and the tab is left before the graph is read
+/// for it: the rows are those of before, and it is read again on the return.
+#[test]
+fn repo_switch_tab__e2e_a_commit_that_came_under_a_search_is_there_on_the_return() {
+    run_isolated!(
+        "repo_switch_tab__e2e_a_commit_that_came_under_a_search_is_there_on_the_return",
+        |area| {
+            let other = area.join("b");
+            fs::create_dir_all(&other).expect("a folder");
+            let other = fixture_repo(&other);
+            let (repo, mut d) = opened(area);
+            d.app.graph_search_open = true;
+            d.app.search_query = "nothing at all".into();
+            d.app.graph_search_filter = false;
+            d.app.set_graph_search_filter(true);
+            let came = commit_elsewhere(&repo, "came");
+            d.app.refresh_state();
+            let until = std::time::Instant::now() + Duration::from_secs(30);
+            let head = |d: &Driver| d.app.repo_state.as_ref().and_then(|repo| repo.head.clone());
+            while head(&d).as_ref() != Some(&came) || d.app.is_refreshing {
+                assert!(std::time::Instant::now() < until, "never read");
+                if let Some(search) = &mut d.app.graph_funnel.search {
+                    search.say_nothing();
+                }
+                d.step(Vec::new());
+            }
+            let has = |d: &Driver| rows(d).iter().any(|row| row.hash == came);
+            assert!(!has(&d), "the rows of before");
+            d.app.close_graph_search();
+            d.app.open_repository(other.to_string_lossy().to_string());
+            d.only_refreshes_asked_for();
+            all_read(&mut d);
+            d.app.open_repository(repo.to_string_lossy().to_string());
+            d.only_refreshes_asked_for();
+            all_read(&mut d);
+            assert!(has(&d), "the commit that came is missing");
+        }
+    );
+}
+
+/// The row of the changes waits for a `HEAD` past the rows loaded: the page that brings it comes with
+/// every row laid out again, and the window lays out none.
+#[test]
+fn graph_lanes__e2e_the_page_that_brings_head_leaves_the_window_free() {
+    run_isolated!(
+        "graph_lanes__e2e_the_page_that_brings_head_leaves_the_window_free",
+        |area| {
+            let repo = long_history_repo(area);
+            git(&repo, &["branch", "newer"]);
+            git(&repo, &["reset", "-q", "--hard", "main~300"]);
+            fs::write(repo.join("first.txt"), "x\n").expect("write");
+            let config = CtrlGitConfig {
+                initial_load_commits: 50,
+                repository_refresh_interval_seconds: 3600,
+                ..test_config()
+            };
+            let mut d = Driver::open_with_config(&repo, config);
+            d.only_refreshes_asked_for();
+            all_read(&mut d);
+            assert!(d.app.graph_state.last_has_wip);
+            let line = |d: &Driver| !d.app.graph_state.layouts.to_vec()[0].bottom.is_empty();
+            assert!(!line(&d), "HEAD is not loaded");
+            page(&mut d, 400);
+            let head = head_hash(&repo);
+            assert!(rows(&d).iter().any(|row| row.hash == head));
+            assert!(line(&d));
+            let graph = &d.app.graph_state;
+            assert_eq!((graph.full_layouts_here, graph.pages_laid_out_here), (0, 0));
+        }
+    );
+}
+
+/// The menu of a commit goes by the commit it is of, not through the rows: a merge among them says
+/// nothing of it (D18).
+#[test]
+fn graph_commit_menu__looks_only_at_the_parents_of_its_commit() {
+    run_isolated!(
+        "graph_commit_menu__looks_only_at_the_parents_of_its_commit",
+        |area| {
+            let (_, mut d) = opened(area);
+            let commit = rows(&d)[3].clone();
+            assert_eq!(commit.parents.len(), 1);
+            // A merge with its id, which only going through the rows would find.
+            let repo = d.app.repo_state.as_mut().expect("read");
+            let mut merge = Row::clone(&commit);
+            merge.parents.push(commit.hash.clone());
+            *repo.rows.edit().last_mut().expect("a row") = Arc::new(merge);
+            d.app.graph_state.invalidate_cache();
+            d.settle();
+            d.context_click_label(&commit.subject);
+            let reverts: Vec<String> = (d.visible_labels().into_iter())
+                .filter(|label| label.contains("Revert 1 commit(s)"))
+                .collect();
+            assert_eq!(reverts, ["\u{E08A} Revert 1 commit(s)"]);
+        }
+    );
+}
+
 /// The graph on its way to a commit goes to that one, though others come above it meanwhile.
 #[test]
 fn graph_load_more__e2e_a_way_to_a_commit_ends_there_though_others_come() {

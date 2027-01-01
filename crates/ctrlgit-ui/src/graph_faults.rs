@@ -17,7 +17,7 @@ pub(crate) enum Fault {
     /// A row of a full read has another commit for its first parent.
     OtherParent,
     /// The rows are read again and the graph is not told: it keeps the lines it had, unless its
-    /// own check (the count of the rows, the first one, `HEAD`, the row of the changes) says no.
+    /// own check (the count of the rows, the first one and the last) says no.
     OldLines,
     /// [`Self::OldLines`], with the graph's own check off too.
     OldLinesUnchecked,
@@ -41,12 +41,15 @@ pub(crate) enum Fault {
     HistoryTakenAsStill,
     /// The rows are the same and the row of the changes came or went, and their lines are kept.
     LinesKept,
+    /// The lines laid out again as that row came or went are taken for those of the rows a page added
+    /// meanwhile too.
+    LateLines,
     /// Commits come above the ones in view, and push them down.
     ViewPushed,
 }
 
 impl Fault {
-    pub(crate) const ALL: [(&'static str, Self); 16] = [
+    pub(crate) const ALL: [(&'static str, Self); 17] = [
         ("late-page", Self::LatePage),
         ("row-lost", Self::RowLost),
         ("other-parent", Self::OtherParent),
@@ -62,6 +65,7 @@ impl Fault {
         ("git-rows-reused", Self::GitRowsReused),
         ("history-taken-as-still", Self::HistoryTakenAsStill),
         ("lines-kept", Self::LinesKept),
+        ("late-lines", Self::LateLines),
         ("view-pushed", Self::ViewPushed),
     ];
 }
@@ -86,12 +90,8 @@ pub(crate) fn keeps_the_old_lines() -> bool {
 }
 
 /// The graph's own check of the lines it has says nothing.
-pub(crate) fn keeps_the_lines_unchecked(
-    graph: &crate::graph::GraphCanvasState,
-    repo: &ctrlgit_core::types::RepoState,
-) -> bool {
-    // Of the same rows: a page appended, or another read, is laid out.
-    has(Fault::OldLinesUnchecked) || has(Fault::LinesKept) && graph.last_rows_len == repo.rows.len()
+pub(crate) fn keeps_the_lines_unchecked() -> bool {
+    has(Fault::OldLinesUnchecked)
 }
 
 /// Whether the window does not paint `line`, one of `lines` below a row.

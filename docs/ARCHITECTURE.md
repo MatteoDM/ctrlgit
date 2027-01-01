@@ -540,13 +540,20 @@ The commit graph uses a multi-lane routing algorithm:
 - **Laid out where the rows are read** (`graph/full_layout.rs`): a full refresh (refs moved, or a
   page that answered `Reload`) has every row laid out again, which on a large history is too
   long for a frame. The refresh's thread lays them out after reading them (`FullLayout::of`) and sends the
-  layout with the state; `update_cache` takes it (`layout_ahead`) only when its `LayoutInputs`
-  — the repository, HEAD, the working-tree row, the path filter, first-parent, the stashes
-  drawn, and the very rows (their buffer, count, first and last commits) — equal those of the
-  state it draws, and lays out on the UI thread otherwise (a working-tree refresh that adds or
-  removes the working-tree row, a cached tab shown again). Until the refresh answers, the old
+  layout with the state; `update_cache` takes it (`layout_ahead`) only when it is of the very rows
+  it draws (`Rows::are_those`: each the same one in memory) and its `LayoutInputs`
+  — the repository, HEAD, the path filter, first-parent, the stashes
+  drawn — equal those of the state. A cached tab keeps its lines with its rows
+  (`CachedRepo::lines`). The UI thread lays lines out only when a thread failed, or a part of the
+  repository could not be read (`full_layouts_here`, which the proof of the graph does not accept). Until the refresh answers, the old
   rows stay drawn with their own layout; a stale refresh is dropped with its layout (the
   refresh epoch), and `invalidate_cache` drops a layout not taken yet.
+- **The working-tree row comes or goes over rows that stay** (`GraphCanvasState::follow_the_changes`): the
+  canvas draws the lines it has, with that row or without as they have it (`last_has_wip`, never
+  `has_wip` of the state), and a `ctrlgit-bg-lines` thread lays the rows out again (`LinesUnderWay`). Taken whole
+  in one frame; of pages that came meanwhile the thread goes on from what it has; while a page is on its way from the
+  lines drawn (`page_asked`) they stay. Nothing else of the refresh waits for it: a full one over a
+  history that is still goes the same way (`LayoutInputs::same_but_for_the_changes`).
 - **The rest of a full refresh off the UI thread too** (`refresh::RefreshAhead`): beside the
   layout, on scoped threads of its own, the refresh's thread walks the new rows from HEAD
   (`branch_menu::Reachable`, the rows `is_ancestor`'s walk from HEAD reaches, through the
@@ -569,7 +576,8 @@ The commit graph uses a multi-lane routing algorithm:
   comes back with the rows. `update_cache` takes it (`page_ahead`) only when it continues the
   very lanes, rows (hashes and parents) and stashes it would lay out itself
   (`PageLayout::continues`, `GraphLanes` being `Eq`) and the store has not moved since
-  (`LaneStore::append`), and lays the page out on the UI thread otherwise; the result is the
+  (`LaneStore::append`), and lays the page out on the UI thread otherwise. A page that brings the HEAD the
+  working-tree row waits for comes with every row laid out again (`PageLines::WithThoseAbove`). The result is the
   same either way, so no layout made for other rows can be drawn.
 
 ### 4.2 GPU Painting (`graph/canvas.rs`)

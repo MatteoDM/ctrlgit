@@ -88,6 +88,12 @@ impl Drop for HistorySearch {
 }
 
 impl HistorySearch {
+    /// A test keeps back what it finds.
+    #[cfg(test)]
+    pub(super) fn say_nothing(&mut self) {
+        self.news = crossbeam_channel::never();
+    }
+
     /// Whether it gave no answer, or part of one: asked again, it starts over.
     pub fn failed(&self) -> bool {
         self.error.is_some()
@@ -599,6 +605,7 @@ impl CtrlGitApp {
         if !shows_the_found(new) {
             return;
         }
+        self.graph_funnel.rows_of_before |= !shows_the_found(shown);
         new.rows = std::mem::take(&mut shown.rows);
         new.has_more = shown.has_more;
         new.history = shown.history.take();

@@ -305,6 +305,20 @@ impl GraphLanes {
         options: LaneOptions,
         mut each: impl FnMut(GraphRowLayout),
     ) -> Self {
+        let mut lanes = Self::above(rows, head, has_wip, options, &mut each);
+        lanes.next_rows(rows, stash_hashes, each);
+        lanes
+    }
+
+    /// The lanes as they stand above the first of `rows`: after the working-tree row, given to `each`,
+    /// when `has_wip`. [`Self::next_rows`] goes on.
+    pub fn above(
+        rows: &[Arc<Row>],
+        head: Option<&str>,
+        has_wip: bool,
+        options: LaneOptions,
+        each: impl FnOnce(GraphRowLayout),
+    ) -> Self {
         let mut layout = GraphLayout::with_options(options.path_filtered);
         layout.first_parent = options.first_parent;
         layout.dots_only = options.search_results;
@@ -323,7 +337,6 @@ impl GraphLanes {
             };
             each(lanes.layout.next_working_tree(&parents));
         }
-        lanes.next_rows(rows, stash_hashes, each);
         lanes
     }
 
@@ -347,16 +360,22 @@ impl GraphLanes {
         stash_hashes: &HashSet<String>,
         each: impl FnMut(GraphRowLayout),
     ) -> bool {
-        if let Some(head) = &self.wip_waits_for
-            && rows.iter().any(|r| &r.hash == head)
-        {
+        if self.wait_for_one_of(rows) {
             return false;
         }
         self.next_rows(rows, stash_hashes, each);
         true
     }
 
-    fn next_rows(
+    /// Whether the working-tree row waits for one of `rows`, `HEAD`: once it comes the line to it goes
+    /// through the rows above, and all of them are laid out again.
+    pub fn wait_for_one_of(&self, rows: &[Arc<Row>]) -> bool {
+        (self.wip_waits_for.as_ref()).is_some_and(|head| rows.iter().any(|row| row.hash == *head))
+    }
+
+    /// The layouts of `rows`, which follow those laid out so far and bring nothing the working-tree row
+    /// waits for.
+    pub fn next_rows(
         &mut self,
         rows: &[Arc<Row>],
         stash_hashes: &HashSet<String>,

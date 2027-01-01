@@ -1,30 +1,36 @@
-//! The lanes of all of a state's rows, laid out where the state is read.
+//! The lanes of all of a state's rows, laid out away from the window's thread: 1.1 s for 300 000 rows,
+//! 15 s for the whole Linux kernel.
 //!
-//! A history read again whole (a refresh after the refs moved, or `HistoryPage::Reload` when a
-//! page of commits cannot be appended) has every row laid out again: 3.75 s for 283 000 rows
-//! of the Linux kernel. The refresh's background thread lays them out with the rows it read
-//! ([`FullLayout::of`]) and hands the layout over with them; the canvas takes it in place of
-//! laying out on the UI thread when it was made from the very rows and settings it draws
-//! ([`LayoutInputs`]), and lays out itself otherwise. The old rows stay drawn, with their own
-//! layout, until the new ones and theirs arrive together.
+//! - **A history read again** is laid out by the refresh's thread with the rows it read
+//!   ([`FullLayout::of`]), and the two arrive together: the old rows stay drawn, with their own lines,
+//!   until then. The canvas takes the layout only of the very rows it draws.
+//! - **The row of the changes comes or goes**, or `HEAD` moves under it, over rows that stay: the canvas draws the lines it has,
+//!   that row as it is in them, and asks a thread for the others ([`LinesUnderWay`]). Nothing else
+//!   waits for them: the files changed are listed at once.
+//! - **A page of commits** appended to the rows (`HistoryPage::More`) is laid out by the thread that
+//!   reads it ([`PageStart::lay_out`]), from a copy of where the canvas's lanes and store stood after
+//!   the last row when the page was asked for; all the rows with it, when it brings the `HEAD` the row
+//!   of the changes waits for. The canvas takes the page's layout ([`PageLayout::continues`]) only when
+//!   it would lay out the very same rows from the very same lanes.
 //!
-//! A page of commits appended to the rows (`HistoryPage::More`) is laid out the same way by the
-//! thread that reads it ([`PageStart::lay_out`]), from a copy of where the canvas's lanes and
-//! store stood after the last row when the page was asked for. The canvas takes the page's
-//! layout ([`PageLayout::continues`]) only when it would lay out the very same rows from the
-//! very same lanes, and lays them out itself otherwise.
+//! The canvas lays out itself only when none of these is there: a thread that failed, or a part of the
+//! repository that could not be read and was kept from before.
 
 use crate::graph::lane_store::{LaneStore, LaneStoreTail};
 use crate::graph::lanes::{GraphLanes, LaneOptions, max_lane_count};
+use crossbeam_channel::{Receiver, TryRecvError};
+use ctrlgit_core::rows::Rows;
 use ctrlgit_core::types::{Filter, RepoState, Row};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Everything the layout of a state's rows depends on: two states with equal inputs have the
-/// same layout.
+/// Everything the layout of a state's rows depends on besides the rows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LayoutInputs {
     pub root: String,
+    /// The commit the line of the working-tree row goes to; `None` without that row, and for the commits
+    /// a search found, which no line joins to it. Nothing else of the lines depends on `HEAD`.
     pub head: Option<String>,
     /// The working-tree row is drawn on top ([`has_wip`]).
     pub has_wip: bool,
@@ -35,46 +41,27 @@ pub struct LayoutInputs {
     pub search_results: bool,
     /// The stashes drawn, the muted ones left out.
     pub stash_hashes: HashSet<String>,
-    /// Which rows: where their buffer is (moving a state keeps it, reading the history again
-    /// makes a new one), how many there are, and their first and last commits.
-    rows_at: usize,
-    rows_len: usize,
-    first_hash: String,
-    last_hash: String,
 }
 
 impl LayoutInputs {
     pub fn of(repo: &RepoState) -> Self {
-        let hash = |row: Option<&Arc<Row>>| row.map(|r| r.hash.clone()).unwrap_or_default();
+        let (has_wip, search_results) = (has_wip(repo), search_results(repo));
         Self {
             root: repo.root.clone(),
-            head: repo.head.clone(),
-            has_wip: has_wip(repo),
+            head: repo.head.clone().filter(|_| has_wip && !search_results),
+            has_wip,
             filter_path: filter_path(repo),
             first_parent: repo.first_parent,
-            search_results: search_results(repo),
+            search_results,
             stash_hashes: drawn_stashes(repo),
-            rows_at: repo.rows.as_ptr() as usize,
-            rows_len: repo.rows.len(),
-            first_hash: hash(repo.rows.first()),
-            last_hash: hash(repo.rows.last()),
         }
     }
-}
 
-impl LayoutInputs {
-    /// Whether the rows laid out from these need not be laid out again from `other`, the rows aside:
-    /// those of one read of the history, which keep their lines when a page follows them.
-    pub fn lay_out_as(&self, other: &Self) -> bool {
-        #[cfg(test)]
-        if crate::graph_faults::has(crate::graph_faults::Fault::LinesKept) {
-            return true;
-        }
+    /// Whether the same rows have the same lines from both but for the row of the changes and the line
+    /// from it, which the canvas follows by itself.
+    pub fn same_but_for_the_changes(&self, other: &Self) -> bool {
         let mut other = other.clone();
-        other.rows_at = self.rows_at;
-        other.rows_len = self.rows_len;
-        other.first_hash.clone_from(&self.first_hash);
-        other.last_hash.clone_from(&self.last_hash);
+        (other.has_wip, other.head) = (self.has_wip, self.head.clone());
         *self == other
     }
 }
@@ -131,6 +118,7 @@ pub fn has_wip(repo: &RepoState) -> bool {
 /// All the rows of a state laid out, with what the canvas keeps beside them.
 pub struct FullLayout {
     /// What the layout was made from.
+    pub rows: Rows,
     pub inputs: LayoutInputs,
     /// Where the lanes stand after the last row, for the rows appended later.
     pub lanes: GraphLanes,
@@ -147,20 +135,14 @@ pub struct FullLayout {
 impl FullLayout {
     /// The layout of `repo`'s rows, on the thread that read them.
     pub fn of(repo: &RepoState) -> Self {
-        Self::with_inputs(repo, LayoutInputs::of(repo))
+        let mut layout = Self::without_index(repo);
+        layout.hash_to_idx = Self::index_of(&repo.rows);
+        layout
     }
 
     /// Whether these are the lines of `repo`'s own rows, whatever else they were made from.
     pub fn is_of(&self, repo: &RepoState) -> bool {
-        self.inputs.rows_at == repo.rows.as_ptr() as usize
-            && self.inputs.rows_len == repo.rows.len()
-    }
-
-    /// The layout of `repo`'s rows, `inputs` being [`LayoutInputs::of`] it.
-    pub fn with_inputs(repo: &RepoState, inputs: LayoutInputs) -> Self {
-        let mut layout = Self::without_index(repo, inputs);
-        layout.hash_to_idx = Self::index_of(&repo.rows);
-        layout
+        self.rows.are_those(&repo.rows)
     }
 
     /// Each commit's row: [`Self::hash_to_idx`]. The refresh's thread builds it first and
@@ -172,29 +154,58 @@ impl FullLayout {
             .collect()
     }
 
-    /// [`Self::with_inputs`] with an empty [`Self::hash_to_idx`], for [`Self::index_of`]
-    /// `repo`'s rows to be put there.
-    pub fn without_index(repo: &RepoState, inputs: LayoutInputs) -> Self {
-        // Each row's layout is stored compact as soon as it is made: whole, a page of a
-        // history with hundreds of lanes open is a thousand lines a row.
+    /// [`Self::of`] with an empty [`Self::hash_to_idx`], for [`Self::index_of`] `repo`'s rows to be
+    /// put there.
+    pub fn without_index(repo: &RepoState) -> Self {
+        let mut layout = Self::above(&repo.rows, LayoutInputs::of(repo));
+        layout.add(&repo.rows);
+        layout.rows = repo.rows.clone();
+        layout
+    }
+
+    /// The lines of `rows`, without their index: the ones `made` has, when they are those of the first
+    /// of them, and the others after. `None` once `stop` is set.
+    fn lines(
+        rows: Rows,
+        inputs: LayoutInputs,
+        made: Option<Self>,
+        stop: &AtomicBool,
+    ) -> Option<Self> {
+        /// The rows laid out between two looks at `stop`: some milliseconds.
+        const AT_A_TIME: usize = 4_096;
+        let goes_on = |made: &Self| {
+            made.inputs == inputs
+                && rows.go_on_from(&made.rows)
+                && !made.lanes.wait_for_one_of(&rows[made.rows.len()..])
+        };
+        let made = made.filter(goes_on);
+        let mut layout = made.unwrap_or_else(|| Self::above(&rows, inputs));
+        for rows in rows[layout.rows.len()..].chunks(AT_A_TIME) {
+            if stop.load(Ordering::Relaxed) {
+                return None;
+            }
+            layout.add(rows);
+        }
+        layout.rows = rows;
+        Some(layout)
+    }
+
+    /// What is above the first of `rows`, none of them laid out.
+    fn above(rows: &[Arc<Row>], inputs: LayoutInputs) -> Self {
+        let options = LaneOptions {
+            path_filtered: inputs.filter_path.is_some(),
+            first_parent: inputs.first_parent,
+            search_results: inputs.search_results,
+        };
         let mut layouts = LaneStore::default();
         let mut max_lanes = 1;
-        let lanes = GraphLanes::lay_out_each(
-            &repo.rows,
-            inputs.head.as_deref(),
-            inputs.has_wip,
-            &inputs.stash_hashes,
-            LaneOptions {
-                path_filtered: inputs.filter_path.is_some(),
-                first_parent: inputs.first_parent,
-                search_results: inputs.search_results,
-            },
-            |layout| {
-                max_lanes = max_lanes.max(max_lane_count(std::slice::from_ref(&layout)));
-                layouts.push(&layout);
-            },
-        );
+        let head = inputs.head.as_deref();
+        let lanes = GraphLanes::above(rows, head, inputs.has_wip, options, |layout| {
+            max_lanes = max_lane_count(std::slice::from_ref(&layout));
+            layouts.push(&layout);
+        });
         Self {
+            rows: Rows::default(),
             inputs,
             lanes,
             layouts,
@@ -203,45 +214,127 @@ impl FullLayout {
             head_reachable: None,
         }
     }
+
+    /// Lays out `rows` after those there are.
+    fn add(&mut self, rows: &[Arc<Row>]) {
+        // Each row's layout is stored compact as soon as it is made: whole, a page of a
+        // history with hundreds of lanes open is a thousand lines a row.
+        let (layouts, max_lanes) = (&mut self.layouts, &mut self.max_lanes);
+        let stashes = &self.inputs.stash_hashes;
+        self.lanes.next_rows(rows, stashes, |layout| {
+            *max_lanes = (*max_lanes).max(max_lane_count(std::slice::from_ref(&layout)));
+            layouts.push(&layout);
+        });
+    }
+}
+
+/// The lines of the rows drawn, laid out again on a thread because the row of the changes came or went.
+/// Let go of, it stops.
+pub struct LinesUnderWay {
+    /// `None` of one that stopped.
+    pub(crate) answer: Receiver<Option<FullLayout>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl LinesUnderWay {
+    /// Lays out `rows` from `inputs`, going on from the ones `made` has.
+    pub fn start(
+        ctx: &egui::Context,
+        rows: Rows,
+        inputs: LayoutInputs,
+        made: Option<FullLayout>,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let answer = crate::worker::on_thread(ctx, "ctrlgit-bg-lines", move || {
+            FullLayout::lines(rows, inputs, made, &stopped)
+        });
+        Self { answer, stop }
+    }
+
+    /// The lines, once they are there; an error when the thread failed.
+    pub fn answer(&self) -> Result<Option<FullLayout>, TryRecvError> {
+        self.answer.try_recv()
+    }
+}
+
+impl Drop for LinesUnderWay {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Where the rows laid out stand, for a page of commits appended to them to be laid out on
 /// another thread ([`crate::graph::GraphCanvasState::page_start`]).
 pub struct PageStart {
+    pub(crate) rows: Rows,
+    /// What the rows drawn were laid out from.
+    pub(crate) inputs: LayoutInputs,
     pub(crate) lanes: GraphLanes,
     pub(crate) store: LaneStoreTail,
-    /// The stashes drawn ([`LayoutInputs::stash_hashes`]).
-    pub(crate) stash_hashes: HashSet<String>,
+    /// Kept as long as the page is on its way.
+    pub(crate) asked: Arc<()>,
 }
 
 impl PageStart {
-    /// The layout of `rows`, appended to the rows this start was taken after: what
-    /// [`GraphLanes::extend_each`] would make of them there. `None` when all the rows are to be
-    /// laid out again (HEAD, which the working-tree row waits for, is among them).
-    pub fn lay_out(self, rows: &[Arc<Row>]) -> Option<PageLayout> {
+    /// The layout of `page`, appended to the rows this start was taken after: what
+    /// [`GraphLanes::extend_each`] would make of them there, or all the rows laid out again when `HEAD`,
+    /// which the working-tree row waits for, is among them.
+    pub fn lay_out(self, page: &[Arc<Row>]) -> PageAhead {
         let Self {
+            mut rows,
+            inputs,
             lanes: lanes_before,
             mut store,
-            stash_hashes,
+            asked,
         } = self;
+        if lanes_before.wait_for_one_of(page) {
+            rows.append(page.to_vec());
+            let mut whole = FullLayout::above(&rows, inputs);
+            whole.add(&rows);
+            whole.rows = rows;
+            return PageAhead {
+                lines: PageLines::WithThoseAbove(Box::new(whole)),
+                asked,
+            };
+        }
         let mut lanes = lanes_before.clone();
         let mut max_lanes = 1;
-        let laid_out = lanes.extend_each(rows, &stash_hashes, |layout| {
+        lanes.next_rows(page, &inputs.stash_hashes, |layout| {
             max_lanes = max_lanes.max(max_lane_count(std::slice::from_ref(&layout)));
             store.push(&layout);
         });
-        laid_out.then(|| PageLayout {
+        let layout = PageLayout {
             lanes_before,
-            stash_hashes,
-            rows: rows
+            stash_hashes: inputs.stash_hashes,
+            rows: page
                 .iter()
                 .map(|row| (row.hash.clone(), row.parents.clone()))
                 .collect(),
             lanes,
             layouts: store,
             max_lanes,
-        })
+        };
+        PageAhead {
+            lines: PageLines::Alone(Box::new(layout)),
+            asked,
+        }
     }
+}
+
+/// What the thread that read a page of commits laid out.
+pub struct PageAhead {
+    pub lines: PageLines,
+    /// [`PageStart::asked`].
+    #[allow(dead_code)] // Held, not read.
+    pub(crate) asked: Arc<()>,
+}
+
+pub enum PageLines {
+    /// The page's, after the rows above it.
+    Alone(Box<PageLayout>),
+    /// All the rows', the page's among them.
+    WithThoseAbove(Box<FullLayout>),
 }
 
 /// A page of commits laid out by the thread that read it ([`PageStart::lay_out`]).
@@ -281,6 +374,8 @@ impl PageLayout {
 
 #[cfg(test)]
 mod tests {
+    #![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
     use super::*;
     use crate::graph::GraphCanvasState;
     use ctrlgit_core::types::{FileChange, Row, Scope, Stash};
@@ -400,11 +495,32 @@ mod tests {
         )
     }
 
+    fn draw(canvas: &mut GraphCanvasState, repo: &RepoState) {
+        canvas.update_cache(&egui::Context::default(), repo);
+    }
+
+    /// Draws `repo` until the lines a thread lays out again are there.
+    fn draw_until_still(canvas: &mut GraphCanvasState, repo: &RepoState) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        draw(canvas, repo);
+        while canvas.lines_under_way.is_some() {
+            assert!(std::time::Instant::now() < until, "never laid out");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            draw(canvas, repo);
+        }
+    }
+
+    /// The times all the rows were laid out on this thread, those a search found too.
+    fn all_laid_out_here(canvas: &GraphCanvasState) -> usize {
+        canvas.full_layouts_here + canvas.found_laid_out_here
+    }
+
     /// The canvas of `repo` laid out on its own thread.
     fn laid_out_here(repo: &RepoState) -> GraphCanvasState {
         let mut canvas = GraphCanvasState::default();
-        canvas.update_cache(repo);
-        assert_eq!(canvas.full_layouts_here, 1);
+        draw(&mut canvas, repo);
+        assert_eq!(all_laid_out_here(&canvas), 1);
+        assert!(canvas.lines_under_way.is_none());
         canvas
     }
 
@@ -416,11 +532,8 @@ mod tests {
                 layout_ahead: Some(FullLayout::of(&repo)),
                 ..Default::default()
             };
-            canvas.update_cache(&repo);
-            assert_eq!(
-                canvas.full_layouts_here, 0,
-                "{what}: taken, not laid out again"
-            );
+            draw(&mut canvas, &repo);
+            assert_eq!(all_laid_out_here(&canvas), 0, "{what}: taken");
             assert!(canvas.layout_ahead.is_none(), "{what}");
             assert_eq!(drawn(&canvas), drawn(&here), "{what}");
             assert_eq!(canvas.last_has_wip, here.last_has_wip, "{what}");
@@ -432,9 +545,9 @@ mod tests {
                 layout_ahead: Some(FullLayout::of(&longer)),
                 ..Default::default()
             };
-            canvas.update_cache(&longer);
+            draw(&mut canvas, &longer);
             longer.rows.append(rows().into_iter().skip(4).collect());
-            canvas.update_cache(&longer);
+            draw(&mut canvas, &longer);
             let here = laid_out_here(&longer);
             assert_eq!(drawn(&canvas), drawn(&here), "{what}: appended");
         }
@@ -453,11 +566,27 @@ mod tests {
             layout_ahead: Some(ahead()),
             ..Default::default()
         };
-        canvas.update_cache(&made_for);
+        draw(&mut canvas, &made_for);
         assert_eq!(canvas.max_lanes, 99, "the very state it was made from");
 
+        // The very rows, and another setting.
         let mut others = states();
         others.retain(|(what, _)| *what != "plain");
+        for (_, repo) in &mut others {
+            repo.rows = made_for.rows.clone();
+        }
+        let mut moved_head = made_for.clone();
+        moved_head.head = Some("c3".into());
+        // No line goes to it without the row of the changes.
+        let mut canvas = GraphCanvasState {
+            layout_ahead: Some(ahead()),
+            ..Default::default()
+        };
+        draw(&mut canvas, &moved_head);
+        assert_eq!(canvas.max_lanes, 99, "HEAD elsewhere");
+        let mut other_repo = made_for.clone();
+        other_repo.root = "/other".into();
+        others.push(("another repository", other_repo));
         // The same count, first and last commits and HEAD, other commits between them.
         let mut other_rows = state();
         other_rows.rows.edit()[2] = row("g2", &["f1"]);
@@ -465,33 +594,20 @@ mod tests {
         others.push(("other rows", other_rows));
         // The same rows, read again: a layout is only taken with the rows it was made from.
         others.push(("the rows read again", state()));
-        let mut moved_head = state();
-        moved_head.head = Some("c3".into());
-        others.push(("HEAD elsewhere", moved_head));
-        let mut other_repo = state();
-        other_repo.root = "/other".into();
-        others.push(("another repository", other_repo));
         for (what, repo) in others {
+            // The row of the changes alone came since: a thread lays them out again.
+            if what.starts_with("working-tree row") {
+                continue;
+            }
             let mut canvas = GraphCanvasState {
                 layout_ahead: Some(ahead()),
                 ..Default::default()
             };
-            canvas.update_cache(&repo);
-            assert_eq!(canvas.full_layouts_here, 1, "{what}: laid out again");
+            draw(&mut canvas, &repo);
+            assert_eq!(all_laid_out_here(&canvas), 1, "{what}: laid out again");
             assert!(canvas.layout_ahead.is_none(), "{what}: dropped");
             assert_eq!(drawn(&canvas), drawn(&laid_out_here(&repo)), "{what}");
         }
-
-        // Changed after the layout was made: the working tree read again since.
-        let mut repo = state();
-        let mut canvas = GraphCanvasState {
-            layout_ahead: Some(FullLayout::of(&repo)),
-            ..Default::default()
-        };
-        repo.changes = 1;
-        canvas.update_cache(&repo);
-        assert_eq!(canvas.full_layouts_here, 1);
-        assert_eq!(drawn(&canvas), drawn(&laid_out_here(&repo)));
 
         // Another state taken meanwhile, or another repository opened.
         let mut canvas = GraphCanvasState {
@@ -510,9 +626,9 @@ mod tests {
     }
 
     /// The page of `rows` laid out ahead from the canvas of `laid_out`.
-    fn page_after(laid_out: &RepoState, rows: &[Arc<Row>]) -> Option<PageLayout> {
+    fn page_after(laid_out: &RepoState, rows: &[Arc<Row>]) -> PageAhead {
         let mut canvas = GraphCanvasState::default();
-        canvas.update_cache(laid_out);
+        draw(&mut canvas, laid_out);
         canvas
             .page_start(laid_out)
             .expect("all the rows laid out")
@@ -526,18 +642,15 @@ mod tests {
                 let what = format!("{what}, page from row {cut}");
                 let shorter = first_rows(&repo, cut);
                 let mut canvas = GraphCanvasState::default();
-                canvas.update_cache(&shorter);
+                draw(&mut canvas, &shorter);
                 let start = canvas.page_start(&shorter).expect("all the rows laid out");
-                let page = start.lay_out(&repo.rows[cut..]);
-                let made = page.is_some();
-                canvas.page_ahead = page;
-                canvas.update_cache(&repo);
+                canvas.page_ahead = Some(start.lay_out(&repo.rows[cut..]));
+                draw(&mut canvas, &repo);
                 assert!(canvas.page_ahead.is_none(), "{what}");
                 assert_eq!(canvas.pages_laid_out_here, 0, "{what}: taken");
-                // The working-tree row waiting for HEAD on the page: everything laid out
-                // again, as without a page ahead.
-                let full_layouts = if made { 1 } else { 2 };
-                assert_eq!(canvas.full_layouts_here, full_layouts, "{what}");
+                // The working-tree row waiting for HEAD on the page too: the thread of the page
+                // laid everything out again.
+                assert_eq!(all_laid_out_here(&canvas), 1, "{what}");
                 let here = laid_out_here(&repo);
                 assert_eq!(drawn(&canvas), drawn(&here), "{what}");
                 assert_eq!(canvas.lanes, here.lanes, "{what}: the next page continues");
@@ -551,20 +664,22 @@ mod tests {
         let cut = 3;
         let shorter = first_rows(&repo, cut);
         // Marked, to tell it apart from the canvas's own layout if it were drawn.
-        let marked = |page: Option<PageLayout>| {
-            let mut page = page.expect("laid out");
-            page.max_lanes = 99;
+        let marked = |mut page: PageAhead| {
+            match &mut page.lines {
+                PageLines::Alone(page) => page.max_lanes = 99,
+                PageLines::WithThoseAbove(whole) => whole.max_lanes = 99,
+            }
             page
         };
-        let canvas_with = |page: PageLayout| {
+        let canvas_with = |page: PageAhead| {
             let mut canvas = GraphCanvasState::default();
-            canvas.update_cache(&shorter);
+            draw(&mut canvas, &shorter);
             canvas.page_ahead = Some(page);
             canvas
         };
 
         let mut canvas = canvas_with(marked(page_after(&shorter, &repo.rows[cut..])));
-        canvas.update_cache(&repo);
+        draw(&mut canvas, &repo);
         assert_eq!(
             canvas.max_lanes, 99,
             "the very lanes and rows it was made from"
@@ -590,7 +705,7 @@ mod tests {
         ];
         for (what, page) in others {
             let mut canvas = canvas_with(page);
-            canvas.update_cache(&repo);
+            draw(&mut canvas, &repo);
             assert_eq!(canvas.pages_laid_out_here, 1, "{what}: laid out here");
             assert!(canvas.page_ahead.is_none(), "{what}: dropped");
             assert_eq!(drawn(&canvas), drawn(&laid_out_here(&repo)), "{what}");
@@ -603,9 +718,340 @@ mod tests {
         // Rows read again whole: laid out whole, the page dropped.
         let mut canvas = canvas_with(marked(page_after(&shorter, &repo.rows[cut..])));
         let mut moved = repo.clone();
-        moved.head = Some("c3".into());
-        canvas.update_cache(&moved);
+        moved.filter = path_filter();
+        draw(&mut canvas, &moved);
         assert!(canvas.page_ahead.is_none());
         assert_eq!(drawn(&canvas), drawn(&laid_out_here(&moved)));
+    }
+
+    /// The changes came or went since `canvas` drew: its lines stay until a thread has laid the rows out
+    /// again, and then they are those of laying them out from nothing.
+    #[test]
+    fn graph_lanes__the_row_of_the_changes_comes_and_goes_laid_out_on_a_thread() {
+        for (what, with) in states() {
+            if !has_wip(&with) {
+                continue;
+            }
+            let mut without = with.clone();
+            (without.changes, without.working) = (0, Default::default());
+            assert!(!has_wip(&without), "{what}");
+            let mut canvas = laid_out_here(&without);
+            for (repo, before) in [(&with, &without), (&without, &with)] {
+                draw(&mut canvas, repo);
+                assert!(
+                    canvas.lines_under_way.is_some(),
+                    "{what}: asked of a thread"
+                );
+                assert_eq!(drawn(&canvas), drawn(&laid_out_here(before)), "{what}");
+                assert_eq!(canvas.last_has_wip, has_wip(before), "{what}");
+                draw_until_still(&mut canvas, repo);
+                assert_eq!(drawn(&canvas), drawn(&laid_out_here(repo)), "{what}");
+                assert_eq!(canvas.last_has_wip, has_wip(repo), "{what}");
+                assert_eq!(canvas.lanes, laid_out_here(repo).lanes, "{what}");
+            }
+            assert_eq!(all_laid_out_here(&canvas), 1, "{what}: only the first time");
+
+            // Gone again before the lines with it are there: they are not for these changes.
+            draw(&mut canvas, &with);
+            assert!(canvas.lines_under_way.is_some(), "{what}");
+            draw(&mut canvas, &without);
+            assert!(canvas.lines_under_way.is_none(), "{what}: stopped");
+            assert_eq!(drawn(&canvas), drawn(&laid_out_here(&without)), "{what}");
+        }
+    }
+
+    /// `HEAD` moves under the row of the changes, the rows being kept (a search was asked for meanwhile):
+    /// the line goes to the other commit once a thread has laid them out again.
+    #[test]
+    fn graph_lanes__the_line_of_the_changes_follows_head_laid_out_on_a_thread() {
+        let mut repo = state();
+        repo.changes = 1;
+        let mut canvas = laid_out_here(&repo);
+        for head in [Some("c3"), None, Some("older"), Some("m1")] {
+            let before = canvas.layouts.to_vec();
+            repo.head = head.map(String::from);
+            draw(&mut canvas, &repo);
+            assert!(canvas.lines_under_way.is_some(), "{head:?}");
+            assert_eq!(canvas.layouts.to_vec(), before, "{head:?}");
+            draw_until_still(&mut canvas, &repo);
+            assert_eq!(drawn(&canvas), drawn(&laid_out_here(&repo)), "{head:?}");
+        }
+        assert_eq!(all_laid_out_here(&canvas), 1);
+    }
+
+    /// Pages that come while the rows are laid out again are drawn after the lines there are, and the
+    /// thread goes on over them, `HEAD` the row of the changes waited for among them too.
+    #[test]
+    fn graph_lanes__pages_that_come_meanwhile_are_laid_out_too() {
+        for head in ["m1", "c3", "c1"] {
+            for cut in 1..rows().len() {
+                let mut whole = state();
+                whole.head = Some(head.into());
+                let what = format!("HEAD {head}, page from row {cut}");
+                let mut canvas = laid_out_here(&first_rows(&whole, cut));
+                let mut shorter = whole.clone();
+                shorter.rows = whole.rows.iter().take(cut).cloned().collect();
+                let mut canvas_of_shorter = laid_out_here(&shorter);
+                std::mem::swap(&mut canvas, &mut canvas_of_shorter);
+                shorter.changes = 1;
+                draw(&mut canvas, &shorter);
+                // Its answer, kept back while the page comes.
+                let under_way = canvas.lines_under_way.as_mut().expect("asked");
+                let late = under_way.answer.recv().expect("laid out");
+                let (tx, rx) = crossbeam_channel::bounded(1);
+                under_way.answer = rx;
+                let start = canvas.page_start(&shorter).expect("all the rows laid out");
+                // A page is on its way: the lines wait for it.
+                tx.send(late).expect("waited for");
+                draw(&mut canvas, &shorter);
+                assert!(!canvas.last_has_wip, "{what}: the page goes on from these");
+                let mut longer = whole.clone();
+                longer.changes = 1;
+                canvas.page_ahead = Some(start.lay_out(&longer.rows[cut..]));
+                draw(&mut canvas, &longer);
+                assert_eq!(canvas.layouts.len(), longer.rows.len(), "{what}");
+                assert!(!canvas.last_has_wip, "{what}: not of all the rows yet");
+                draw_until_still(&mut canvas, &longer);
+                assert!(canvas.last_has_wip, "{what}");
+                assert_eq!(drawn(&canvas), drawn(&laid_out_here(&longer)), "{what}");
+                assert_eq!(all_laid_out_here(&canvas), 1, "{what}");
+                assert_eq!(canvas.pages_laid_out_here, 0, "{what}");
+            }
+        }
+    }
+
+    /// *First-Parent History* turned off with a search asked for at once: the rows stay until there are
+    /// others, first parents only, and so do their lines, the row of the changes that comes included.
+    #[test]
+    fn graph_first_parent__rows_that_stay_keep_their_lines() {
+        let mut repo = state();
+        repo.first_parent = true;
+        let mut canvas = laid_out_here(&repo);
+        let mut asked = repo.clone();
+        asked.first_parent = false;
+        draw(&mut canvas, &asked);
+        assert_eq!(drawn(&canvas), drawn(&laid_out_here(&repo)));
+        // A stash hidden with the search too: its row stays, and is still one.
+        asked.scope = muted_stashes();
+        (repo.changes, asked.changes) = (1, 1);
+        draw_until_still(&mut canvas, &asked);
+        assert_eq!(drawn(&canvas), drawn(&laid_out_here(&repo)));
+        assert_eq!(all_laid_out_here(&canvas), 1);
+    }
+
+    /// A page asked for after the rows read again, before they are drawn, goes on from the lines that came
+    /// with them, and one that came too is drawn with them: the window lays out none.
+    #[test]
+    fn graph_lanes__a_page_of_rows_not_drawn_yet_goes_on_from_theirs() {
+        for (what, repo) in states() {
+            for cut in 1..repo.rows.len() {
+                for drawn_between in [false, true] {
+                    let what = format!("{what}, page from row {cut}, {drawn_between}");
+                    let shorter = first_rows(&repo, cut);
+                    let mut longer = repo.clone();
+                    longer.rows = shorter.rows.clone();
+                    longer.rows.append(repo.rows[cut..].to_vec());
+                    let mut canvas = GraphCanvasState {
+                        layout_ahead: Some(FullLayout::of(&shorter)),
+                        ..Default::default()
+                    };
+                    let start = canvas.page_start(&shorter).expect("the lines that came");
+                    canvas.page_ahead = Some(start.lay_out(&repo.rows[cut..]));
+                    if drawn_between {
+                        let page = canvas.page_ahead.take();
+                        draw(&mut canvas, &shorter);
+                        canvas.page_ahead = page;
+                    }
+                    draw(&mut canvas, &longer);
+                    let here = all_laid_out_here(&canvas) + canvas.pages_laid_out_here;
+                    assert_eq!(here, 0, "{what}");
+                    assert_eq!(drawn(&canvas), drawn(&laid_out_here(&longer)), "{what}");
+                }
+            }
+        }
+    }
+
+    /// A page on its way is of the rows it was asked of: with others, of another repository or read again,
+    /// the row of the changes does not wait for it.
+    #[test]
+    fn graph_lanes__a_page_of_rows_that_went_holds_nothing_back() {
+        let left = state();
+        let mut canvas = laid_out_here(&left);
+        let page = canvas.page_start(&left).expect("all the rows laid out");
+        canvas.invalidate_cache();
+        let mut repo = state();
+        repo.root = "/other".into();
+        draw(&mut canvas, &repo);
+        repo.changes = 1;
+        draw_until_still(&mut canvas, &repo);
+        assert!(canvas.last_has_wip);
+        drop(page);
+    }
+
+    /// The window is asleep while the thread works: it is woken for the lines.
+    #[test]
+    fn graph_lanes__the_lines_laid_out_wake_the_window() {
+        let ctx = egui::Context::default();
+        let (tx, woken) = crossbeam_channel::unbounded();
+        ctx.set_request_repaint_callback(move |_| {
+            let _ = tx.send(());
+        });
+        let mut repo = state();
+        let mut canvas = laid_out_here(&repo);
+        repo.changes = 1;
+        canvas.update_cache(&ctx, &repo);
+        let wait = std::time::Duration::from_secs(30);
+        woken.recv_timeout(wait).expect("a frame asked for");
+        canvas.update_cache(&ctx, &repo);
+        assert!(canvas.last_has_wip, "the lines are there by then");
+    }
+
+    /// `HEAD` moves again before the lines to where it was are there: those are not drawn.
+    #[test]
+    fn graph_lanes__lines_to_a_head_that_moved_on_are_not_drawn() {
+        let mut repo = state();
+        repo.changes = 1;
+        let mut canvas = laid_out_here(&repo);
+        for head in ["c3", "c2"] {
+            repo.head = Some(head.into());
+            draw(&mut canvas, &repo);
+        }
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while canvas.lines_under_way.is_some() {
+            assert!(std::time::Instant::now() < until, "never laid out");
+            assert_eq!(canvas.last_head.as_deref(), Some("m1"));
+            draw(&mut canvas, &repo);
+        }
+        assert_eq!(canvas.last_head.as_deref(), Some("c2"));
+        assert_eq!(drawn(&canvas), drawn(&laid_out_here(&repo)));
+    }
+
+    /// The changes went with a page on its way that brings `HEAD`: the page is of the lines drawn, with
+    /// the row of the changes in them, and that row goes after it.
+    #[test]
+    fn graph_lanes__a_page_goes_on_from_the_lines_drawn() {
+        let mut repo = state();
+        repo.head = Some("c1".into());
+        repo.changes = 1;
+        let mut shorter = repo.clone();
+        shorter.rows = repo.rows.iter().take(4).cloned().collect();
+        let mut canvas = laid_out_here(&shorter);
+        (repo.changes, shorter.changes) = (0, 0);
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        draw(&mut canvas, &shorter);
+        let under_way = canvas.lines_under_way.as_mut().expect("asked");
+        under_way.answer = rx;
+        let start = canvas.page_start(&shorter).expect("all the rows laid out");
+        canvas.page_ahead = Some(start.lay_out(&repo.rows[4..]));
+        draw(&mut canvas, &repo);
+        assert!(canvas.last_has_wip && canvas.layouts.len() == repo.rows.len() + 1);
+        tx.send(None).expect("waited for");
+        draw_until_still(&mut canvas, &repo);
+        assert_eq!(drawn(&canvas), drawn(&laid_out_here(&repo)));
+        let here = all_laid_out_here(&canvas) + canvas.pages_laid_out_here;
+        assert_eq!(here, 1, "only the first time");
+    }
+
+    /// The history moves while the row of the changes is waited for, and the view is on its way to a
+    /// commit: it goes to that one, counted from the rows drawn.
+    #[test]
+    fn graph_lanes__a_way_to_a_commit_counts_the_rows_drawn() {
+        use crate::graph::ROW_HEIGHT;
+        let mut shown = state();
+        let mut canvas = laid_out_here(&shown);
+        shown.changes = 1;
+        draw(&mut canvas, &shown);
+        // To c2, the sixth row, without the row of the changes.
+        canvas.target_scroll_y = Some(5.0 * ROW_HEIGHT);
+        let mut new = shown.clone();
+        new.rows.edit().insert(0, row("n1", &["m1"]));
+        let index = FullLayout::index_of(&new.rows);
+        canvas.hold_the_view(&shown, (&new, true), |hash| index.get(hash).copied());
+        // One commit more above it, and the row of the changes.
+        assert_eq!(canvas.target_scroll_y, Some(7.0 * ROW_HEIGHT));
+
+        // Laid out without that row, its changes unread and kept since: it is counted once, as it comes.
+        canvas.target_scroll_y = Some(5.0 * ROW_HEIGHT);
+        canvas.hold_the_view(&shown, (&new, false), |hash| index.get(hash).copied());
+        assert_eq!(canvas.target_scroll_y, Some(6.0 * ROW_HEIGHT));
+        let mut laid_out = new.clone();
+        laid_out.changes = 0;
+        canvas.invalidate_cache();
+        canvas.layout_ahead = Some(FullLayout::of(&laid_out));
+        canvas.reveal_lane_of_row = Some(6);
+        draw_until_still(&mut canvas, &new);
+        assert_eq!(canvas.target_scroll_y, Some(7.0 * ROW_HEIGHT));
+        assert_eq!(canvas.reveal_lane_of_row, Some(7), "its lane too");
+    }
+
+    /// The thread failed: the window does without it, and the lines are right.
+    #[test]
+    fn graph_lanes__lines_no_thread_gives_are_laid_out_here() {
+        let without = state();
+        let mut canvas = laid_out_here(&without);
+        let mut with = without.clone();
+        with.changes = 1;
+        draw(&mut canvas, &with);
+        let under_way = canvas.lines_under_way.as_mut().expect("asked");
+        under_way.answer = crossbeam_channel::bounded(1).1;
+        draw(&mut canvas, &with);
+        assert!(canvas.lines_under_way.is_none() && canvas.last_has_wip);
+        assert_eq!(drawn(&canvas), drawn(&laid_out_here(&with)));
+    }
+
+    /// Let go of, the thread stops between two lots of rows.
+    #[test]
+    fn graph_lanes__lines_let_go_of_are_not_gone_on_with() {
+        let repo = state();
+        let lines = |stop| {
+            let inputs = LayoutInputs::of(&repo);
+            FullLayout::lines(repo.rows.clone(), inputs, None, &AtomicBool::new(stop))
+        };
+        assert!(lines(false).is_some());
+        assert!(lines(true).is_none());
+        let (rows, inputs) = (repo.rows.clone(), LayoutInputs::of(&repo));
+        let under_way = LinesUnderWay::start(&egui::Context::default(), rows, inputs, None);
+        let stop = under_way.stop.clone();
+        drop(under_way);
+        assert!(stop.load(Ordering::Relaxed));
+    }
+
+    /// The commits a search found have no line, and none of them waits for `HEAD`: as it moves their
+    /// list stays.
+    #[test]
+    fn graph_filter_search__the_list_is_not_laid_out_again_as_head_moves() {
+        let mut found = state();
+        found.filter = Some(Filter::Message {
+            query: "fix".into(),
+            path: None,
+        });
+        let mut canvas = laid_out_here(&found);
+        found.head = Some("c1".into());
+        draw(&mut canvas, &found);
+        assert_eq!(all_laid_out_here(&canvas), 1);
+        assert_eq!(drawn(&canvas), drawn(&laid_out_here(&found)));
+    }
+
+    /// A tab left with its first rows is drawn with the lines it had.
+    #[test]
+    fn repo_switch_tab__the_lines_of_a_tab_go_with_its_rows() {
+        for (what, repo) in states() {
+            let mut canvas = laid_out_here(&repo);
+            let lines = canvas.take_the_lines_of(&repo);
+            canvas.invalidate_cache();
+            canvas.layout_ahead = lines;
+            draw(&mut canvas, &repo);
+            assert_eq!(
+                all_laid_out_here(&canvas),
+                1,
+                "{what}: only before it was left"
+            );
+            assert_eq!(drawn(&canvas), drawn(&laid_out_here(&repo)), "{what}");
+            // Not of other rows.
+            assert!(
+                canvas.take_the_lines_of(&first_rows(&repo, 3)).is_none(),
+                "{what}"
+            );
+        }
     }
 }

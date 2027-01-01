@@ -709,7 +709,8 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   full refresh found.
 - **What is not read again**: the refresh that ends every action (a stage, a commit, a fetch) reads from their objects only
   the commits the graph has not. Where the history did not move (the same files, commits at the references, stashes, cuts of
-  the history and view) the rows, their lines and the pages loaded stay as they are, and nothing is walked; where it did, it is
+  the history and view) the rows, their lines and the pages loaded stay as they are, and nothing is walked (the WIP row that
+  comes or goes is followed by the graph: `graph.lanes`); where it did, it is
   walked over the commits at hand and laid out again. A commit git gave (a path filter, a shallow clone, grafts, replaced
   objects, a *reftable*, in-process reads off) is never given again to the walk in process: git can write other parents for
   it. `F5`, and the opening the *Performance Report* times, take nothing from the graph nor from what was read of the disk

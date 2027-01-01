@@ -167,7 +167,8 @@ behind, ahead and equal, merges of up to six parents, several roots, stashes; wi
 completed, with commits dated before 1970, of more than 5 000 commits), does random actions on them in the headless app,
 often before the one before was read, and holds the graph the window draws to git: every row to a `git log` of the test's
 own, every line laid out again from nothing and followed from each commit down to its parents, the shapes painted for the
-rows in view, the names beside the commits. The usual suite runs a few fixed seeds and every fault of
+rows in view, the names beside the commits. Lines laid out on the window's thread are counted apart and not accepted, however
+right: a thread had to, and the window would stand still over a long history. The usual suite runs a few fixed seeds and every fault of
 `crates/ctrlgit-ui/src/graph_faults.rs`. Run the whole proof by hand, in release, on Linux and on Windows, **after any
 change to how the history is read, kept, paged or laid out**: such a change does not go in when it finds one graph wrong.
 

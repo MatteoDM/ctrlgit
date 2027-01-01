@@ -551,13 +551,14 @@ impl CtrlGitApp {
     }
 
     /// Whether the graph goes on with the very rows and lines it has: `read` is of the history they
-    /// are of, and nothing the lines depend on changed. They can have a page more by now.
+    /// are of, and nothing the lines depend on changed, but for the row of the changes, which the graph
+    /// follows by itself. They can have a page more by now.
     pub(super) fn keeps_the_graph(&self, read: &RepoState, ahead: &RefreshAhead) -> bool {
         let shown = self.repo_state.as_ref();
         ahead.same_rows
             && shown.is_some_and(|shown| {
                 shown.rows.same_history(&read.rows)
-                    && LayoutInputs::of(shown).lay_out_as(&LayoutInputs::of(read))
+                    && LayoutInputs::of(shown).same_but_for_the_changes(&LayoutInputs::of(read))
             })
     }
 
@@ -629,8 +630,13 @@ impl CtrlGitApp {
         if let Some(hash) = chosen.filter(past_the_rows) {
             self.graph_place.once_shown = Some(hash.clone());
         }
+        // As the rows are to be drawn: the changes may have been unread, and kept since.
+        let wip = match layout.filter(|layout| layout.is_of(new)) {
+            Some(layout) => layout.inputs.has_wip,
+            None => crate::graph::full_layout::has_wip(new),
+        };
         self.graph_state
-            .hold_the_view(shown, new, |hash| index.get(hash).copied());
+            .hold_the_view(shown, (new, wip), |hash| index.get(hash).copied());
     }
 
     /// The commits of the graph, for a refresh not to read them again: those a search has put aside
@@ -1334,7 +1340,7 @@ impl AskedOfTheRefresh {
             (Some((RefreshOutcome::Full(state), _)), Some((drawn, mailmap))) => {
                 state.rows.same_history(&self.at_hand.rows)
                     && state.mailmap.stamp() == *mailmap
-                    && drawn.lay_out_as(&LayoutInputs::of(state))
+                    && drawn.same_but_for_the_changes(&LayoutInputs::of(state))
             }
             _ => false,
         };
@@ -1354,16 +1360,17 @@ impl AskedOfTheRefresh {
 /// (where the graph's lanes stood after its last row when the page was asked for): the canvas
 /// takes this layout instead of laying the page out on the UI thread when it continues the
 /// very lanes and rows it draws (10 ms a page of 500 deep in the Linux kernel's history).
-/// `None`, and the canvas lays out itself, when there is no page or no start, the page brings
-/// HEAD the working-tree row waits for, or laying it out failed.
+/// With a page that brings the HEAD the working-tree row waits for, every row is laid out again
+/// there. `None`, and the canvas lays out itself, when there is no page or no start, or laying it out
+/// failed.
 pub(super) fn lay_out_page(
     page: &HistoryPage,
     start: Option<crate::graph::full_layout::PageStart>,
-) -> Option<crate::graph::full_layout::PageLayout> {
+) -> Option<crate::graph::full_layout::PageAhead> {
     let (HistoryPage::More { rows, .. }, Some(start)) = (page, start) else {
         return None;
     };
-    repo_work::run_caught(|| start.lay_out(rows)).ok().flatten()
+    repo_work::run_caught(|| start.lay_out(rows)).ok()
 }
 
 /// What the refresh's thread works out from a whole state read again, so that the frame that
@@ -1373,8 +1380,8 @@ pub(super) fn lay_out_page(
 pub struct RefreshAhead {
     /// Why the repository could not be read, when CtrlGit itself refused to (its `.git` is gone).
     pub refused: Option<String>,
-    /// The rows are those drawn, and nothing their lines depend on changed: all that was made of them
-    /// stays, and nothing is made again.
+    /// The rows are those drawn, and nothing their lines depend on changed but the row of the changes:
+    /// all that was made of them stays, and nothing is made again here.
     pub same_rows: bool,
     /// The rows of the places the commits in view were looked for from.
     pub looked_for: Vec<usize>,
@@ -1445,9 +1452,7 @@ pub(super) fn read_ahead(
                 })
                 .ok()
         });
-        let laid_out =
-            repo_work::run_caught(|| FullLayout::without_index(state, LayoutInputs::of(state)))
-                .ok();
+        let laid_out = repo_work::run_caught(|| FullLayout::without_index(state)).ok();
         (
             laid_out,
             walk.and_then(|walk| walk.join().ok().flatten()),

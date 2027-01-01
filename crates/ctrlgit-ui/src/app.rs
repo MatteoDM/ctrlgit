@@ -122,7 +122,7 @@ type MoreCommitsMessage = (
     String,
     u64,
     usize,
-    Result<(HistoryPage, Option<crate::graph::full_layout::PageLayout>), String>,
+    Result<(HistoryPage, Option<crate::graph::full_layout::PageAhead>), String>,
 );
 
 /// The commits loaded each time the graph is scrolled to its end.
@@ -657,6 +657,8 @@ pub struct CachedRepo {
     pub root: String,
     pub state: RepoState,
     pub cursor: RefreshCursor,
+    /// The lines of its rows, as the graph had them.
+    pub lines: Option<crate::graph::full_layout::FullLayout>,
 }
 
 /// How long after opening a repository the first background fetch starts.

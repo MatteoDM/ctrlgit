@@ -100,6 +100,19 @@ impl Rows {
         }
     }
 
+    /// Whether these are the very rows of `other`, each the same one in memory: what was made of them
+    /// is of these too.
+    pub fn are_those(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.go_on_from(other)
+    }
+
+    /// Whether the rows of `first` are the first of these, each the same one in memory.
+    pub fn go_on_from(&self, first: &Self) -> bool {
+        Arc::ptr_eq(&self.list, &first.list)
+            || self.len() >= first.len()
+                && (self.iter().zip(first)).all(|(row, other)| Arc::ptr_eq(row, other))
+    }
+
     /// Adds the page that follows these rows. Where another copy is about (a refresh under way) the
     /// list is copied, not the commits.
     pub fn append(&mut self, page: Vec<Arc<Row>>) {
@@ -278,6 +291,22 @@ mod tests {
         cut.cut_short();
         assert!(!cut.same_history(&rows));
         assert!(!Rows::default().same_history(&Rows::default()));
+    }
+
+    /// What was made of some rows is of others only when they are the same ones in memory: not of rows
+    /// with the same ids read again.
+    #[test]
+    fn graph_show__rows_are_those_of_another_list_one_by_one() {
+        let rows = Rows::from(vec![row("a"), row("b")]);
+        let copy: Rows = rows.iter().cloned().collect();
+        assert!(copy.are_those(&rows) && rows.clone().are_those(&rows));
+        let mut paged = rows.clone();
+        paged.append(vec![row("c")]);
+        assert!(paged.go_on_from(&rows) && !rows.go_on_from(&paged));
+        assert!(!paged.are_those(&rows));
+        let again = Rows::from(vec![row("a"), row("b")]);
+        assert!(!again.are_those(&rows) && !again.go_on_from(&rows));
+        assert!(rows.go_on_from(&Rows::default()));
     }
 
     /// Only a commit the walk in process read is at hand for it.

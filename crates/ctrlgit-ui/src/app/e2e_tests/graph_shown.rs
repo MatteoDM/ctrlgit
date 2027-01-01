@@ -64,6 +64,8 @@ impl Known {
 
 const WRONG: &str = "wrong";
 const WRONG_IN_PASSING: &str = "wrong in passing";
+/// Not a wrong graph, and apart from them: a fault is seen by the graph it spoils.
+const BY_THE_WINDOW: &str = "right, but laid out on the window's thread";
 const GRAPHS: &str = "graphs compared";
 /// What the line of a wrong graph starts with.
 const SAID: &str = "GRAPH ";
@@ -96,6 +98,8 @@ struct Proof {
     stays: Option<(PathBuf, Asked, Place)>,
     /// The rows seen in passing were looked at as they are now.
     passed: (u64, usize, usize, bool),
+    /// How many times the window laid out lines itself.
+    laid_out_here: usize,
 }
 
 /// Where the view of the graph is.
@@ -146,6 +150,7 @@ fn still(app: &CtrlGitApp) -> bool {
         && app.more_commits_epoch.is_none()
         && app.reads_pending == 0
         && app.graph_jump.is_none()
+        && app.graph_state.lines_under_way.is_none()
         && !app.waits_for_trust()
         && (!app.graph_filter_active()
             || (app.graph_funnel.search.as_ref()).is_some_and(|search| search.is_still()))
@@ -186,6 +191,7 @@ impl Proof {
             shown: None,
             stays: None,
             passed: (0, 0, 0, false),
+            laid_out_here: 0,
         };
         proof.wait("the history");
         proof
@@ -218,6 +224,12 @@ impl Proof {
     fn frame(&mut self) {
         self.d.step(Vec::new());
         self.view_stayed();
+        let state = &self.d.app.graph_state;
+        let here = state.full_layouts_here + state.pages_laid_out_here;
+        // Right, and the window still meanwhile; and what hides lines nobody said were old.
+        if std::mem::replace(&mut self.laid_out_here, here) != here {
+            self.wrong(BY_THE_WINDOW, "the window laid out the lines itself".into());
+        }
         let app = &self.d.app;
         let Some(repo) = app.repo_state.as_ref().filter(|repo| !repo.rows.is_empty()) else {
             // Of every branch there is always something to show, whatever is being read.
@@ -247,9 +259,14 @@ impl Proof {
         let lines = Lines {
             rows: &repo.rows,
             layouts: &layouts,
-            head: repo.head.as_deref(),
+            // Where the line of the changes went, until the rows are laid out again.
+            head: match state.lines_under_way {
+                Some(_) => state.last_head.as_deref(),
+                None => repo.head.as_deref(),
+            },
             wip: state.last_has_wip,
-            first_parent: repo.first_parent,
+            // Of the rows, which can stay a moment after another history is asked for.
+            first_parent: state.last_first_parent,
             dots: crate::graph::full_layout::search_results(repo),
             stashes: &stashes,
             folder: crate::graph::full_layout::filter_path(repo).is_some(),
@@ -911,6 +928,45 @@ impl Proof {
         }
     }
 
+    /// The changes go and come, or come and go, over a history that is still, and the lines laid out again
+    /// for it come only after a page: with dice of its own, as [`Self::replace`].
+    fn the_changes_cross_a_page(&mut self) {
+        let mut rng = Rng::new((self.seed << 20) ^ !(self.step as u64));
+        for _ in 0..2 {
+            self.something_to_load();
+            self.stays = Some((self.root(), Asked::of(&self.d.app), self.place()));
+            let changes = self.git(&["status", "--porcelain"], None);
+            let what = if changes.is_some_and(|changes| !changes.is_empty()) {
+                self.git(&["reset", "-q", "--hard"], None);
+                self.git(&["clean", "-fdq"], None);
+                "the changes discarded"
+            } else {
+                edit(&self.root(), &format!("{FOLDER}/crossed.txt"), "crossed\n");
+                "a first change"
+            };
+            self.did.push(what.into());
+            self.d.app.refresh_incremental();
+            self.until("the changes", |app| {
+                !app.is_refreshing && !app.pending_full_refresh
+            });
+            if let Some(under_way) = &mut self.d.app.graph_state.lines_under_way {
+                let none = crossbeam_channel::never();
+                let held = std::mem::replace(&mut under_way.answer, none);
+                self.count("lines laid out again that came late", 1);
+                self.d.app.load_more_commits(1 + rng.below(80));
+                self.until("the page", |app| {
+                    app.more_commits_epoch.is_none() && !app.is_refreshing
+                });
+                // Read again whole with that page, they are of no rows there are.
+                if let Some(under_way) = &mut self.d.app.graph_state.lines_under_way {
+                    under_way.answer = held;
+                }
+            }
+            self.told = true;
+            self.compare();
+        }
+    }
+
     /// A shallow clone completed in a terminal, with no reference moved: seen by the next look, or
     /// by a page asked before it.
     fn complete(&mut self) {
@@ -1263,6 +1319,9 @@ impl Proof {
             if self.seed % 4 == 1 && step % 12 == 5 {
                 self.replace();
             }
+            if self.seed.is_multiple_of(3) && step % 12 == 6 {
+                self.the_changes_cross_a_page();
+            }
             self.act(&mut rng);
             self.count("actions", 1);
             if self.history.kind == Kind::Shallow && step == actions / 2 {
@@ -1287,6 +1346,10 @@ impl Proof {
             (
                 "lines of a page laid out on the window's thread",
                 state.pages_laid_out_here,
+            ),
+            (
+                "lists of commits found laid out on the window's thread",
+                state.found_laid_out_here,
             ),
         ];
         for (what, how_many) in here {
@@ -1574,14 +1637,19 @@ fn graph_lanes__the_proof_sees_every_fault() {
             Fault::HiddenForgotten => (8, 6),
             Fault::GitRowsReused => (32, 6),
             Fault::HistoryTakenAsStill | Fault::ViewPushed => (20, 6),
-            Fault::LinesKept => (12, 6),
+            Fault::LinesKept | Fault::LateLines => (12, 6),
             _ => (9, 6),
         };
         prove(area, &[(seed, kind_of(seed))], actions, Some(*fault));
     });
     for (name, said) in names.iter().zip(said) {
         let (counts, _) = counted(&said);
-        let wrong = counts.get(WRONG).copied().unwrap_or_default();
+        // The graph's own check puts right the lines nobody said were old, here: that is what is seen.
+        let kind = match name.as_str() {
+            "old-lines" => BY_THE_WINDOW,
+            _ => WRONG,
+        };
+        let wrong = counts.get(kind).copied().unwrap_or_default();
         eprintln!("{name}: {wrong} wrong of {:?} graphs", counts.get(GRAPHS));
         assert!(wrong > 0, "the fault {name} is not seen");
     }

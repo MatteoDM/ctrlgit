@@ -99,7 +99,7 @@ l'ha lasciato alla regia. Più persone usano CtrlGit ogni giorno per lavoro dall
 velocità, e un aggiornamento dalla 0.34 deve tenere le impostazioni. Ogni fase è su `main` prima che cominci la seguente. Dove questo documento o
 un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la voce ha qui.
 
-1. **La 0.37**: il passo 5 della storia lunga (la finestra ferma alla prima modifica), poi la rilettura mirata, l'aggiornamento provato
+1. **La 0.37**: il passo 5 della storia lunga è fatto (01/01/2027); restano la rilettura mirata, con il difetto di *Show in Graph* scritto al passo 2, l'aggiornamento provato
    dalla 0.34 con le impostazioni di allora, e la release. Il passo 6 non si fa (il motivo è nella sua voce).
 2. **Ciò che si può ancora perdere**: le fasi 6–10 del [piano per radici](reviews/PIANO_PER_RADICI.md). In parallelo, in un ramo che si
    butta: la prova che un solo elenco leggero regga tutte le viste del grafo, e una prova automatica contro l'azione sul commit sbagliato.
@@ -693,6 +693,11 @@ un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la
      From Here* e *Show in Graph* portano a qualunque commit; un salto che non arriva dice perché. Chiusi D1–D7, D12, D19, D22, D28, D29 e
      D30, i quattro resti del passo 1, due della fase 11 e la milestone [M7](spec/roadmap.md#m7--the-graph-reaches-every-commit).
      Restano, trovati lavorando:
+     - [ ] **da correggere nella rilettura mirata della 0.37**: con un filtro per cartella e *First-Parent* insieme, *Show in Graph* su un merge
+       che il grafo ha non lo trova, e mostra il grafo da lì in giù. C'è anche nella 0.36; trovato il 01/01/2027 dalla prova del grafo, seme 1200148.
+       `GraphView::commit_down` (`repo.rs`) conta con `git rev-list` senza `--parents`, mentre il grafo è letto con i genitori: con un percorso git elenca
+       allora altri commit (lì 213 invece di 219). **Fatto quando** c'è `--parents` quando c'è un percorso, un test visto fallire prima, e il seme
+       1200148 non dà grafi sbagliati. **S**;
      - con un **filtro per percorso** l'imbuto si rifà intero quando la storia si muove (git semplifica i merge guardando tutta la storia):
        gira fuori dall'aggiornamento, quindi non si aspetta niente. **Fatto quando** si guardano solo i commit nuovi, con la prova a coppie, o
        è scritto qui che non serve. **S**;
@@ -723,8 +728,8 @@ un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la
      - **i guasti nuovi** vanno in `graph_faults.rs`, e il test `graph_lanes__the_proof_sees_every_fault` li prova. Il nucleo non si
        compila in modalità di test quando si prova l'interfaccia: un guasto nella lettura (le righe di git riusate) va messo dove
        l'interfaccia la riceve, come `spoil_the_rows`, o con un interruttore nascosto nel nucleo come `set_history_lookahead`;
-     - la prova **conta le linee rifatte sul thread della finestra**: con il passo 5 il numero deve scendere a zero. Il secondo
-       controllo del disegno nasconde ancora quasi tutte le linee vecchie (i numeri sono nello studio);
+     - la prova **conta le linee rifatte sul thread della finestra**, e dal passo 5 ne prende una sola per un grafo sbagliato: il secondo
+       controllo del disegno, che nascondeva quasi tutte le linee vecchie, non nasconde più niente;
      - oltre alle 120 storie si lanciano **almeno 480 storie con semi mai usati**: i casi rari sono usciti solo da lì.
      Resta:
      - la prova non copre *reftable*, SHA-256 e grafts (`git replace` sì, dal passo 4). **Fatto quando** una parte delle storie li ha, o è scritto qui
@@ -738,27 +743,24 @@ un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la
      e 3,8–3,9 → 0,08; un commit 3,1–3,3 → 1,5–1,6 s e 3,7–3,9 → 1,7–1,8; memoria dopo un commit 509–559 → 259–310 MB e 502–599 → 256–305. Con la sola prima
      pagina niente è più lento. La prova del grafo: 0 grafi sbagliati su Linux (1 080 storie, 960 con semi nuovi) e su Windows (120 storie). I quattro guasti tipici del passo sono in
      `graph_faults.rs`, e la prova li vede.
-     Per il passo 5: la prova conta ancora circa 1 690 volte in cui tutte le linee sono rifatte sul thread della finestra (120 storie), e la
-     prima modifica ferma la finestra come prima (1,1 s a 300 000 righe, 15 s sul kernel). Per il passo 6: circa 180 pagine disposte su quel thread.
      Resta:
      - sul **kernel intero** (1 510 634 commit caricati) un commit costa ancora 18 s, da 36: quasi tutto è disporre le linee, su un thread a
        parte. **Fatto quando** le linee si rifanno solo dove cambiano, o è scritto qui che arriva con l'ordine calcolato (opzione 4 dell'analisi,
        punto 3 dell'ordine del lavoro). **M**;
      - un commit **rovinato sul disco** dopo che le sue righe sono state lette si vede solo con *F5*: accettato nello studio, *F5* lo dice.
-  5. **La finestra ferma alla prima modifica** (S; dopo il passo 4). Oggi, quando la riga delle modifiche compare o sparisce
-     in un aggiornamento leggero, `update_cache` (`graph/canvas.rs`) rifà tutte le linee sul thread della finestra: 64 ms a
-     50 000 righe, **1,1 s a 300 000, 15 s sul kernel** (misurato). Le linee si rifanno sul thread dell'aggiornamento. Da
-     provare prima l'alternativa: i file subito, le linee dopo.
-     Difetto: D18 (il menu di un commit cerca un merge fra tutte le righe a ogni fotogramma).
-     **Rischi**: nel prototipo la modifica appare dopo 1,2 s, e con lei l'elenco dei file; da solo, senza il passo 4,
-     costerebbe un aggiornamento intero (3,1 s). **Fatto quando**:
-     - la prova intera non trova grafi sbagliati su Linux e su Windows, e fallisce se le linee di prima restano quando la riga
-       delle modifiche compare o sparisce (nel prototipo questo guasto non si vedeva, perché il disegno le rifaceva sul thread
-       della finestra: va tolto anche quel secondo controllo);
-     - a 300 359 righe nessun fotogramma della prima modifica supera 50 ms sui due nodi, e l'elenco dei file arriva entro
-       1,4 s su Linux e 1,6 su Windows (oggi 1,1 e 1,2–1,3, a finestra bloccata), subito se l'alternativa regge;
-     - un test controlla che le linee non si rifacciano sul thread della finestra, e uno che il menu di un commit guardi solo i
-       suoi genitori (D18).
+  5. ✅ **La finestra ferma alla prima modifica**: fatta il 01/01/2027 ([studio](reviews/STUDIO_PRIMA_MODIFICA_0.37.md), con *com'è andata*, le
+     misure e che cosa ha trovato il contro-revisore). Ha retto l'alternativa: i file appaiono subito, il grafo resta com'è e le linee
+     si rifanno su un thread. A 300 360 righe il fotogramma peggiore passa da 1 100–1 200 a 3–9 ms su Linux e da 1 170–1 290 a 2–5 ms su Windows; i
+     file appaiono dopo 0,04 s (Linux) e 0,01 s (Windows), la riga delle modifiche dopo 1,1 e 1,2 s. Sul kernel intero: da 15,3 s di finestra
+     ferma a 6–8 ms, la riga dopo 15 s. Le linee rifatte sul thread della finestra, nelle 120 storie di sempre, da 1 714 a **zero**: la prova
+     ora prende per sbagliato un grafo che le rifà lì. Chiuso D18.
+     Resta:
+     - sul **kernel intero** la riga delle modifiche compare e sparisce dopo 15 s, e intanto un processore lavora: rifare solo le linee che cambiano
+       non basta, perché un ramo indietro sposta i colori di tutte le righe. **Fatto quando** arriva il modello a indice (punto 3 dell'ordine
+       del lavoro). **M**;
+     - la finestra rifà ancora le linee da sé in due casi rari, con una parte del repository che non si legge: gli stash, mentre la
+       storia si muove, e una ricerca lasciata quando la storia non si legge (1,1 s a 300 000 righe). **Fatto quando** passano dal thread, con un test, o
+       il modello a indice toglie il caso. **S**.
   6. **Le pagine che crescono**: **tolto dalla 0.37** (31/12/2026). Il modello a indice, che ora viene subito dopo ciò che si può perdere, toglie
      le pagine: questo lavoro si butterebbe. Torna solo se la prova dice che un elenco solo non regge tutte le viste. Com'era (S). Una pagina raddoppia, da 500 a 16 000
      righe, solo mentre si scorre di continuo, e chi la legge sveglia la finestra. *Fine* premuto a 300 000 commit: 21,6 →

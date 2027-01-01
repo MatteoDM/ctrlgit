@@ -1000,6 +1000,9 @@ impl CtrlGitApp {
                     // With the funnel on it reads no commit: the graph's are, once it is closed.
                     if !super::found::shows_the_found(&state) {
                         self.reads_from_nothing.read();
+                        if state.unread(RepoPart::History).is_none() {
+                            self.graph_funnel.rows_of_before = false;
+                        }
                         if ahead.reached_the_view {
                             self.commit_limit = self.commit_limit.max(state.rows.len());
                         }

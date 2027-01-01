@@ -1055,12 +1055,14 @@ impl CtrlGitApp {
                 && self.solo_ref.is_none()
                 && crate::branch_menu::solo_scope_refs(&state).is_none()
                 && self.graph_place.from.is_none()
+                && !self.graph_funnel.rows_of_before
                 && !on_the_way;
             if unfiltered && self.commit_limit == initial_limit && self.repo_root != path {
                 self.repo_cache
                     .retain(|cached| cached.root != self.repo_root);
                 self.repo_cache.push(CachedRepo {
                     root: self.repo_root.clone(),
+                    lines: self.graph_state.take_the_lines_of(&state),
                     state,
                     cursor,
                 });
@@ -1249,6 +1251,7 @@ impl CtrlGitApp {
             let detected_forge =
                 ctrlgit_core::detect_forge_from_remotes(&cached.state.remote_details);
             self.repo_state = Some(natural_order(cached.state));
+            self.graph_state.layout_ahead = cached.lines;
             // The selection given back shows with it; the refresh then follows what moved.
             self.settle_restored_selection();
             self.refresh_cursor = Some(cached.cursor);
