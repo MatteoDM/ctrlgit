@@ -39,6 +39,9 @@ Revisione mirata della 0.36, 28/12/2026: [`reviews/REVISIONE_MIRATA_0.36.md`](re
 `v0.35.0..77d21201`). Gli importanti e una parte dei minori corretti prima della release (*Esito delle
 correzioni* nel documento); gli altri sono nella voce *I resti della rilettura mirata della 0.36* (*Alta priorità*).
 
+Revisione mirata della 0.37, 01/01/2027: [`reviews/REVISIONE_MIRATA_0.37.md`](reviews/REVISIONE_MIRATA_0.37.md) (diff `v0.36.0..f371077e`): corretti i difetti nuovi e cinque che c'erano già;
+ciò che resta è nella voce *I resti della rilettura mirata della 0.37* (*Alta priorità*).
+
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
 (fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
 (filoni A–D, in `main` dal 15/11).
@@ -99,8 +102,8 @@ l'ha lasciato alla regia. Più persone usano CtrlGit ogni giorno per lavoro dall
 velocità, e un aggiornamento dalla 0.34 deve tenere le impostazioni. Ogni fase è su `main` prima che cominci la seguente. Dove questo documento o
 un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la voce ha qui.
 
-1. **La 0.37**: il passo 5 della storia lunga è fatto (01/01/2027); restano la rilettura mirata, con il difetto di *Show in Graph* scritto al passo 2, l'aggiornamento provato
-   dalla 0.34 con le impostazioni di allora, e la release. Il passo 6 non si fa (il motivo è nella sua voce).
+1. **La 0.37**: il codice è finito e riletto (01/01/2027, [rilettura mirata](reviews/REVISIONE_MIRATA_0.37.md)); restano l'aggiornamento provato dalla 0.34 con le
+   impostazioni di allora, e la release. Il passo 6 della storia lunga non si fa (il motivo è nella sua voce).
 2. **Ciò che si può ancora perdere**: le fasi 6–10 del [piano per radici](reviews/PIANO_PER_RADICI.md). In parallelo, in un ramo che si
    butta: la prova che un solo elenco leggero regga tutte le viste del grafo, e una prova automatica contro l'azione sul commit sbagliato.
 3. **Il grafo rifatto con il modello a indice** (*Media priorità*), una versione sua, se la prova del punto 2 dice che regge.
@@ -622,6 +625,47 @@ un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la
     delle etichette si sta aprendo lì sotto. **Fatto quando** fa il checkout. **S**;
   - con un git prima della 2.45 (provate la 2.35.8, la 2.39.5 e dalla 2.42 alla 2.44) *Stash Staged Changes Only* di un file binario in stage salva lo stash e lascia il file dov'è: git non
     sa toglierlo (provato con git da solo; c'era già). Niente è perso, e il messaggio lo dice. **Fatto quando** lo fa CtrlGit, o è rifiutato prima. **S**.
+- [ ] **I resti della rilettura mirata della 0.37** ([`reviews/REVISIONE_MIRATA_0.37.md`](reviews/REVISIONE_MIRATA_0.37.md), 01/01/2027; c'erano già nella 0.36
+  salvo dove è detto):
+  - *Continue* (e *Skip*) di un `git rebase -i` cominciato in un terminale non si ferma ai `reword` rimasti: il commit tiene il messaggio di prima e lo stato dice
+    *completed*, perché CtrlGit dà a git un editor che non chiede niente. **Fatto quando** si ferma lì e prende il messaggio del pannello (un `reword` nella lista
+    diventa `edit`, provato), e a ogni sosta lo stato non dice *completed*. **S–M**;
+  - il clic aspetta solo le letture del repository: premuta la pull request #2, ne arriva una in cima e si apre la #3 (solo i dettagli). **Fatto quando** aspettano anche
+    loro. **S**;
+  - trascinando la barra del grafo fino in fondo, se intanto arriva una lettura le pagine non si caricano fino al rilascio (nuovo, conseguenza del clic che aspetta,
+    scelta da Matteo). **Fatto quando** si caricano, o resta così. **S**;
+  - nel menu di un commit che il grafo non ha caricato, alla risposta di git *Merge into*, *Rebase onto* e le riscritture spariscono e il menu si sposta di 11–34 punti: qualche clic va
+    perso, nessuno fa partire un comando di un'altra voce (14 voci provate). **Fatto quando** restano, spente con il motivo, come *Fast-forward*. **S–M**;
+  - il registro degli stash a cui manca l'ultima riga intera: la nota c'è, ma dopo uno stash nuovo se ne va, e lo stash perso non è più nominato (*Find dropped stashes*
+    dovrebbe ritrovarlo: non provato). **Fatto quando** *Stash* rifiuta anche lì, o nomina quello perso. **S**;
+  - con il dito, al posto del mouse, il rilascio e l'uscita del puntatore arrivano insieme, e la protezione del clic non c'è (solo letto). **Fatto quando** nel fotogramma del
+    rilascio il puntatore assente non conta. **S**;
+  - con git 2.39.5 e 2.35.8 *Continue* a una sosta *Edit* di `git rebase --signoff` toglie *Signed-off-by*: il pannello mostra il messaggio della lista, non quello di `HEAD`.
+    **Fatto quando** resta. **S**;
+  - con git 2.39.5 un rebase in cui un comando rimesso in lista segue un `reset` si può solo annullare; git da solo va avanti. **Fatto quando** va avanti. **S–M**;
+  - *Continue* di una serie di revert ferma su un commit vuoto dà l'errore di git, che dice di fare *Continue*. **Fatto quando** passa oltre, o dice *Skip*. **S**;
+  - `.git/HEAD` che non si può aprire: tutto è riletto a ogni giro, con 16 processi git (15 nella 0.36). **Fatto quando** l'attesa cresce come per le altre parti
+    illeggibili. **S**;
+  - una cartella di rami che non si può aprire fa sparire i suoi rami senza dirlo: git li salta con un avviso che non arriva. **Fatto quando** la nota la nomina. **S**;
+  - un file come `refs/heads/main (Mario's conflicted copy)`, lasciato da un programma di sincronizzazione, svuota il grafo dove la storia la legge git (un clone
+    *shallow*, *Git only*); la 0.37 almeno lo dice. **Fatto quando** quel file è nominato e il resto si vede. **S**;
+  - un repository senza commit con `HEAD` scritto senza a capo finale è detto rovinato (è b4 della voce sopra, vista dalla nota);
+  - con gli stash che non si leggono ogni lettura intera (ogni 10 secondi, poi sempre più di rado fino a 5 minuti, o F5) rifà le linee su un thread anche se niente si è mosso, e le linee di uno
+    stash che sta anche su un ramo perdono il tratteggio per un momento (nella 0.36 la finestra si fermava). **Fatto quando** le righe uguali tengono le loro linee. **S–M**;
+  - con due commit scelti e uno non caricato, il menu dice *Drop 2 Commits…* ma *Cherry-Pick 1*, *Revert 1* e *Copy 1*. **Fatto quando** contano gli stessi. **S**;
+  - con `log.follow=true` nella configurazione di git il filtro per cartella segue le rinomine, dove la scheda promette di no, e perde lo stash che tocca il file.
+    **Fatto quando** c'è `--no-follow`. **S**;
+  - il commit interno di uno stash, cercato dal suo codice, è contato come se il grafo lo mostrasse. **Fatto quando** è detto fuori dal grafo. **S**;
+  - `packed-refs` riscritto nello stesso istante e con la stessa grandezza non si nota fino a F5 (visto una volta, con la data forzata). Si accetta, se non capita;
+  - arrivando commit, il grafo può scorrere di lato verso il pallino di un'altra riga, con molte corsie (solo letto, estetico). **Fatto quando** segue la riga. **S**;
+  - la *Git Console* è rossa appena si apre un repository con commit firmati con chiavi SSH, su un computer senza `gpg.ssh.allowedSignersFile`: git verifica le firme, riesce, e avvisa
+    che quel file manca. **Fatto quando** quell'avviso non conta fra gli errori, e il segno della firma nel grafo dice che cosa manca. **S**;
+  - una modifica fatta fuori si vede dopo 5 secondi al più, subito se la finestra torna in primo piano: CtrlGit sorveglia solo la cartella Git, e i file li rilegge a tempo.
+    Toglierlo vuol dire sorvegliare tutte le cartelle di lavoro: su Windows e macOS una sorveglianza sola, su Linux una per cartella (circa 6 000 nel kernel, con un limite del
+    sistema), saltando quelle ignorate perché una compilazione non faccia rileggere di continuo. **M**, da decidere; accorciare il giro a 2 secondi è **S**, e costa più del
+    doppio delle letture a riposo;
+  - su Windows da provare: il clic che riporta la finestra in primo piano, un worktree mosso in un terminale (`git checkout --detach`), `HEAD` o il registro degli stash
+    tenuti aperti da un altro programma.
 - [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):
   A2, il resto di ciò che si perde (con i file ignorati: Matteo ha riaperto il 24/12/2026 la decisione del 05/12, si chiede
   con i nomi e si mette nel Cestino, fase 9), e B, la finestra dice il vero. Quando: *L'ordine del lavoro*, punti 2 e 4; ✅ la fase 11
@@ -693,11 +737,8 @@ un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la
      From Here* e *Show in Graph* portano a qualunque commit; un salto che non arriva dice perché. Chiusi D1–D7, D12, D19, D22, D28, D29 e
      D30, i quattro resti del passo 1, due della fase 11 e la milestone [M7](spec/roadmap.md#m7--the-graph-reaches-every-commit).
      Restano, trovati lavorando:
-     - [ ] **da correggere nella rilettura mirata della 0.37**: con un filtro per cartella e *First-Parent* insieme, *Show in Graph* su un merge
-       che il grafo ha non lo trova, e mostra il grafo da lì in giù. C'è anche nella 0.36; trovato il 01/01/2027 dalla prova del grafo, seme 1200148.
-       `GraphView::commit_down` (`repo.rs`) conta con `git rev-list` senza `--parents`, mentre il grafo è letto con i genitori: con un percorso git elenca
-       allora altri commit (lì 213 invece di 219). **Fatto quando** c'è `--parents` quando c'è un percorso, un test visto fallire prima, e il seme
-       1200148 non dà grafi sbagliati. **S**;
+     - ✅ con un filtro per cartella e *First-Parent* insieme, *Show in Graph* su un merge che il grafo ha non lo trovava (seme 1200148): corretto nella
+       rilettura mirata della 0.37, 01/01/2027;
      - con un **filtro per percorso** l'imbuto si rifà intero quando la storia si muove (git semplifica i merge guardando tutta la storia):
        gira fuori dall'aggiornamento, quindi non si aspetta niente. **Fatto quando** si guardano solo i commit nuovi, con la prova a coppie, o
        è scritto qui che non serve. **S**;
@@ -758,9 +799,8 @@ un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la
      - sul **kernel intero** la riga delle modifiche compare e sparisce dopo 15 s, e intanto un processore lavora: rifare solo le linee che cambiano
        non basta, perché un ramo indietro sposta i colori di tutte le righe. **Fatto quando** arriva il modello a indice (punto 3 dell'ordine
        del lavoro). **M**;
-     - la finestra rifà ancora le linee da sé in due casi rari, con una parte del repository che non si legge: gli stash, mentre la
-       storia si muove, e una ricerca lasciata quando la storia non si legge (1,1 s a 300 000 righe). **Fatto quando** passano dal thread, con un test, o
-       il modello a indice toglie il caso. **S**.
+     - ✅ i due casi rari in cui la finestra rifaceva ancora le linee da sé, con una parte del repository illeggibile: corretti nella rilettura mirata della
+       0.37, 01/01/2027. Resta solo un thread che fallisce.
   6. **Le pagine che crescono**: **tolto dalla 0.37** (31/12/2026). Il modello a indice, che ora viene subito dopo ciò che si può perdere, toglie
      le pagine: questo lavoro si butterebbe. Torna solo se la prova dice che un elenco solo non regge tutte le viste. Com'era (S). Una pagina raddoppia, da 500 a 16 000
      righe, solo mentre si scorre di continuo, e chi la legge sveglia la finestra. *Fine* premuto a 300 000 commit: 21,6 →
@@ -1540,7 +1580,8 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   (`.gitmodules`) e offre *Stage .gitmodules* come *Delete This Submodule…*. **S.**
 
 - [ ] **Con `commit.cleanup=verbatim`, `whitespace` o `scissors` nella configurazione, lo squash del
-  rebase interattivo tiene i commenti di git** (contro-revisione della correzione di I2, 06/12/2026; c'era
+  rebase interattivo tiene i commenti di git** (anche con
+  `core.commentChar=auto` e una riga `#` in un messaggio: rilettura della 0.37, 5 piani su 360; contro-revisione della correzione di I2, 06/12/2026; c'era
   già; [`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md), minore 27: con `scissors` CtrlGit dà byte per byte il messaggio
   di `GIT_EDITOR=true git rebase --continue`, con *# This is a combination of 2 commits.* come soggetto): anche senza conflitti, *Start* del rebase interattivo con un commit in *Squash* dà il
   messaggio `# This is a combination of 2 commits.`, perché git compone il messaggio con i commenti
