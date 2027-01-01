@@ -13,6 +13,8 @@ and stops if the section is missing.
 
 ## [Unreleased]
 
+## [0.37.0] - 2027-01-01
+
 What you will notice most:
 
 - With much of a long history loaded, a stage, a commit and the first change of a file no longer stop the window or read everything again.
@@ -6037,7 +6039,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.36.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.37.0...HEAD
+[0.37.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.34.1...v0.35.0
 [0.34.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.34.0...v0.34.1
