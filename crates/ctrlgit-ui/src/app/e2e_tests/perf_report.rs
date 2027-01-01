@@ -789,3 +789,34 @@ fn large_repo_performance_report__the_window_fits_the_screen_and_shows_what_fits
         }
     );
 }
+
+/// A click while a timed read is under way: the read waits for the button, and the report goes on to its end.
+/// The read asked for after the release took the place of the one it waited for.
+#[test]
+fn large_repo_performance_report__e2e_a_click_while_it_measures_does_not_stop_it() {
+    run_isolated!(
+        "large_repo_performance_report__e2e_a_click_while_it_measures_does_not_stop_it",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.only_refreshes_asked_for();
+            d.settle();
+            d.click_label("Help");
+            d.click_label("Performance Report");
+            d.run_until("a timed read", |app| {
+                app.is_refreshing && app.perf_report.is_some()
+            });
+            let pos = pos2(700.0, 420.0);
+            let press = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            d.step(vec![Event::PointerMoved(pos), press(true)]);
+            d.run_until("the read, held", |app| !app.refresh_rx.is_empty());
+            d.step(vec![press(false)]);
+            d.run_until("the end of the report", |app| app.perf_report.is_none());
+        }
+    );
+}

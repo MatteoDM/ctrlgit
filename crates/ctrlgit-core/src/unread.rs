@@ -70,7 +70,12 @@ fn read_stashes(root: &str) -> Result<Vec<Stash>, String> {
     {
         return Err(why);
     }
-    Ok(parse_stashes(&out))
+    let listed = parse_stashes(&out);
+    let first = listed.first().map(|stash| stash.hash.as_str());
+    match head::stash_list_lost(root, first) {
+        Some(why) => Err(why),
+        None => Ok(listed),
+    }
 }
 
 pub(crate) fn remotes(root: &str) -> Result<(Vec<String>, Vec<RemoteDetail>), String> {

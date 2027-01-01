@@ -1647,7 +1647,7 @@ pub struct GraphCanvasState {
     /// Set only together with that state, and dropped by [`Self::invalidate_cache`].
     pub layout_ahead: Option<FullLayout>,
     /// The same rows laid out again, as the row of the changes came or went
-    /// ([`Self::follow_the_changes`]): until they come, the rows are drawn with the lines there are.
+    /// ([`Self::follow_what_changed`]): until they come, the rows are drawn with the lines there are.
     pub lines_under_way: Option<LinesUnderWay>,
     /// How many times the lines of all the rows were laid out here, on the window's thread, because no
     /// thread had: what the tests and the benchmark watch.
@@ -1690,6 +1690,10 @@ pub struct GraphCanvasState {
     pub last_first_parent: bool,
     /// The stashes among the rows laid out ([`LayoutInputs::stash_hashes`]): of the rows too.
     pub last_stashes: HashSet<String>,
+    /// The stashes of the rows drawn, when their lines were laid out from others: the list could not be
+    /// read with the rows, and was kept. A thread lays them out again
+    /// ([`Self::follow_what_changed`]).
+    pub stashes_to_come: Option<HashSet<String>>,
     /// The rows laid out were the commits a search found
     /// ([`crate::graph::full_layout::search_results`]).
     pub last_search_results: bool,
@@ -1895,6 +1899,7 @@ impl Default for GraphCanvasState {
             last_filter_path: None,
             last_first_parent: false,
             last_stashes: HashSet::new(),
+            stashes_to_come: None,
             last_search_results: false,
             signatures: HashMap::new(),
             signatures_root: String::new(),
@@ -2136,6 +2141,7 @@ impl GraphCanvasState {
         self.last_filter_path = None;
         self.last_first_parent = false;
         self.last_stashes.clear();
+        self.stashes_to_come = None;
         self.last_search_results = false;
         self.last_refs_hash = 0;
         self.detached_head = None;
@@ -2186,15 +2192,17 @@ impl GraphCanvasState {
         LayoutInputs {
             has_wip: self.last_has_wip,
             head: self.last_head.clone(),
+            stash_hashes: self.last_stashes.clone(),
             ..self.inputs_wanted(repo)
         }
     }
 
     /// What the lines of the rows drawn are to be laid out from, with the changes and `HEAD` as they are.
     fn inputs_wanted(&self, repo: &RepoState) -> LayoutInputs {
+        let stashes = self.stashes_to_come.as_ref();
         LayoutInputs {
             first_parent: self.last_first_parent,
-            stash_hashes: self.last_stashes.clone(),
+            stash_hashes: stashes.unwrap_or(&self.last_stashes).clone(),
             ..LayoutInputs::of(repo)
         }
     }
@@ -2250,6 +2258,12 @@ impl GraphCanvasState {
                 .is_ancestor_in(repo, index, ancestor, descendant),
             None => self.ancestry.walk_over(repo, ancestor, descendant),
         }
+    }
+
+    /// Whether git was asked about the two ([`Self::on_head_for_menu`]).
+    fn asked_of_git(&self, hash: &str, head: &str) -> bool {
+        let key = (hash.to_string(), head.to_string());
+        self.on_head_from_git.borrow().contains_key(&key)
     }
 
     /// Whether `hash` is in the history of `head`, for the entries of the commit menu that depend on it:
@@ -2342,17 +2356,19 @@ impl GraphCanvasState {
         let of_the_first_rows = |ahead: &FullLayout| {
             repo.rows.go_on_from(&ahead.rows)
                 && ahead.rows.is_empty() == repo.rows.is_empty()
-                && (ahead.inputs).same_but_for_the_changes(&LayoutInputs::of(repo))
+                && (ahead.inputs).same_but_for_what_is_followed(&LayoutInputs::of(repo))
         };
         if let Some(ahead) = ahead.filter(of_the_first_rows) {
             self.take_the_rows(ahead);
+            let shown = crate::graph::full_layout::drawn_stashes(repo);
+            self.stashes_to_come = Some(shown).filter(|shown| *shown != self.last_stashes);
         }
         let goes_on = self.has_lines_of(repo)
             && (self.last_rows_len == repo.rows.len() || self.add_the_page(repo, page));
         if !goes_on {
             self.lay_out_here(repo);
         }
-        self.follow_the_changes(ctx, repo);
+        self.follow_what_changed(ctx, repo);
     }
 
     /// No thread laid them out.
@@ -2440,17 +2456,20 @@ impl GraphCanvasState {
         self.last_rows_len = full.rows.len();
         self.last_first_hash = hash_of(full.rows.first());
         self.last_row_hash = hash_of(full.rows.last());
-        self.stash_lanes = full.inputs.stash_hashes.len();
         self.last_repo_root.clone_from(&full.inputs.root);
         self.last_filter_path.clone_from(&full.inputs.filter_path);
         self.last_first_parent = full.inputs.first_parent;
-        self.last_stashes.clone_from(&full.inputs.stash_hashes);
+        self.stashes_to_come = None;
         self.last_search_results = full.inputs.search_results;
         self.take_the_lines(full);
     }
 
     /// The lines of `full` are the ones drawn, with the row of the changes or without as they have it.
     fn take_the_lines(&mut self, full: FullLayout) {
+        let to_come = self.stashes_to_come.take();
+        self.stashes_to_come = to_come.filter(|shown| *shown != full.inputs.stash_hashes);
+        self.stash_lanes = full.inputs.stash_hashes.len();
+        self.last_stashes = full.inputs.stash_hashes;
         self.lanes = Some(full.lanes);
         self.max_lanes = full.max_lanes;
         self.last_has_wip = full.inputs.has_wip;
@@ -2461,17 +2480,18 @@ impl GraphCanvasState {
     }
 
     /// The row of the changes came or went, or `HEAD` moved under it, and its line goes through the rows
-    /// down to that commit: a thread
+    /// down to that commit; or the rows came without the stashes shown, whose list can't be read: a thread
     /// lays them all out again, and the graph is drawn as it was, without that row or with it, until it
     /// has. Laid out here they took 1.1 s on 300 000 rows, the window still.
-    fn follow_the_changes(&mut self, ctx: &egui::Context, repo: &RepoState) {
+    fn follow_what_changed(&mut self, ctx: &egui::Context, repo: &RepoState) {
         #[cfg(test)]
         if crate::graph_faults::has(crate::graph_faults::Fault::LinesKept) {
             return;
         }
         let has_wip = crate::graph::full_layout::has_wip(repo);
         let goes_to = (repo.head.as_ref()).filter(|_| has_wip && !self.last_search_results);
-        if (self.last_has_wip, self.last_head.as_ref()) == (has_wip, goes_to) {
+        let as_drawn = (self.last_has_wip, self.last_head.as_ref()) == (has_wip, goes_to);
+        if as_drawn && self.stashes_to_come.is_none() {
             self.lines_under_way = None;
             return;
         }
@@ -3619,10 +3639,8 @@ pub fn render_graph_canvas(
                 // If has_wip and virtual_row_idx == 0 -> Render WIP Uncommitted Changes Row
                 if has_wip && virtual_row_idx == 0 {
                     let is_wip_selected = selected_hashes.contains("WORKTREE");
-                    let (rect, resp) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), ROW_HEIGHT),
-                        Sense::click(),
-                    );
+                    let size = vec2(ui.available_width(), ROW_HEIGHT);
+                    let (rect, resp) = crate::list_row::of(ui, size, "changes", Sense::click());
 
                     let bg_color = if is_wip_selected {
                         bg_selected()
@@ -3865,7 +3883,8 @@ pub fn render_graph_canvas(
 
                 let row_idx = virtual_row_idx - extra_wip_rows;
                 if row_idx >= repo.rows.len() {
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+                    let size = vec2(ui.available_width(), ROW_HEIGHT);
+                    let (rect, resp) = crate::list_row::of(ui, size, "load more", Sense::click());
                     if resp.hovered() {
                         ui.painter().rect_filled(rect, CornerRadius::same(crate::theme::RADIUS_ROW), bg_hover());
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -3890,12 +3909,11 @@ pub fn render_graph_canvas(
                 };
                 let is_selected = selected_hashes.contains(&row.hash);
 
-                let (rect, resp) = ui.allocate_exact_size(
-                    vec2(ui.available_width(), ROW_HEIGHT),
-                    Sense::click(),
-                );
-
-
+                let size = vec2(ui.available_width(), ROW_HEIGHT);
+                let this = ("commit", row.hash.as_str());
+                let (rect, resp) = crate::list_row::of(ui, size, this, Sense::click());
+                // On every frame: it notes what is pressed.
+                let twice = crate::double_click::on(&resp, this);
 
                 // Row background highlight
                 let bg_color = if is_selected {
@@ -3911,7 +3929,7 @@ pub fn render_graph_canvas(
                 }
 
                 // Click and Multi-Selection on ENTIRE row
-                if resp.double_clicked() {
+                if twice {
                     requested_action = Some(GraphAction::OpenCommitDiff(row.hash.clone()));
                     state.last_clicked_hash = Some(row.hash.clone());
                 } else if resp.clicked() {
@@ -4040,7 +4058,14 @@ pub fn render_graph_canvas(
                             let nothing_to_align = repo.branch.as_deref() == Some(short_name)
                                 && on_branch_known != Some(false);
                             let local_here = local_branches.is_some_and(|branches| branches.iter().any(|b| b.name == short_name));
-                            if nothing_to_align || local_here {
+                            // Asked of git, it is there, off, whatever it answers: as Fast-forward below.
+                            let by_git = state.asked_of_git(&row.hash, repo.head.as_deref().unwrap_or_default());
+                            let no_checkout = match nothing_to_align {
+                                true if on_branch_known.is_none() => Some(CHECKING_ON_HEAD),
+                                true => Some("The branch checked out has this commit already"),
+                                false => no_checkout,
+                            };
+                            if nothing_to_align && !by_git || local_here {
                             } else if local_exists {
                                 if crate::buttons::add_or_why(ui, no_checkout, egui::Button::new(format!("\u{E182} {} (Fast-Forward to '{}')", labels::check_out(short_name), rb.name)))
                                     .on_hover_text(format!("Check out '{short_name}' and fast-forward it to '{}'", rb.name))
@@ -4081,13 +4106,23 @@ pub fn render_graph_canvas(
                     {
                         // Only where the branch is behind the commit: diverged, `--ff-only` refuses, and
                         // on the branch already it would do nothing. Of a commit the rows loaded can't
-                        // tell of git is asked, once, and nothing is offered before it answers.
-                        let can_fast_forward = on_branch_known == Some(false)
-                            && repo.head.as_deref().is_some_and(|head| {
-                                state.on_head_for_menu(&ctx, repo, head, &row.hash) == Some(true)
-                            });
+                        // tell of git is asked, once: the entry is there from the first frame, off until it
+                        // answers and after a no, or those under it would move as the user clicks.
+                        let head = repo.head.as_deref().unwrap_or_default();
+                        let behind = match on_branch_known {
+                            Some(false) => state.on_head_for_menu(&ctx, repo, head, &row.hash),
+                            on_it => on_it.map(|_| false),
+                        };
+                        let by_git = state.asked_of_git(&row.hash, head)
+                            || state.asked_of_git(head, &row.hash);
+                        let can_fast_forward = behind == Some(true) || by_git;
+                        let no_fast_forward = match behind {
+                            Some(true) => off("fast-forward"),
+                            Some(false) => Some(format!("'{current}' is not behind this commit")),
+                            None => Some(format!("Finding out whether '{current}' is behind this commit…")),
+                        };
                         if can_fast_forward
-                            && crate::buttons::add_or_why(ui, off("fast-forward").as_deref(), egui::Button::new(format!("\u{E6A6} Fast-forward '{}' to this commit", current))).on_hover_text("Fast-forward merge current branch to this commit (git merge --ff-only)").clicked()
+                            && crate::buttons::add_or_why(ui, no_fast_forward.as_deref(), egui::Button::new(format!("\u{E6A6} Fast-forward '{}' to this commit", current))).on_hover_text("Fast-forward merge current branch to this commit (git merge --ff-only)").clicked()
                         {
                             requested_action = Some(GraphAction::FastForward(row.hash.clone()));
                             crate::popup::close(ui);
@@ -4097,7 +4132,7 @@ pub fn render_graph_canvas(
                                 let short_name = if let Some(idx) = rb.name.find('/') { &rb.name[idx + 1..] } else { &rb.name };
                                 if short_name == current
                                     && can_fast_forward
-                                    && crate::buttons::add_or_why(ui, off("fast-forward").as_deref(), egui::Button::new(format!("\u{E6A6} Fast-forward '{}' to '{}'", current, rb.name))).on_hover_text("Align local branch with remote commits").clicked()
+                                    && crate::buttons::add_or_why(ui, no_fast_forward.as_deref(), egui::Button::new(format!("\u{E6A6} Fast-forward '{}' to '{}'", current, rb.name))).on_hover_text("Align local branch with remote commits").clicked()
                                 {
                                     requested_action = Some(GraphAction::FastForward(crate::branch_menu::branch_revision(repo, &rb.name, true)));
                                     crate::popup::close(ui);

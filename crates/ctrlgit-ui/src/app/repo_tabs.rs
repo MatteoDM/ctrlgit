@@ -1217,6 +1217,7 @@ impl CtrlGitApp {
             self.working_read_at = None;
             self.refresh_cursor = None;
             self.pending_full_refresh = false;
+            self.last_read_failed = false;
             self._watcher_handle = None;
             self.remember_open_tabs();
             self.save_settings();
@@ -1229,6 +1230,7 @@ impl CtrlGitApp {
         self.working_read_at = None;
         self.refresh_cursor = None;
         self.pending_full_refresh = false;
+        self.last_read_failed = false;
         self.next_auto_fetch = Instant::now() + FIRST_AUTO_FETCH_DELAY;
         self.auto_fetch_failing = false;
 
@@ -1283,6 +1285,7 @@ impl CtrlGitApp {
                         search: None,
                         at_hand: Default::default(),
                         drawn: None,
+                        put_aside: Default::default(),
                         from_the_disk: false,
                         in_view: Default::default(),
                     };

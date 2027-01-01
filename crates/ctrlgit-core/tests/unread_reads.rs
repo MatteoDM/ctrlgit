@@ -150,6 +150,12 @@ const WINDOW: &[(&str, &str, usize, &str)] = &[
         "a file's text, shown as it is",
     ),
     ("repo.rs", "with_lfs_content", 1, "the pointer is shown"),
+    (
+        "git/head.rs",
+        "stash_list_lost",
+        1,
+        "whether it is a mirror: unread is no, and the list is said missing",
+    ),
 ];
 
 /// `(file, how many, what they drop)`.

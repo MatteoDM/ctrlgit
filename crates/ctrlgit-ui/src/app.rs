@@ -1067,6 +1067,10 @@ pub struct CtrlGitApp {
     pub refresh_cursor: Option<RefreshCursor>,
     /// A full refresh was requested while another refresh was running.
     pub pending_full_refresh: bool,
+    /// The last refresh could not read the repository (its folder is gone): no more commits are asked for
+    /// until one can.
+    pub(crate) last_read_failed: bool,
+    pub(crate) press: messages::Press,
     pub more_commits_tx: crossbeam_channel::Sender<MoreCommitsMessage>,
     pub more_commits_rx: crossbeam_channel::Receiver<MoreCommitsMessage>,
     /// The `graph_rows_epoch` of the rows more commits are being loaded after; rows read again
@@ -1871,6 +1875,8 @@ impl CtrlGitApp {
             refresh_rx,
             refresh_cursor: None,
             pending_full_refresh: false,
+            last_read_failed: false,
+            press: Default::default(),
             more_commits_tx,
             more_commits_rx,
             more_commits_epoch: None,
@@ -3666,9 +3672,8 @@ impl CtrlGitApp {
                         .repo_state
                         .as_ref()
                         .is_some_and(|repo| repo.own_changes() > 0);
-                    let unread = why(PaletteCommand::StashSave)
-                        .filter(|_| !sync.unread.is_empty())
-                        .map(str::to_string);
+                    let unread = (self.repo_state.as_ref())
+                        .and_then(|repo| repo.not_read(unread::CHANGES));
                     let no_stash = unread.or_else(|| {
                         (self.repo_state.as_ref()).and_then(crate::branch_menu::stash_off)
                     });

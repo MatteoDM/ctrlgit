@@ -368,7 +368,8 @@ Shows the next, previous or a chosen open repository.
   folders, *Compare*'s; a repository not shown before starts from their defaults (Files closed, the rest open). The
   sidebar's sections (LOCAL, REMOTE, TAGS…) are one choice for every repository (`ctrlgit.sidebar.openSections`).
   While the refs filter is on, every branch folder with a match shows open, and a click on one closes or opens it
-  for that filter only: cleared, the folders are as they were before it. Nothing chosen in the repository left acts in
+  for that filter only: cleared, the folders are as they were before it. Each section it filters says how many it leaves on
+  its header, closed too: *TAGS (90/958)*. Nothing chosen in the repository left acts in
   the one shown (`close_what_is_about_the_repository_left`): the sidebar's keyboard cursor is reset, the bisect panel
   waits for this repository's read, a *Save* waiting for a conflict's side is dropped, a double-click opens the first
   file of its own commit only; an action's word waiting for the repository left's read, and a Settings line of an
@@ -389,6 +390,7 @@ Shows the next, previous or a chosen open repository.
   `e2e_tests/open_state.rs::repo_switch_tab__the_files_tree_is_back_after_a_round_trip_with_the_sidebar_hidden`,
   `e2e_tests/open_state.rs::repo_switch_tab__the_files_tree_is_back_after_a_repository_whose_merge_tool_fills_the_window`,
   `e2e_tests/open_state.rs::repo_switch_tab__a_branch_folder_clicked_while_filtering_closes_for_the_filter_only`,
+  `e2e_tests/open_state.rs::repo_switch_tab__e2e_the_refs_filter_counts_what_it_leaves_in_a_closed_section`,
   `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::repo_switch_tab__the_sidebar_cursor_of_the_repository_left_acts_on_nothing`,
   `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::repo_switch_tab__the_bisect_view_of_the_repository_left_is_not_shown`,
   `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::repo_switch_tab__a_message_waiting_for_the_repository_left_names_it`,
@@ -408,6 +410,7 @@ Acceptance:
       found*.
 - [ ] With the refs filter `fix`, a click on the folder `fix` closes it; the filter cleared, `fix` is open as before;
       the filter typed again, it is open.
+- [ ] With TAGS closed and the tags `v1.0`, `v1.1` and `other`, the refs filter `v1` shows *(2/3)* on its header.
 - [ ] A click on `feature` in A, `Ctrl+Tab` to B and `Enter` checks out nothing in B.
 - [ ] With A and B both in a bisect, B's panel never shows A's candidates, and *Good* there marks only B's commits.
 - [ ] *Push completed* of A, with B shown before A's read, is said at once as *Push completed (in A)*, never by B's
@@ -686,7 +689,10 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   the branch checked out and a stopped cherry-pick or revert, once for each change of its tables (`git::reftable`). In a
   linked worktree where an `includeIf "gitdir:…"` gives git other settings than the main one's, git reads everything.
 - **Thread**: background (`ctrlgit-bg-refresh`); a refresh asked while one runs is kept and runs after it; one whose
-  repository was left meanwhile is dropped. Pull requests are read again too when the remote is on a hosting service.
+  repository was left meanwhile is dropped. What was read is shown once no button of the mouse is down over the window, in the
+  frame after the one it is let go in, so that a click is on the row or the menu entry that was pressed
+  (`messages::Press`), and the repository is read once more for what changed meanwhile; at once when the pointer or the focus
+  has left the window since the press. Pull requests are read again too when the remote is on a hosting service.
   The built-in reader looks for untracked files on several threads (`git::untracked_walk`), beside its comparison of
   the tracked files, when the index has a folder of 64 tracked files or more to share out (else, as in a small
   submodule, on one thread it starts no other for); with a sparse index `git::status_choice` may use `git status`
@@ -723,6 +729,8 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   them. Where more came than there are rows loaded under the view, as many more are read, 50 000 at most: past them the view
   stays at its height, over others. Of the commits in view, the first still in the graph is the one held, when the one on top was rewritten. Scrolled, while it was read, to where its rows
   do not reach, the graph is read once more for them, and then shown wherever the view is by then.
+- **When the repository can't be read** (its folder gone with a network or a disk) no more commits are asked for until a
+  refresh can read it, and then the pages go on by themselves.
 - **After**: "Repository refreshed" (unless something else waits to be said); a part that could not be read is named
   instead (`repo.unread-part`). The index is read again when its size or time is another one, an older one included, or,
   while it was written in the last 3 seconds, when its checksum is.
@@ -733,8 +741,7 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   repository above; the service's CLI (`gh`, `glab`) does not start there either, nor where the `.git` is empty.
   On Linux and macOS, a file git reads first (`HEAD`, the index, the settings, `info/exclude`, a reference, its log, a table of them) that is a FIFO or a
   device, but the null one: *This repository can't be read: '<file>' is not a regular file.*, and no git starts there; as the
-  repository opens, those of its linked worktrees, of the submodules kept in its Git folder (not of a repository with a `.git`
-  folder of its own inside the working tree) and the ones `core.excludesFile` and `core.attributesFile` name too. Of a stopped
+  repository opens, those of its linked worktrees, of the submodules kept in its Git folder and the ones `core.excludesFile` and `core.attributesFile` name too. Of a stopped
   operation, a file that is not a regular one, or is over 16 MB, is as one not there.
 - **Settings**: `ctrlgit.git.inProcessReads`, `ctrlgit.graph.initialLoadCommits`.
 - **Uses**: `repo.auto-refresh`, `repo.unread-part`, `graph.show`, `changes.show`, `pr.list`.
@@ -756,6 +763,9 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   `history_pages.rs::repo_refresh__a_commit_lost_is_said_when_all_is_read_again`,
   `history_pages.rs::repo_refresh__a_branch_that_did_not_move_is_not_counted_against_its_upstream_again`,
   `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::repo_refresh__e2e_a_stage_keeps_the_rows_the_lines_and_the_page_on_its_way`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::repo_refresh__e2e_a_click_is_on_what_was_pressed_though_a_refresh_comes`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::repo_refresh__e2e_a_button_let_go_outside_the_window_holds_nothing`,
+  `crates/ctrlgit-core/src/git/gitdir.rs::repo_refresh__a_head_that_went_and_came_back_is_another`,
   `e2e_tests/kept_rows.rs::repo_refresh__e2e_f5_reads_all_again_though_nothing_moved`,
   `e2e_tests/kept_rows.rs::repo_refresh__e2e_the_commits_shown_are_not_kept_twice`,
   `e2e_tests/kept_rows.rs::repo_refresh__e2e_commits_show_by_themselves_in_a_reftable_repository`,
@@ -859,7 +869,8 @@ never taken for *no changes*, *no branches* or *no stashes*.
 - **After**: the part stays as last read, *Shown as last read, until it can be read again.*; opened with it unread, its
   list has no count and nothing is said to be clean. A branch or a tag git leaves out because its file is damaged, or its
   commit missing, is named and the others are listed, with their history. Hidden branches, the solo, the selection and
-  the sides picked in the merge tool stay, also what was hidden when the repository is opened with it unread. The changes
+  the sides picked in the merge tool stay, also what was hidden when the repository is opened with it unread. The submodules
+  stay with the changes and are read again with them; a worktree that comes, goes or moves is shown meanwhile. The changes
   are read again at every tick; the rest after 10 seconds, then each time twice as late up to five minutes, on `F5`,
   which shows a dismissed note again, and when the repository's files change.
 - **Refuses**: what goes by the part is off, or says *Not now: the changes can't be read (…)*: Stage, Discard, Stash and
@@ -873,6 +884,8 @@ never taken for *no changes*, *no branches* or *no stashes*.
   `unread_parts.rs::repo_refresh__a_damaged_branch_is_named_and_the_others_are_listed`,
   `unread_parts.rs::repo_refresh__a_failed_status_keeps_the_changes_and_comes_back`,
   `unread_parts.rs::repo_refresh__what_was_shown_stays_while_a_part_is_unread`,
+  `unread_parts.rs::repo_refresh__the_submodules_kept_with_the_changes_are_read_again_with_them`,
+  `unread_parts.rs::worktree_list__one_that_comes_is_listed_though_the_changes_cannot_be_read`,
   `unread_parts.rs::graph_show__a_repository_opened_with_its_branch_damaged_shows_the_others`,
   `unread_parts.rs::repo_refresh__the_history_stays_whatever_is_hidden_meanwhile`,
   `unread_parts.rs::graph_solo__a_damaged_branch_does_not_show_the_history_of_another`,

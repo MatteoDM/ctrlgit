@@ -551,3 +551,37 @@ fn repo_close_tab__a_repository_opened_again_starts_from_the_defaults() {
         },
     );
 }
+
+/// The filter of the refs says on each header how many it leaves, also of a section that is closed:
+/// nothing told that there were tags to open it for.
+#[test]
+fn repo_switch_tab__e2e_the_refs_filter_counts_what_it_leaves_in_a_closed_section() {
+    run_isolated!(
+        "repo_switch_tab__e2e_the_refs_filter_counts_what_it_leaves_in_a_closed_section",
+        |area| {
+            let repo = fixture_repo(area);
+            for tag in ["v1.0", "v1.1", "other"] {
+                git(&repo, &["tag", tag]);
+            }
+            let mut d = Driver::open(&repo);
+            d.app.sidebar_state.tags_open = false;
+            d.app.sidebar_state.sections_from_config[4] = true;
+            d.settle();
+            assert!(d.has("(3)"), "{:?}", d.visible_labels());
+            d.app.sidebar_state.refs_filter = "V1".into();
+            d.settle();
+            assert!(d.has("(2/3)"), "{:?}", d.visible_labels());
+            assert!(d.has("(0/1)"), "of main alone: {:?}", d.visible_labels());
+            git(&repo, &["tag", "v1.2"]);
+            d.app.refresh_state();
+            d.run_until("the new tag", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.tags.len() == 4)
+            });
+            d.settle();
+            assert!(d.has("(3/4)"), "{:?}", d.visible_labels());
+            d.app.sidebar_state.refs_filter.clear();
+            d.settle();
+            assert!(d.has("(4)"), "{:?}", d.visible_labels());
+        }
+    );
+}

@@ -27,6 +27,8 @@ pub fn stash_push_with_options(
         )));
     }
 
+    crate::git::head::refuse_a_stash_list_cut(root, "Nothing was stashed")?;
+
     let has_paths = paths.is_some_and(|p| !p.is_empty());
     if staged && !has_paths && super::twin_blocks::stash_staged(root, message)?.is_some() {
         return Ok(());
@@ -233,6 +235,9 @@ pub fn stash_preview(
     include_untracked: bool,
     nothing_done: &str,
 ) -> AppResult<WorkingTreePreview> {
+    if let Err(error) = crate::git::head::refuse_a_stash_list_cut(root, nothing_done) {
+        return Ok(WorkingTreePreview::refused(error.to_string()));
+    }
     super::working_tree_guard::stash_preview(root, include_untracked, nothing_done).map(|preview| {
         super::working_tree_preview::with_unknown_extensions(
             root,
@@ -277,6 +282,7 @@ pub fn stash_asked(
     shown: &WorkingTreePreview,
     nothing_done: &str,
 ) -> AppResult<Vec<String>> {
+    crate::git::head::refuse_a_stash_list_cut(root, nothing_done)?;
     super::working_tree_guard::stash_asked(root, include_untracked, shown, nothing_done)
 }
 
@@ -300,7 +306,21 @@ impl PickedStash {
         if self.id.is_empty() {
             return Ok(self.shown.clone());
         }
-        let listed = git_exec(root, &["stash", "list", "--format=%H"])?;
+        let list = || git_exec(root, &["stash", "list", "--format=%H"]);
+        let lost = |listed: &str| {
+            crate::git::head::stash_list_lost(root, listed.lines().next().map(str::trim))
+        };
+        let mut listed = list()?;
+        // Again after a moment: another git that drops one writes the list first, then the reference.
+        if lost(&listed).is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            listed = list()?;
+        }
+        if let Some(why) = lost(&listed) {
+            let (nothing, done) = nothing_done.split_at(1);
+            let nothing = nothing.to_uppercase();
+            return Err(AppError::Refused(format!("{nothing}{done}. {why}")));
+        }
         match listed.lines().position(|id| id.trim() == self.id) {
             Some(at) => Ok(format!("stash@{{{at}}}")),
             None => Err(AppError::Refused(format!(
@@ -1462,6 +1482,13 @@ pub fn stash_store(root: &str, commit: &str, message: &str) -> AppResult<()> {
         return Err(AppError::Refused(format!(
             "'{commit}' is not a stash-like commit"
         )));
+    }
+    crate::git::head::refuse_a_stash_list_cut(root, "Nothing was put back")?;
+    // Of the one `refs/stash` names git does nothing, and says nothing, though its list lost it.
+    let listed = git_exec(root, &["stash", "list", "-1", "--format=%H"])?;
+    let first = listed.lines().next().map(str::trim);
+    if let Some(why) = crate::git::head::stash_list_lost(root, first) {
+        return Err(AppError::Refused(format!("Nothing was put back. {why}")));
     }
     git_exec(root, &["stash", "store", "-m", message, commit])?;
     Ok(())

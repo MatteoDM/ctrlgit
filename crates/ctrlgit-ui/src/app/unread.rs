@@ -365,9 +365,9 @@ impl CtrlGitApp {
         if self.refused_unread(STASH_BACK) {
             return;
         }
-        self.run_git_action_async("Pop stash", |root| {
-            stash_pop(&root, "stash@{0}").map_err(|error| error.to_string())
-        });
+        // The one shown, found where it is now: of a list git can't read it would pop one and forget the
+        // others.
+        self.apply_stash_shown("stash@{0}", true);
     }
 
     /// Puts in `state`, just read, what is shown of the parts it could not read. Before anything is

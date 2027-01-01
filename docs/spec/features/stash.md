@@ -70,8 +70,13 @@ section of the sidebar, each with the menu of what can be done to it.
   of the sidebar (`stash.drop`); `Esc` drops the picks.
 - **Reads**: the stash list with the repository's state, on the refresh's thread: in-process from the reflog of
   `refs/stash` (`git::inproc_state::stash_output`), else `git stash list -z --format=<STASH_FORMAT>`, parsed by
-  `git::parse::parse_stashes`. Nothing is read per frame. With the file of `refs/stash` damaged git lists nothing and says
-  nothing: *Can't read the stashes* (`repo.unread-part`).
+  `git::parse::parse_stashes`. Nothing is read per frame. With the file of `refs/stash` damaged, or its log
+  (`logs/refs/stash`, the list itself) missing, empty, not to be opened or damaged, its last line alone too, git lists
+  fewer stashes or none and says nothing: when the first listed is not the commit of `refs/stash` the stashes are unread
+  (`head::stash_list_lost`): *Can't read the stashes* (`repo.unread-part`), with the commit of the last one and the way
+  out (`git stash clear`, then *Find dropped stashes*), and the ones last read stay. A new stash is refused where the list
+  ends in the middle of a line, as git would list it nowhere (`head::refuse_a_stash_list_cut`). Not in the mirror of another repository (`remote.<name>.mirror`), which has its last
+  stash and never had its list.
 - **After**: opened with a checkout's autostash first in the list (CtrlGit was closed before it applied it again), the
   status bar names it once: *A stash CtrlGit made for a checkout is still in the list, …: if your changes of then are not
   in the files, apply it*.
@@ -85,7 +90,12 @@ section of the sidebar, each with the menu of what can be done to it.
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::flowb_an_autostash_with_the_message_of_another_stash_is_told_apart`,
   `ctrlgit-core/tests/test_stash_ops.rs::solo_mode_shows_the_stashes_made_on_its_history`,
   `ctrlgit-core/tests/test_stash_ops.rs::an_autostash_kept_is_named_by_its_id_beside_one_with_the_same_message`,
-  `ctrlgit-ui/src/app/e2e_tests/half_done.rs::stash_list__e2e_an_autostash_left_by_a_closed_ctrlgit_is_said_on_opening`.
+  `ctrlgit-ui/src/app/e2e_tests/half_done.rs::stash_list__e2e_an_autostash_left_by_a_closed_ctrlgit_is_said_on_opening`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/unread.rs::stash_list__e2e_a_damaged_list_is_said_and_forgets_no_stash`,
+  `crates/ctrlgit-core/tests/unread_parts.rs::stash_list__the_mirror_of_a_repository_has_no_list_to_miss`,
+  `unread_parts.rs::stash_list__the_way_out_of_a_damaged_list_finds_every_stash`,
+  `unread_parts.rs::stash_pop__a_stash_saved_after_the_damage_is_not_taken_for_the_one_picked`,
+  `unread_parts.rs::branch_checkout__a_list_of_stashes_cut_short_keeps_the_changes_in_the_files`.
 
 Acceptance:
 
@@ -428,7 +438,7 @@ conflicts).
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::ops::apply_picked_stash(root, stash: &PickedStash, pop: true) -> AppResult<()>` for a
   stash picked on screen, then `ctrlgit_core::ops::stash_pop(root, ref_name) -> AppResult<()>`, through
-  `applying_stash` as `stash.apply`; the latest stash goes to `stash_pop` directly.
+  `applying_stash` as `stash.apply`.
 - **Implemented in**: the action bar's **Pop** (`app.rs`), `CtrlGitApp::apply_stash_shown` (`app/actions.rs`) from its
   *Pop specific stash:* menu and the `SidebarAction::PopStash`, `GraphAction::PopStash` and `InspectorAction::PopStash`
   arms, and `PaletteCommand::StashPop` (`app/actions.rs`).
@@ -439,8 +449,8 @@ conflicts).
 - **Commands**: `PaletteCommand::StashPop`
 - **Offered when**: there is a stash; the **Pop** button is disabled with *No stashes saved* otherwise.
 - **Reads**: as `stash.apply`.
-- **Plan**: for a stash picked on screen, `git stash list --format=%H` to find it by its commit, then `git stash pop
-  stash@{N}` at its place now; for the latest stash (**Pop**, the palette), `git stash pop stash@{0}`.
+- **Plan**: `git stash list --format=%H` to find the stash by its commit, the first one shown for **Pop** and the palette,
+  then `git stash pop stash@{N}` at its place now.
 - **Thread**: background (`run_git_action_async`, cancellable).
 - **Danger**: None: the stash is removed only once applied without conflict. A repository where it has a file refuses it,
   as `stash.apply`, and the stash stays.
@@ -450,10 +460,13 @@ conflicts).
   stash, and the status says *Applied the stash with N conflicted file(s) and kept it, as git does: resolve it (them)
   (Resolve Conflicts), then drop the stash*; the rest as `stash.apply`.
 - **Refuses**: palette: "No stashes"; a stash picked that is no longer listed: "Pop stash failed: The stash '<message>'
-  is no longer in the list: nothing was popped."; git's refusals as "Pop stash failed: …"; "A Git operation is already
+  is no longer in the list: nothing was popped."; of a list git can't read, where a pop would take every other stash off
+  it, or pop another: "Nothing was popped. The list of stashes, 'logs/refs/stash' in the Git folder, can't be opened (…). The
+  last stash is commit <id>."; git's refusals as "Pop stash failed: …"; "A Git operation is already
   running".
 - **Uses**: `stash.apply`, `stash.undo-apply`, `reflog.lost-commits`.
 - **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::stash_apply__refuses_a_stash_with_a_file_where_a_repository_is`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/unread.rs::stash_pop__e2e_with_a_list_that_cannot_be_opened_every_stash_stays`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_toolbar_stash_then_pop_restores_the_change`,
   `ctrlgit-core/tests/test_stash_ops.rs::an_autostash_never_pops_a_stash_of_the_user`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::stash_pop__a_conflict_says_the_stash_is_kept_and_to_drop_it_once_resolved`,
@@ -464,6 +477,8 @@ Acceptance:
 
 - [ ] A click on **Pop** after a quick stash runs `git stash pop stash@{0}`; the change is back and `git stash list` is
       empty.
+- [ ] With three stashes shown and `.git/logs/refs/stash` made unreadable since, **Pop** says *Nothing was popped*, and
+      `git stash list` has the three once it can be read.
 - [ ] The **Pop** button's right-click menu lists one *Pop 'stash@{N}' (message)* per stash; choosing `stash@{1}`
       runs `git stash pop stash@{1}`.
 - [ ] A pop that conflicts leaves the stash in `git stash list` and says *Applied the stash with 2 conflicted files and

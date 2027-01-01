@@ -1030,8 +1030,6 @@ fn graph_filter_search__rows_that_come_during_the_click_do_not_lose_it() {
                     d.app.set_first_parent_history(!first_parent);
                     d.run_until("the rows before", whole_history);
                     search_for(&mut d, "okapi there");
-                    let words = |d: &Driver| d.app.graph_search_label().map(|label| label.text);
-                    let before = words(&d);
                     let funnel = d.target(FUNNEL).expect("the funnel");
 
                     // The answer of the refresh is held, and given in the middle of the click.
@@ -1054,10 +1052,12 @@ fn graph_filter_search__rows_that_come_during_the_click_do_not_lose_it() {
                             pressed,
                             modifiers: Modifiers::NONE,
                         }]);
-                        if pressed == during_the_press && pressed {
-                            assert_ne!(words(&d), before, "the words changed: {case}");
+                        if during_the_press {
+                            assert!(!d.app.refresh_rx.is_empty(), "it waits: {case}");
                         }
                     }
+                    d.step(Vec::new());
+                    assert!(d.app.refresh_rx.is_empty(), "taken: {case}");
                     d.app.refresh_rx = answers;
                     assert!(d.app.graph_search_open, "still open: {case}");
                     assert!(d.app.graph_search_filter, "the funnel is on: {case}");
@@ -1888,6 +1888,99 @@ fn graph_load_more__a_search_opened_again_ends_the_jump_to_the_commit_chosen() {
             assert!(d.app.graph_jump.is_none(), "still on its way");
             d.app.more_commits_rx = pages;
             d.run_until("the commits found", |app| found_all(app, "work 7"));
+        }
+    );
+}
+
+/// Commits chosen among those found, far down the history: whether they are still there is asked of one git
+/// for them all, as the search closes and each time a reference moves. It was one for each.
+#[test]
+fn graph_filter_search__e2e_many_commits_chosen_cost_one_git() {
+    run_isolated!(
+        "graph_filter_search__e2e_many_commits_chosen_cost_one_git",
+        |area| {
+            let repo = long_history_repo(area);
+            let config = CtrlGitConfig {
+                initial_load_commits: 50,
+                repository_refresh_interval_seconds: 3600,
+                ..test_config()
+            };
+            let mut d = Driver::open_with_config(&repo, config);
+            d.only_refreshes_asked_for();
+            filter_by(&mut d, "main 1");
+            let rows = d.app.repo_state.as_ref().unwrap().rows.clone();
+            let chosen: HashSet<String> = rows
+                .iter()
+                .rev()
+                .take(20)
+                .map(|row| row.hash.clone())
+                .collect();
+            assert_eq!(chosen.len(), 20);
+            d.app.selected_hashes = chosen.clone();
+            d.settle();
+            let held = |command: &&String| command.contains("--not --branches");
+            let asked = |d: &mut Driver, what: &str, act: &mut dyn FnMut(&mut Driver)| {
+                let before = last_git_command_id();
+                act(d);
+                d.run_until(what, |app| {
+                    whole_history(app) && app.reads_pending == 0 && !app.is_refreshing
+                });
+                d.settle();
+                let commands = git_commands_since(&repo, before);
+                assert_eq!(d.app.selected_hashes, chosen, "{what}: still chosen");
+                let gits = commands.iter().filter(held).count();
+                assert!((1..=2).contains(&gits), "{what}: {commands:?}");
+            };
+            asked(&mut d, "the search closed", &mut |d| {
+                d.app.close_graph_search()
+            });
+            asked(&mut d, "a commit", &mut |d| {
+                git(&repo, &["commit", "-q", "--allow-empty", "-m", "came"]);
+                d.app.refresh_state();
+            });
+        }
+    );
+}
+
+/// `↓` on the last commit listed waits for the next page of them, and another is chosen meanwhile: it stays
+/// so. The one under it was chosen as the page came.
+#[test]
+fn graph_filter_search__e2e_one_chosen_while_a_page_comes_stays_chosen() {
+    run_isolated!(
+        "graph_filter_search__e2e_one_chosen_while_a_page_comes_stays_chosen",
+        |area| {
+            let repo = long_history_repo(area);
+            let mut d = Driver::open(&repo);
+            d.only_refreshes_asked_for();
+            filter_by(&mut d, "main");
+            let rows = |d: &Driver| d.app.repo_state.as_ref().unwrap().rows.clone();
+            let listed = rows(&d);
+            assert_eq!(listed.len(), 500);
+            for stays in [true, false] {
+                let last = rows(&d).last().unwrap().hash.clone();
+                d.app.select_commit_in_graph(last.clone());
+                d.app.step_graph_search(true);
+                if stays {
+                    d.app.select_commit_in_graph(listed[10].hash.clone());
+                }
+                let before = rows(&d).len();
+                if stays {
+                    d.run_until("the page", |app| {
+                        app.repo_state.as_ref().unwrap().rows.len() > before
+                    });
+                    d.settle();
+                    assert_eq!(selected(&d.app), Some(listed[10].hash.clone()));
+                    // Listed again from the first page, for the other way.
+                    d.app.close_graph_search();
+                    d.run_until("the history", whole_history);
+                    filter_by(&mut d, "main");
+                } else {
+                    d.run_until("the next one", |app| {
+                        selected(app).is_some_and(|hash| hash != last)
+                    });
+                    assert_eq!(selected(&d.app), Some(rows(&d)[500].hash.clone()));
+                }
+            }
         }
     );
 }

@@ -708,7 +708,6 @@ fn continue_operation_with(
     if let Some(note) = super::ended::clean_up(root)? {
         return super::ended::said(kind, note);
     }
-    super::commands_ahead::before_going_on(root, kind, "Nothing was continued")?;
     if kind == "rebase" {
         refuse_lists_not_read(root, "Nothing was continued")?;
         go_on_from_where_it_was_cut(root, "Nothing was continued")?;
@@ -750,6 +749,9 @@ fn continue_operation_with(
              Skip it to go on without it, or Abort and start again."
         )));
     }
+    // After what can only be refused, and before anything runs: a question whose *Run them and continue*
+    // went on with nothing.
+    super::commands_ahead::before_going_on(root, kind, "Nothing was continued")?;
     if matches!(kind, "rebase" | "cherry-pick" | "revert") {
         crate::over_repositories::before_going_on(root, kind, false)?;
     }
@@ -1284,7 +1286,7 @@ pub fn cut_for_good(cut: &CutAt) -> Option<String> {
 /// Before *Continue* of a rebase git was stopped in ([`cut_at`]): the commit it was applying goes back
 /// at the top of the todo list, where git applies it again, or, when it had merged it and not yet
 /// committed it (a hook was running), the step becomes the stop git makes of a refused commit.
-fn go_on_from_where_it_was_cut(root: &str, nothing_done: &str) -> AppResult<()> {
+fn go_on_from_where_it_was_cut(root: &str, nothing_done: &'static str) -> AppResult<()> {
     let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
         return Ok(());
     };
@@ -1307,6 +1309,8 @@ fn go_on_from_where_it_was_cut(root: &str, nothing_done: &str) -> AppResult<()> 
         && let Some((_, commit)) = pick_of(line)
     {
         let full = git_exec(root, &["rev-parse", "--verify", commit])?;
+        // Asked before anything is written: *Cancel* leaves the rebase as git left it.
+        super::commands_ahead::before_going_on(root, "rebase", nothing_done)?;
         write_the_stop(root, &merge, full.trim());
         return Ok(());
     }
@@ -1329,6 +1333,7 @@ fn go_on_from_where_it_was_cut(root: &str, nothing_done: &str) -> AppResult<()> 
              them first: they are what Git had already written of it, unless you changed them since."
         )));
     }
+    super::commands_ahead::before_going_on(root, "rebase", nothing_done)?;
     if merged {
         git_exec(root, &["update-ref", "-d", "CHERRY_PICK_HEAD"])?;
     }
@@ -1394,7 +1399,7 @@ fn back_on_the_list(
 /// says whether git did it, and doing it twice is doing it once. Left out, a stacked branch was deleted,
 /// or a merge took the commits of before. Not at a stop of git's own: up to 2.42 git writes the step before
 /// the one it stops at in `done` once more, and `HEAD` is somewhere else by now.
-fn name_again(root: &str, git_dir: &Path, nothing_done: &str) -> AppResult<()> {
+fn name_again(root: &str, git_dir: &Path, nothing_done: &'static str) -> AppResult<()> {
     let merge = &git_dir.join("rebase-merge");
     let stopped = ["stopped-sha", "message", "amend"]
         .iter()
@@ -1417,6 +1422,7 @@ fn name_again(root: &str, git_dir: &Path, nothing_done: &str) -> AppResult<()> {
     if !names || next == Some(line.trim()) {
         return Ok(());
     }
+    super::commands_ahead::before_going_on(root, "rebase", nothing_done)?;
     back_on_the_list(merge, (&done, at), &todo)
 }
 
@@ -1443,10 +1449,19 @@ fn stop_rescheduled_rebase_step(root: &str, rebase_dir: &Path) -> AppResult<()> 
 fn write_the_stop(root: &str, rebase_dir: &Path, commit: &str) -> bool {
     let message_file = rebase_dir.join("message");
     if !message_file.exists() {
-        let Ok(message) = git_exec(root, &["log", "-1", "--format=%B", commit]) else {
+        // Its bytes, in the encoding the commit is made in again: not the one git's output is asked in.
+        let encoding = git_exec(root, &["config", "--get", "i18n.commitEncoding"]);
+        let encoding = encoding.unwrap_or_default();
+        let encoding = Some(encoding.trim()).filter(|name| !name.is_empty());
+        let encoding = format!("--encoding={}", encoding.unwrap_or("UTF-8"));
+        let args = ["log", "-1", &encoding, "--format=%B", commit];
+        let Ok(mut message) = crate::git::exec::git_exec_bytes(root, &args) else {
             return false;
         };
-        if std::fs::write(&message_file, format!("{}\n", message.trim_end())).is_err() {
+        let end = message.iter().rposition(|byte| *byte != b'\n');
+        message.truncate(end.map_or(0, |last| last + 1));
+        message.push(b'\n');
+        if std::fs::write(&message_file, message).is_err() {
             return false;
         }
     }

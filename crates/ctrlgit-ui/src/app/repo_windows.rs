@@ -370,6 +370,8 @@ impl CtrlGitApp {
             last_periodic_refresh: _,
             refresh_cursor: _,
             pending_full_refresh: _,
+            last_read_failed: _,
+            press: _,
             image_diff_state: _,
             hex_diff_state: _,
             hex_diff_override: _,

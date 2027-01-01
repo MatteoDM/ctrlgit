@@ -467,6 +467,18 @@ impl CtrlGitApp {
             .is_some()
     }
 
+    /// The graph does not come to the commit chosen: it stays chosen until no reference has it any more, as
+    /// when it is rewritten. One that none had already (of the reflog) stays.
+    pub(super) fn hold_the_missed(&mut self, hash: &str) {
+        self.graph_funnel.chosen.held = Some(Held {
+            hashes: vec![hash.to_string()],
+            refs: None,
+            asking: false,
+            let_go: false,
+        });
+        self.look_again_at_the_held();
+    }
+
     fn held_by(&mut self, refs: u64) {
         if let Some(held) = &mut self.graph_funnel.chosen.held {
             held.refs = Some(refs);
@@ -486,10 +498,25 @@ impl CtrlGitApp {
         if held.asking {
             return;
         }
+        // From the index the graph has of its rows; without one the rows are gone through once, not
+        // once for each commit.
+        let mut shown: HashSet<&str> = HashSet::new();
+        let index = self.graph_state.row_index_of(repo);
+        if index.is_none() {
+            let held: HashSet<&str> = held.hashes.iter().map(String::as_str).collect();
+            let rows = repo.rows.iter().map(|row| row.hash.as_str());
+            shown.extend(rows.filter(|hash| held.contains(hash)));
+        }
+        let is_shown = |hash: &str| match index {
+            Some(index) => index.contains_key(hash),
+            None => shown.contains(hash),
+        };
+        let shown: HashSet<String> = (held.hashes.iter())
+            .filter(|hash| is_shown(hash))
+            .cloned()
+            .collect();
         let selected = &self.selected_hashes;
-        held.hashes.retain(|hash| {
-            selected.contains(hash) && !repo.rows.iter().any(|row| row.hash == *hash)
-        });
+        (held.hashes).retain(|hash| selected.contains(hash) && !shown.contains(hash));
         if held.hashes.is_empty() {
             self.graph_funnel.chosen.held = None;
             return;
@@ -503,19 +530,16 @@ impl CtrlGitApp {
         let (view, asked) = (GraphView::of(repo), hashes.clone());
         self.read_then(
             "whether the commit chosen is still there",
-            move |root| {
-                let held = asked.iter().map(|hash| view.is_held(root, hash));
-                held.collect::<Result<Vec<bool>, _>>().ok()
-            },
-            move |app, still| {
+            move |root| view.not_held(root, &asked).ok(),
+            move |app, lost| {
                 if !app.answered_about(&hashes) {
                     return;
                 }
-                let Some(still) = still else { return };
-                for (hash, _) in hashes.iter().zip(&still).filter(|(_, still)| !**still) {
-                    if let Some(held) = &mut app.graph_funnel.chosen.held {
-                        held.hashes.retain(|held| held != hash);
-                    }
+                let Some(lost) = lost else { return };
+                if let Some(held) = &mut app.graph_funnel.chosen.held {
+                    held.hashes.retain(|held| !lost.contains(held));
+                }
+                for hash in &lost {
                     if let_go {
                         app.let_go_of(hash);
                     }
@@ -715,7 +739,7 @@ impl CtrlGitApp {
         }
     }
 
-    fn is_alone_selected(&self, hash: &str) -> bool {
+    pub(super) fn is_alone_selected(&self, hash: &str) -> bool {
         self.selected_hashes.len() == 1 && self.selected_hashes.contains(hash)
     }
 
@@ -952,8 +976,9 @@ impl CtrlGitApp {
             let at = self.found_position();
             // Past the last one listed: once the next page of them is.
             if forward && at == Some(count - 1) && repo.has_more {
+                let from = repo.rows[count - 1].hash.clone();
                 if let Some(search) = &mut self.graph_funnel.search {
-                    search.step_on_with_the_page();
+                    search.step_on_with_the_page(from);
                 }
                 self.next_page_of_the_found(MORE_COMMITS_PAGE);
                 return;

@@ -5606,6 +5606,7 @@ pub(crate) fn autostash_preview(root: &str) -> AppResult<WorkingTreePreview> {
 pub(crate) fn autostash_push(root: &str, message: &str) -> AppResult<String> {
     // The checkout it makes way for was refused already: a last look, before anything moves.
     refuse_during_an_operation(root, "check out")?;
+    crate::git::head::refuse_a_stash_list_cut(root, "Nothing was checked out")?;
     git_exec(
         root,
         &["stash", "push", "--include-untracked", "-m", message],

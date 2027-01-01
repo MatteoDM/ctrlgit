@@ -228,8 +228,9 @@ fn repo_refresh__a_part_git_cannot_read_is_named_not_empty() {
                     .unwrap_or_else(|| panic!("{case}: {part:?} not among {:?}", state.unread));
                 assert!(!unread.why.is_empty(), "{case}: no reason");
             }
-            if *name == "history" {
-                assert_eq!(state.rows.is_empty(), !in_process, "{case}");
+            // git gives the ones above it that are of a later second, or none.
+            if *name == "history" && in_process {
+                assert!(!state.rows.is_empty(), "{case}");
             }
             let first = state.unread.iter().find(|unread| unread.part == parts[0]);
             let first = &first.unwrap().why;
@@ -813,4 +814,233 @@ fn repo_refresh__an_index_that_cannot_be_opened_is_not_called_damaged() {
         !why.contains("damaged") && !why.contains("git reset"),
         "{why}"
     );
+}
+
+/// While the changes can't be read the submodules shown stay, and go with them as they are read again: one
+/// taken away meanwhile was listed until the next whole read.
+#[test]
+fn repo_refresh__the_submodules_kept_with_the_changes_are_read_again_with_them() {
+    let _reads = common::in_process_reads();
+    let repo = Repo::full("submodule_gone");
+    a_filter_gone(&repo);
+    the_filter_back(&repo);
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "before the submodule"]);
+    let module = Repo::empty("module");
+    module.commit("m.txt", "m\n", "m");
+    let file = ["-c", "protocol.file.allow=always"];
+    repo.git(&[&file[..], &["submodule", "-q", "add", module.root(), "sub"]].concat());
+    repo.git(&["commit", "-q", "-m", "a submodule"]);
+    let (RefreshOutcome::Full(mut state), cursor) = repo.refresh(None) else {
+        panic!("a first read is whole");
+    };
+    assert_eq!(state.submodules.len(), 1);
+    repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    repo.git(&["config", "filter.gone.clean", "ctrlgit-no-such-program"]);
+    repo.git(&["config", "filter.gone.required", "true"]);
+    repo.write("big.bin", "CoNtEnT\n");
+    let (RefreshOutcome::Full(mut failed), cursor) = repo.refresh(Some(&cursor)) else {
+        panic!("the branch moved");
+    };
+    assert!(failed.unread(RepoPart::Changes).is_some());
+    failed.keep_what_was_read(&mut state);
+    let (outcome, cursor) = repo.refresh(Some(&cursor));
+    assert!(matches!(outcome, RefreshOutcome::Unchanged), "{outcome:?}");
+    repo.write(".gitattributes", "");
+    let (outcome, _) = repo.refresh(Some(&cursor));
+    let RefreshOutcome::Working(snapshot) = outcome else {
+        panic!("a tick: {outcome:?}");
+    };
+    failed.apply_working(snapshot);
+    assert_eq!(failed.unread, []);
+    assert!(failed.submodules.is_empty(), "{:?}", failed.submodules);
+}
+
+/// A worktree that comes while the changes can't be read is listed: it has nothing to do with them.
+#[test]
+fn worktree_list__one_that_comes_is_listed_though_the_changes_cannot_be_read() {
+    let _reads = common::in_process_reads();
+    let repo = Repo::full("worktree_comes");
+    a_filter_gone(&repo);
+    let (RefreshOutcome::Full(mut state), cursor) = repo.refresh(None) else {
+        panic!("a first read is whole");
+    };
+    assert!(state.unread(RepoPart::Changes).is_some());
+    let beside = Repo::empty("beside");
+    let folder = beside.path("linked");
+    let folder = folder.to_str().expect("a UTF-8 path");
+    // No branch of its own: the history does not move.
+    repo.git(&["worktree", "add", "-q", "--detach", "--no-checkout", folder]);
+    let (outcome, cursor) = repo.refresh(Some(&cursor));
+    let RefreshOutcome::Working(snapshot) = outcome else {
+        panic!("a tick: {outcome:?}");
+    };
+    state.apply_working(snapshot);
+    assert_eq!(state.worktrees.len(), 2);
+    assert!(state.unread(RepoPart::Changes).is_some());
+    let (outcome, _) = repo.refresh(Some(&cursor));
+    assert!(matches!(outcome, RefreshOutcome::Unchanged), "{outcome:?}");
+}
+
+/// A worktree of a mirror has the last stash of the other repository and never had its list: nothing is
+/// wrong there, and nothing is said.
+#[test]
+fn stash_list__the_mirror_of_a_repository_has_no_list_to_miss() {
+    for in_process in [true, false] {
+        let _reads = common::in_process_reads();
+        ctrlgit_core::git::inproc::set_enabled(in_process);
+        let repo = Repo::full("mirrored");
+        let beside = Repo::empty("mirrors");
+        let mirror = beside.path("mirror.git");
+        let mirror = mirror.to_str().expect("a UTF-8 path");
+        beside.git(&["clone", "-q", "--mirror", repo.root(), mirror]);
+        let stash = git_in(Path::new(mirror), &["rev-parse", "refs/stash"]);
+        assert_eq!(stash, repo.git(&["rev-parse", "refs/stash"]));
+        let tree = beside.path("tree");
+        let tree = tree.to_str().expect("a UTF-8 path");
+        git_in(Path::new(mirror), &["worktree", "add", "-q", tree, "other"]);
+        let state = assemble_repo_state(tree, 100, None, None, &CtrlGitConfig::default());
+        let state = state.expect("the state");
+        assert_eq!(state.unread, [], "in process: {in_process}");
+        assert!(state.stashes.is_empty());
+    }
+}
+
+/// A checkout's own stash goes after the last line of the list: cut in the middle, git would not list it, and
+/// the changes would not come back. Refused before anything moves; and *Git only* says the same of the list.
+#[test]
+fn branch_checkout__a_list_of_stashes_cut_short_keeps_the_changes_in_the_files() {
+    // In the message of its last line, which git still lists, and in the commits of it.
+    for (in_process, kept, unread) in [(true, 130, false), (true, 60, true), (false, 60, true)] {
+        let _reads = common::in_process_reads();
+        ctrlgit_core::git::inproc::set_enabled(in_process);
+        let repo = Repo::full("list_cut");
+        // In the way of the checkout: the two branches have another `a.txt`.
+        let log = repo.path(".git/logs/refs/stash");
+        let sound = fs::read(&log).unwrap();
+        assert!(sound.len() > 135, "{}", String::from_utf8_lossy(&sound));
+        fs::write(&log, &sound[..kept]).unwrap();
+        let state = repo.state();
+        assert_eq!(!state.unread.is_empty(), unread, "{in_process}, {kept}");
+        let done = ops::checkout_with_autostash(repo.root(), "other", || {
+            ctrlgit_core::git_exec(repo.root(), &["checkout", "-q", "other"])
+        });
+        let said = done.expect_err("refused").to_string();
+        assert!(said.contains("Nothing was checked out"), "{said}");
+        assert_eq!(fs::read_to_string(repo.path("a.txt")).unwrap(), "changed\n");
+        assert_eq!(repo.git(&["branch", "--show-current"]).trim(), "main");
+    }
+}
+
+/// What the sentence about a damaged list says to do brings every stash back, the last one too; and putting
+/// that one back over the damage is refused, as git does nothing and says nothing.
+#[test]
+fn stash_list__the_way_out_of_a_damaged_list_finds_every_stash() {
+    let _reads = common::in_process_reads();
+    let repo = Repo::full("way_out");
+    for n in 0..2 {
+        repo.write("a.txt", &format!("work {n}\n"));
+        repo.git(&["stash", "push", "-q", "-m", &format!("more {n}")]);
+    }
+    let ids: Vec<String> = (repo.git(&["stash", "list", "--format=%H"]).lines())
+        .map(str::to_string)
+        .collect();
+    assert_eq!(ids.len(), 3);
+    let log = repo.path(".git/logs/refs/stash");
+    let sound = fs::read(&log).unwrap();
+    for damaged in [sound[..sound.len() - 100].to_vec(), Vec::new()] {
+        fs::write(&log, &damaged).unwrap();
+        let state = repo.state();
+        let why = &state.unread(RepoPart::Stashes).expect("unread").why;
+        assert!(why.contains("git stash clear"), "{why}");
+        let refused = ops::stash_store(repo.root(), &ids[0], "back");
+        let refused = refused.expect_err("refused").to_string();
+        assert!(refused.contains("Nothing was put back"), "{refused}");
+        fs::write(&log, &sound).unwrap();
+    }
+    fs::write(&log, &sound[..sound.len() - 100]).unwrap();
+    repo.git(&["stash", "clear"]);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let found = ops::lost_commits(repo.root(), &stop).expect("found");
+    let found = format!("{found:?}");
+    for id in &ids {
+        assert!(found.contains(id.as_str()), "{id} in {found}");
+        ops::stash_store(repo.root(), id, "back").expect("put back");
+    }
+    assert_eq!(repo.state().stashes.len(), 3);
+    assert!(repo.state().unread.is_empty());
+}
+
+/// A stash saved in a terminal after the damage is joined to the line that was cut, and git lists the ones
+/// before: it is still said, and the stash picked is not popped for another one.
+#[test]
+fn stash_pop__a_stash_saved_after_the_damage_is_not_taken_for_the_one_picked() {
+    for in_process in [true, false] {
+        for cut in ["message", "commits", "zeros"] {
+            let case = format!("{cut}, in process: {in_process}");
+            let _reads = common::in_process_reads();
+            ctrlgit_core::git::inproc::set_enabled(in_process);
+            let repo = Repo::full("after_the_damage");
+            for n in 0..2 {
+                repo.write("a.txt", &format!("work {n}\n"));
+                repo.git(&["stash", "push", "-q", "-m", &format!("more {n}")]);
+            }
+            let lost = {
+                repo.write("a.txt", "dropped\n");
+                let id = repo.git(&["stash", "create"]).trim().to_string();
+                repo.git(&["checkout", "-q", "a.txt"]);
+                id
+            };
+            let log = repo.path(".git/logs/refs/stash");
+            let mut list = fs::read(&log).unwrap();
+            let start = list[..list.len() - 1].iter().rposition(|b| *b == b'\n');
+            let start = start.expect("three lines") + 1;
+            match cut {
+                "message" => list.truncate(list.len() - 2),
+                "commits" => list.truncate(start + 60),
+                _ => list[start..].fill(0),
+            }
+            fs::write(&log, &list).unwrap();
+            let put_back = ops::stash_store(repo.root(), &lost, "found again");
+            let put_back = put_back.expect_err("refused").to_string();
+            assert!(
+                put_back.contains("Nothing was put back"),
+                "{case}: {put_back}"
+            );
+            assert_eq!(fs::read(&log).unwrap(), list, "{case}");
+
+            repo.write("a.txt", "of a terminal\n");
+            repo.git(&["stash", "push", "-q", "-m", "of a terminal"]);
+            let listed = repo.git(&["stash", "list", "--format=%H"]);
+            let first = listed.lines().next().expect("the ones before").to_string();
+            assert_ne!(
+                first,
+                repo.git(&["rev-parse", "refs/stash"]).trim(),
+                "{case}"
+            );
+            let state = repo.state();
+            assert!(state.unread(RepoPart::Stashes).is_some(), "{case}");
+            let picked = ops::PickedStash {
+                shown: "stash@{0}".into(),
+                id: first,
+                message: "shown".into(),
+            };
+            let popped = ops::apply_picked_stash(repo.root(), &picked, true);
+            let popped = popped.expect_err("refused").to_string();
+            assert!(
+                popped.starts_with("Nothing was popped."),
+                "{case}: {popped}"
+            );
+            assert_eq!(
+                repo.git(&["stash", "list", "--format=%H"]),
+                listed,
+                "{case}"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.path("a.txt")).unwrap(),
+                "two\n",
+                "{case}"
+            );
+        }
+    }
 }

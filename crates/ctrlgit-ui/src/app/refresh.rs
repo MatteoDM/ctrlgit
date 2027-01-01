@@ -233,7 +233,16 @@ impl CtrlGitApp {
                 && jump.is_some_and(|jump| jump.selected == hash)
                 && !old_state.rows.iter().any(|row| row.hash == hash)
         };
-        let not_there = |hash: &str| was_stash(hash) || !gone_to(hash) && gone_from_history(hash);
+        // One the graph said it does not come to, too far down or not in it, is not missed there now.
+        let never_there = |hash: &str| {
+            let missed = self.graph_not_reached.as_ref();
+            known_gone.is_none()
+                && missed.is_some_and(|missed| missed.hash.as_deref() == Some(hash))
+                && !old_state.rows.iter().any(|row| row.hash == hash)
+        };
+        let not_there = |hash: &str| {
+            was_stash(hash) || !gone_to(hash) && !never_there(hash) && gone_from_history(hash)
+        };
         let mut gone: Vec<String> = self
             .selected_hashes
             .iter()
@@ -499,6 +508,8 @@ impl CtrlGitApp {
             true => Shown::default(),
             false => self.commits_at_hand(),
         };
+        let put_aside = self.graph_funnel.aside.as_ref();
+        let put_aside = put_aside.map_or_else(Rows::default, |graph| graph.rows.clone());
         let from_the_disk = self.reads_from_nothing.empties_what_is_kept();
         // An open is of the first rows, wherever the view is.
         let in_view = match self.reads_from_nothing.is_an_open() {
@@ -524,6 +535,7 @@ impl CtrlGitApp {
                     search,
                     at_hand,
                     drawn,
+                    put_aside,
                     from_the_disk,
                     in_view,
                 };
@@ -671,7 +683,7 @@ impl CtrlGitApp {
         let Some(repo) = self.repo_state.as_mut() else {
             return;
         };
-        if !repo.has_more || count == 0 {
+        if !repo.has_more || count == 0 || self.last_read_failed {
             return;
         }
         if super::found::shows_the_found(repo) {
@@ -1092,6 +1104,9 @@ pub(super) struct AskedOfTheRefresh {
     /// goes by, when all of it was.
     pub at_hand: Shown,
     pub drawn: Option<(LayoutInputs, u64)>,
+    /// The graph's rows while the commits of a search are in their place: shown again if the history can't
+    /// be read as it closes ([`CtrlGitApp::put_the_graph_back`]).
+    pub put_aside: Rows,
     /// The first read since the user asked for one: from the disk, not from what was read of it before.
     pub from_the_disk: bool,
     /// Where the view is and where it is going: as many rows are read as it takes to be there.
@@ -1346,7 +1361,18 @@ impl AskedOfTheRefresh {
         };
         let mut ahead = match same_rows {
             true => RefreshAhead::default(),
-            false => read_ahead(&res, self.shown.as_deref(), self.search.as_deref()),
+            false => {
+                let back = match &res {
+                    Some((RefreshOutcome::Full(state), _))
+                        if state.unread(RepoPart::History).is_some()
+                            && !super::found::shows_the_found(state) =>
+                    {
+                        &self.put_aside
+                    }
+                    _ => &Rows::default(),
+                };
+                read_ahead(&res, back, self.shown.as_deref(), self.search.as_deref())
+            }
         };
         ahead.same_rows = same_rows;
         ahead.reached_the_view = reached_the_view;
@@ -1405,18 +1431,29 @@ pub struct RefreshAhead {
     pub search: Option<(String, Vec<String>)>,
 }
 
-/// [`RefreshAhead`] for what a refresh read, `shown` the commit whose details are shown and
-/// `search` the graph search's query. The walk of HEAD's history and the search run
+/// [`RefreshAhead`] for what a refresh read, `back` the rows shown again in place of a history it could
+/// not read, if any, `shown` the commit whose details are shown and `search` the graph search's query. The walk of HEAD's history and the search run
 /// beside the layout, which takes longer, so the state comes no later.
 pub(super) fn read_ahead(
     res: &Option<(RefreshOutcome, RefreshCursor)>,
+    back: &Rows,
     shown: Option<&str>,
     search: Option<&str>,
 ) -> RefreshAhead {
     let Some((RefreshOutcome::Full(state), _)) = res else {
         return RefreshAhead::default();
     };
-    let state: &RepoState = state;
+    let with_them;
+    let state: &RepoState = match back.is_empty() {
+        true => state,
+        false => {
+            with_them = RepoState {
+                rows: back.clone(),
+                ..(**state).clone()
+            };
+            &with_them
+        }
+    };
     // The rows' index first: the walk looks commits up in it while the rows are laid out,
     // instead of building a map of every row of its own beside the old and new rows.
     let index = repo_work::run_caught(|| FullLayout::index_of(&state.rows)).ok();
@@ -1770,7 +1807,7 @@ mod tests {
         };
         let res = full(state());
         for (shown, answer) in [("a", Some(true)), ("d", None), ("c", Some(true))] {
-            let ahead = read_ahead(&res, Some(shown), None);
+            let ahead = read_ahead(&res, &Rows::default(), Some(shown), None);
             let (hash, head, found) = ahead.on_head.as_ref().expect("walked");
             assert_eq!((hash.as_str(), head.as_str()), (shown, "c"));
             assert_eq!(*found, answer, "{shown}");
@@ -1792,7 +1829,7 @@ mod tests {
         }
 
         // The graph search's hits among the rows read again: what it finds searching them.
-        let ahead = read_ahead(&res, None, Some("a"));
+        let ahead = read_ahead(&res, &Rows::default(), None, Some("a"));
         assert_eq!(ahead.search, Some(("a".to_string(), vec!["a".to_string()])));
         let Some((RefreshOutcome::Full(read), _)) = &res else {
             unreachable!()
@@ -1808,19 +1845,25 @@ mod tests {
 
         // Nothing to walk: no commit shown, no branch (the panel does not ask), no HEAD, no
         // rows read again.
-        assert_eq!(read_ahead(&res, None, None).on_head, None);
+        assert_eq!(read_ahead(&res, &Rows::default(), None, None).on_head, None);
         let detached = full(RepoState {
             branch: None,
             ..state()
         });
-        assert_eq!(read_ahead(&detached, Some("a"), None).on_head, None);
+        assert_eq!(
+            read_ahead(&detached, &Rows::default(), Some("a"), None).on_head,
+            None
+        );
         let unborn = full(RepoState {
             head: None,
             ..state()
         });
-        assert_eq!(read_ahead(&unborn, Some("a"), None).on_head, None);
+        assert_eq!(
+            read_ahead(&unborn, &Rows::default(), Some("a"), None).on_head,
+            None
+        );
         let unchanged = Some((RefreshOutcome::Unchanged, RefreshCursor::default()));
-        let ahead = read_ahead(&unchanged, Some("a"), Some("a"));
+        let ahead = read_ahead(&unchanged, &Rows::default(), Some("a"), Some("a"));
         assert!(ahead.on_head.is_none() && ahead.layout.is_none() && ahead.search.is_none());
     }
 

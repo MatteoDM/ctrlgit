@@ -860,6 +860,10 @@ fn history_stamps(dirs: &GitDirs, now: SystemTime) -> Option<Stamps> {
     let head =
         crate::contained::read_small_file(&dirs.git_dir.join("HEAD"), SMALL_FILE_LIMIT).ok()?;
     head.hash(&mut stamps.hasher);
+    // Gone to a commit and back while it was read, it holds what it held, and its time tells. Not taken for
+    // too recent to be trusted, as what it holds is looked at too.
+    let stamp = fs::metadata(dirs.git_dir.join("HEAD")).map(|meta| stamp_of(&meta));
+    stamp.ok().hash(&mut stamps.hasher);
     // No other file changes with the references there.
     if names_no_branch(&head) {
         super::reftable::tables(&dirs.git_dir).hash(&mut stamps.hasher);
@@ -929,11 +933,23 @@ pub(crate) fn other_worktrees_stamp(root: &Path) -> Option<u64> {
     others.push(dirs.common_dir);
     for other in others.iter().filter(|other| **other != dirs.git_dir) {
         other.file_name().hash(&mut stamps.hasher);
-        stamps.add_file(&other.join("HEAD"));
-        stamps.add_file(&other.join("gitdir"));
-        let names = fs::read_dir(other).into_iter().flatten().flatten();
-        let names: Vec<_> = names.map(|entry| entry.file_name()).collect();
-        let there = |shown: &str| names.iter().any(|name| name == shown);
+        let entries = probe(|| fs::read_dir(other))
+            .into_iter()
+            .flatten()
+            .flatten();
+        let entries: Vec<_> = entries.map(|entry| (entry.file_name(), entry)).collect();
+        // On Windows the listing has their size and time: asking for each opened it, three opens a
+        // worktree every few seconds.
+        for file in ["HEAD", "gitdir"] {
+            let listed = entries.iter().find(|(name, _)| name == file);
+            let meta = listed.and_then(|(_, entry)| entry.metadata().ok());
+            match meta.filter(|meta| !meta.is_symlink()) {
+                Some(meta) => stamps.add(Some(stamp_of(&meta))),
+                None if listed.is_some() => stamps.add_file(&other.join(file)),
+                None => stamps.add(None),
+            }
+        }
+        let there = |shown: &str| entries.iter().any(|(name, _)| name == shown);
         SHOWN_OF_A_WORKTREE.map(there).hash(&mut stamps.hasher);
         for (name, file) in CHANGES_IN_A_WORKTREE {
             if there(name) {
@@ -1843,5 +1859,28 @@ mod tests {
         fs::write(linked_git_dir.join("HEAD"), "ref: refs/heads/other\n").unwrap();
         assert!(has_no_commit_yet_with(&wt, None));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// `HEAD` goes to a commit and back while it is read: what it holds is the same, and it was read as
+    /// detached for good.
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn repo_refresh__a_head_that_went_and_came_back_is_another() {
+        let base = std::env::temp_dir().join(format!("ctrlgit_head_back_{}", std::process::id()));
+        let git_dir = base.join(".git");
+        std::fs::create_dir_all(git_dir.join("refs/heads")).expect("create it");
+        let head = git_dir.join("HEAD");
+        let write = |text: &str| std::fs::write(&head, text).expect("write HEAD");
+        let id = format!("{}\n", "1".repeat(40));
+        std::fs::write(git_dir.join("refs/heads/main"), &id).expect("write a branch");
+        write("ref: refs/heads/main\n");
+        let before = history_fingerprint(&base).expect("fingerprint");
+        assert_eq!(history_fingerprint(&base), Some(before));
+        // Past the steps of the clock files are dated with.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        write(&id);
+        write("ref: refs/heads/main\n");
+        assert_ne!(history_fingerprint(&base), Some(before));
+        std::fs::remove_dir_all(&base).expect("remove it");
     }
 }

@@ -34,9 +34,78 @@ fn unread_row(ui: &mut Ui, repo: &RepoState, part: RepoPart) -> bool {
 }
 
 /// How many entries a section's header counts: none said for a list never read.
-fn listed(repo: &RepoState, part: RepoPart, count: usize) -> Option<usize> {
+fn listed(repo: &RepoState, part: RepoPart, count: impl Into<Count>) -> Option<Count> {
     let never_read = repo.unread(part).is_some_and(|unread| !unread.kept);
-    (!never_read).then_some(count)
+    (!never_read).then(|| count.into())
+}
+
+/// How many rows a section has, and how many of them the filter leaves: said on its header, also while
+/// it is closed.
+#[derive(Clone, Copy)]
+struct Count {
+    all: usize,
+    matching: Option<usize>,
+}
+
+impl From<usize> for Count {
+    fn from(all: usize) -> Self {
+        Self {
+            all,
+            matching: None,
+        }
+    }
+}
+
+impl Count {
+    fn text(self) -> String {
+        match self.matching {
+            Some(matching) if self.all > 0 => format!("({matching}/{})", self.all),
+            _ => format!("({})", self.all),
+        }
+    }
+}
+
+/// What *Filter refs* leaves of each section it filters.
+#[derive(Clone, Copy, Default)]
+pub struct FilterMatches {
+    local: usize,
+    remote: usize,
+    tags: usize,
+    submodules: usize,
+    worktrees: usize,
+}
+
+impl FilterMatches {
+    fn of(repo: &RepoState, filter_lower: &str) -> Self {
+        let has = |name: &str| name.to_lowercase().contains(filter_lower);
+        Self {
+            local: repo.branches.iter().filter(|b| has(&b.name)).count(),
+            remote: (repo.remote_branches.iter())
+                .filter(|b| has(&b.name))
+                .count(),
+            tags: repo.tags.iter().filter(|t| has(&t.name)).count()
+                + (repo.remote_only_tags.iter())
+                    .filter(|t| has(&t.name))
+                    .count(),
+            submodules: repo.submodules.iter().filter(|s| has(&s.path)).count(),
+            worktrees: (repo.worktrees.iter())
+                .filter(|wt| has(&worktree_row_name(wt, &worktree_folder(wt))) || has(&wt.path))
+                .count(),
+        }
+    }
+}
+
+/// [`FilterMatches`] of a filter over the lists at these places: counted again when either is another,
+/// not every frame over every reference.
+pub type MatchesKept = (String, [(usize, usize); 6], FilterMatches);
+
+/// The name of a worktree's folder.
+fn worktree_folder(wt: &ctrlgit_core::types::Worktree) -> String {
+    let folder = std::path::Path::new(&wt.path).file_name();
+    folder
+        .and_then(|n| n.to_str())
+        .unwrap_or(&wt.path)
+        .to_string()
 }
 
 mod branch_tree;
@@ -524,6 +593,8 @@ pub struct SidebarState {
     pub repos_filter: String,
     pub files_filter: String,
     pub refs_filter: String,
+    /// What it leaves of each section ([`FilterMatches`]).
+    pub filter_matches: Option<MatchesKept>,
     pub muted_branches: HashSet<String>,
     pub muted_tags: HashSet<String>,
     pub muted_stashes: HashSet<String>,
@@ -621,6 +692,7 @@ impl Default for SidebarState {
             repos_filter: String::new(),
             files_filter: String::new(),
             refs_filter: String::new(),
+            filter_matches: None,
             muted_branches: HashSet::new(),
             muted_tags: HashSet::new(),
             muted_stashes: HashSet::new(),
@@ -691,6 +763,36 @@ const SECTION_KEYS: [&str; 7] = [
 ];
 
 impl SidebarState {
+    /// What the filter of the refs leaves of `repo`'s lists; `None` without one.
+    fn matches_of_the_filter(
+        &mut self,
+        repo: &RepoState,
+        filter_lower: &str,
+    ) -> Option<FilterMatches> {
+        if filter_lower.is_empty() {
+            self.filter_matches = None;
+            return None;
+        }
+        fn place<T>(list: &[T]) -> (usize, usize) {
+            (list.as_ptr() as usize, list.len())
+        }
+        let lists = [
+            place(&repo.branches),
+            place(&repo.remote_branches),
+            place(&repo.tags),
+            place(&repo.remote_only_tags),
+            place(&repo.submodules),
+            place(&repo.worktrees),
+        ];
+        let kept = self.filter_matches.take();
+        let kept = kept.filter(|(filter, of, _)| filter == filter_lower && *of == lists);
+        let kept = kept.unwrap_or_else(|| {
+            let matches = FilterMatches::of(repo, filter_lower);
+            (filter_lower.to_string(), lists, matches)
+        });
+        Some(self.filter_matches.insert(kept).2)
+    }
+
     /// The default state with the sections expanded or collapsed as saved in the config.
     pub fn with_saved_sections(config: &CtrlGitConfig) -> Self {
         let mut state = Self::default();
@@ -1108,7 +1210,7 @@ fn render_collapsing_section_header(
     ui: &mut Ui,
     icon: Codicon,
     title: &str,
-    count: Option<usize>,
+    count: Option<Count>,
     buttons: &[HeaderButton],
     eye_state: Option<(bool, &'static str, &'static str)>,
 ) -> SectionHeaderResponse {
@@ -1118,7 +1220,7 @@ fn render_collapsing_section_header(
     let eye_w = if has_eye { ui_px(18.0) } else { 0.0 };
     let spacing = ui.spacing().item_spacing.x;
     // No count for a list not read yet: "(0)" would say it is empty.
-    let count_text = count.map_or_else(String::new, |count| format!("({count})"));
+    let count_text = count.map_or_else(String::new, Count::text);
     let compact = avail_w < 190.0;
     // Narrow, the count takes the title's place at the left: no room for it at the right.
     let count_w = if compact {
@@ -2491,6 +2593,11 @@ pub fn render_sidebar(
     ui.separator();
 
     let filter_lower = state.refs_filter.to_lowercase();
+    let matches = state.matches_of_the_filter(repo, &filter_lower);
+    let count = |all: usize, of: fn(&FilterMatches) -> usize| Count {
+        all,
+        matching: matches.as_ref().map(of),
+    };
 
     // As wide as the panel whatever the rows' width: a scroll area that shrinks to its content
     // would take the scroll bar's lane with it.
@@ -2539,7 +2646,7 @@ pub fn render_sidebar(
                 ui,
                 Codicon::GitBranch,
                 "LOCAL",
-                listed(repo, RepoPart::Branches, repo.branches.len()),
+                listed(repo, RepoPart::Branches, count(repo.branches.len(), |m| m.local)),
                 &[HeaderButton::add("Create branch...")],
                 eye_state,
             );
@@ -2809,7 +2916,7 @@ pub fn render_sidebar(
                     ui,
                     Codicon::Cloud,
                     "REMOTE",
-                    listed(repo, RepoPart::Branches, repo.remote_branches.len()),
+                    listed(repo, RepoPart::Branches, count(repo.remote_branches.len(), |m| m.remote)),
                     &[HeaderButton::add("Add remote...")],
                     eye_state,
                 );
@@ -3287,7 +3394,7 @@ Push:  {push}"));
                     ui,
                     Codicon::GitFork,
                     section_title,
-                    (!not_loaded).then_some(matching_prs.len()),
+                    (!not_loaded).then(|| matching_prs.len().into()),
                     &[
                         HeaderButton {
                             icon: Codicon::Add,
@@ -3660,7 +3767,7 @@ Right-click for options",
             }
             let mut submodules_title_clicked = false;
             let mut submodules_header = submodules_collapsing.show_header(ui, |ui| {
-                let header = render_collapsing_section_header(ui, Codicon::Stack, "SUBMODULES", listed(repo, RepoPart::Submodules, repo.submodules.len()), &[HeaderButton::add("Add submodule...")], None);
+                let header = render_collapsing_section_header(ui, Codicon::Stack, "SUBMODULES", listed(repo, RepoPart::Submodules, count(repo.submodules.len(), |m| m.submodules)), &[HeaderButton::add("Add submodule...")], None);
                 add_submodule_clicked |= header.add_clicked;
                 submodules_title_clicked = header.title_clicked;
             });
@@ -3817,7 +3924,7 @@ Right-click for options",
                     ui,
                     Codicon::Tag,
                     "TAGS",
-                    listed(repo, RepoPart::Branches, repo.tags.len() + repo.remote_only_tags.len()),
+                    listed(repo, RepoPart::Branches, count(repo.tags.len() + repo.remote_only_tags.len(), |m| m.tags)),
                     &[HeaderButton::add("Create tag...")],
                     eye_state,
                 );
@@ -4163,7 +4270,7 @@ Right-click for options",
             }
             let mut worktrees_title_clicked = false;
             let mut worktrees_header = worktrees_collapsing.show_header(ui, |ui| {
-                let count = listed(repo, RepoPart::Worktrees, repo.worktrees.len());
+                let count = listed(repo, RepoPart::Worktrees, count(repo.worktrees.len(), |m| m.worktrees));
                 let header = render_collapsing_section_header(ui, Codicon::Tree, "WORKTREES", count, &[HeaderButton::add("Add worktree...")], None);
                 add_wt_clicked |= header.add_clicked;
                 worktrees_title_clicked = header.title_clicked;
@@ -4191,11 +4298,7 @@ Right-click for options",
                     ui.label(egui::RichText::new("  (No worktrees)").font(font_small()).color(text_dim()));
                 }
                 for wt in &repo.worktrees {
-                    let folder = std::path::Path::new(&wt.path)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or(&wt.path)
-                        .to_string();
+                    let folder = worktree_folder(wt);
                     let display_name = worktree_row_name(wt, &folder);
 
                     if !filter_lower.is_empty()

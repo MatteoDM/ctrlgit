@@ -961,3 +961,73 @@ fn operation_continue__staged_files_after_a_command_of_the_plan_are_refused_with
         );
     }
 }
+
+/// The commands of a terminal's rebase are asked about before the step git was stopped in goes back on the
+/// list: the question answered with *Cancel*, the rebase is as git left it, *Skip* included.
+#[test]
+fn operation_continue_operation__the_question_about_commands_writes_nothing_first() {
+    let repo = Repo::new("asked");
+    repo.three_commits();
+    repo.cut("echo exec true >>", &[]);
+    repo.discard_all();
+    let list = |name: &str| fs::read(repo.0.join(".git/rebase-merge").join(name)).unwrap();
+    let before = (list("done"), list("git-rebase-todo"));
+    let asked = repo.go_on();
+    assert!(matches!(asked, Err(AppError::RunsCommands(_))), "{asked:?}");
+    assert_eq!((list("done"), list("git-rebase-todo")), before);
+    assert!(matches!(repo.cut_at(), Some(CutAt::Commit(_))));
+}
+
+/// Nor the step that names where `HEAD` is, which is done again.
+#[cfg(unix)]
+#[test]
+fn operation_continue_operation__the_question_comes_before_a_name_is_given_again() {
+    let repo = Repo::new("yyname");
+    repo.three_commits();
+    repo.git(&["branch", "stacked", "topic~1"]);
+    repo.stop(
+        "sed -i.bak -e '2a\\\nbreak' -e '$a\\\nexec true'",
+        &["--update-refs"],
+    );
+    repo.killed_in_the_next_step();
+    let list = |name: &str| fs::read(repo.0.join(".git/rebase-merge").join(name)).unwrap();
+    let before = (list("done"), list("git-rebase-todo"));
+    let asked = repo.go_on();
+    assert!(matches!(asked, Err(AppError::RunsCommands(_))), "{asked:?}");
+    assert_eq!((list("done"), list("git-rebase-todo")), before);
+}
+
+/// Nor the stop of a commit merged and not made, a hook of it killed.
+#[cfg(unix)]
+#[test]
+fn operation_continue_operation__the_question_comes_before_the_stop_is_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new("yymerged");
+    repo.three_commits();
+    let hook = repo.0.join(".git/hooks/prepare-commit-msg");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\nkill -9 $PPID\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    repo.filter(true);
+    let done = common::git()
+        .args(["rebase", "-i", "main"])
+        .env("GIT_SEQUENCE_EDITOR", "echo exec true >>")
+        .env("GIT_EDITOR", "true")
+        .current_dir(&repo.0)
+        .output()
+        .unwrap();
+    assert!(!done.status.success(), "it was to stop");
+    fs::remove_file(&hook).unwrap();
+    let names = || {
+        let mut n: Vec<_> = fs::read_dir(repo.0.join(".git/rebase-merge"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        n.sort();
+        n
+    };
+    let before = names();
+    let asked = repo.go_on();
+    assert!(matches!(asked, Err(AppError::RunsCommands(_))), "{asked:?}");
+    assert_eq!(names(), before);
+}

@@ -306,9 +306,9 @@ fn operation_abort__e2e_the_question_names_the_commits_made_at_the_stop() {
 /// *Discard All* at a conflict of a rebase, then *Continue Rebase*: the commit would be left out
 /// with no word (DOMANDE-3).
 #[test]
-fn operation_continue__e2e_with_nothing_staged_asks_before_leaving_the_commit_out() {
+fn operation_continue_operation__e2e_with_nothing_staged_asks_before_leaving_the_commit_out() {
     run_isolated!(
-        "operation_continue__e2e_with_nothing_staged_asks_before_leaving_the_commit_out",
+        "operation_continue_operation__e2e_with_nothing_staged_asks_before_leaving_the_commit_out",
         |area| {
             let repo = merge_conflict_repo(area);
             git(&repo, &["merge", "--abort"]);
@@ -473,9 +473,9 @@ fn cut_in_the_second(area: &Path, edit: &str) -> PathBuf {
 
 /// REBASE-2: the panel said *All conflicts resolved*, and *Continue Rebase* left the commit out.
 #[test]
-fn operation_continue__e2e_a_commit_git_was_stopped_in_is_said_and_applied_again() {
+fn operation_continue_operation__e2e_a_commit_git_was_stopped_in_is_said_and_applied_again() {
     run_isolated!(
-        "operation_continue__e2e_a_commit_git_was_stopped_in_is_said_and_applied_again",
+        "operation_continue_operation__e2e_a_commit_git_was_stopped_in_is_said_and_applied_again",
         |area| {
             let repo = cut_in_the_second(area, "true");
             let two = git_stdout(&repo, &["rev-parse", "--short", "topic~1"])
@@ -530,9 +530,9 @@ fn operation_continue__e2e_a_commit_git_was_stopped_in_is_said_and_applied_again
 
 /// In a `squash` it can't be done again for sure: only *Abort* is there, and says so.
 #[test]
-fn operation_continue__e2e_is_off_where_a_rebase_cannot_go_on() {
+fn operation_continue_operation__e2e_is_off_where_a_rebase_cannot_go_on() {
     run_isolated!(
-        "operation_continue__e2e_is_off_where_a_rebase_cannot_go_on",
+        "operation_continue_operation__e2e_is_off_where_a_rebase_cannot_go_on",
         |area| {
             let repo = cut_in_the_second(area, "sed -i.bak 2s/^pick/squash/");
             let mut d = Driver::open(&repo);
@@ -560,9 +560,9 @@ fn operation_continue__e2e_is_off_where_a_rebase_cannot_go_on() {
 /// A merge git had made, stopped as it put the changes back: the panel says it, and ends it with no other
 /// commit and no message to write.
 #[test]
-fn operation_continue__e2e_a_merge_git_had_made_is_ended() {
+fn operation_continue_operation__e2e_a_merge_git_had_made_is_ended() {
     run_isolated!(
-        "operation_continue__e2e_a_merge_git_had_made_is_ended",
+        "operation_continue_operation__e2e_a_merge_git_had_made_is_ended",
         |area| {
             let repo = fixture_repo(area);
             git(&repo, &["checkout", "-q", "--", "."]);
@@ -879,6 +879,135 @@ fn operation_continue_operation__e2e_the_answer_runs_nothing_once_the_changes_ca
             let said = status_text(&d.app);
             assert!(said.starts_with("Not now: the changes"), "{said}");
             assert!(!repo.join(".git/ran").exists());
+        }
+    );
+}
+
+/// A file fixed after a command that failed, and not staged: git goes on over none, so nothing is asked
+/// about the commands first. *Run them and continue* went on with nothing.
+#[test]
+fn operation_continue_operation__e2e_no_command_is_asked_about_when_nothing_can_go_on() {
+    run_isolated!(
+        "operation_continue_operation__e2e_no_command_is_asked_about_when_nothing_can_go_on",
+        |area| {
+            let repo = terminals_rebase(area, "HEAD", "exec false\nexec echo a >> .git/ran\n");
+            let file = fs::read_dir(&repo)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|e| e == "txt") && !p.ends_with("notes.txt"))
+                .unwrap();
+            fs::write(&file, "fixed\n").unwrap();
+            let mut d = Driver::open(&repo);
+            d.run_until("the rebase", |app| operation(app) == Some("rebase"));
+            d.settle();
+            d.app
+                .execute_palette_command(PaletteCommand::ContinueOperation);
+            d.run_until("an answer", quiet);
+            d.settle();
+            assert!(!d.has(RUN_THEM), "{:?}", d.visible_labels());
+            let said = status_text(&d.app);
+            assert!(said.contains("files are changed and not staged"), "{said}");
+            assert!(!repo.join(".git/ran").exists());
+        }
+    );
+}
+
+/// Git is stopped in a hook of a commit in ISO-8859-1, and the rebase goes on with no message typed: the
+/// commit says what it said, in its encoding. An accent came out as a mark of what can't be read.
+#[cfg(unix)]
+#[test]
+fn operation_continue_operation__e2e_a_message_in_another_encoding_stays_after_git_was_killed() {
+    run_isolated!(
+        "operation_continue_operation__e2e_a_message_in_another_encoding_stays_after_git_was_killed",
+        |area| {
+            use std::io::Write;
+            use std::os::unix::fs::PermissionsExt;
+            let repo = three_commits(area);
+            git(&repo, &["config", "i18n.commitEncoding", "ISO-8859-1"]);
+            // What git prints is in another one: the commit is not.
+            git(&repo, &["config", "i18n.logOutputEncoding", "UTF-8"]);
+            git(&repo, &["checkout", "-qb", "topic", "HEAD~1"]);
+            fs::write(repo.join("new.txt"), "new\n").unwrap();
+            git(&repo, &["add", "new.txt"]);
+            let mut commit = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["commit", "-qF", "-"])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            commit
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(b"caf\xe9\n")
+                .unwrap();
+            assert!(commit.wait().unwrap().success());
+            assert_eq!(
+                git_stdout(
+                    &repo,
+                    &[
+                        "-c",
+                        "i18n.logOutputEncoding=UTF-8",
+                        "log",
+                        "-1",
+                        "--format=%s"
+                    ]
+                )
+                .trim(),
+                "caf\u{e9}"
+            );
+            let other = git_stdout(&repo, &["rev-parse", "main"]).trim().to_string();
+            let hook = repo.join(".git/hooks/prepare-commit-msg");
+            fs::create_dir_all(hook.parent().unwrap()).unwrap();
+            fs::write(
+                &hook,
+                "#!/bin/sh\n[ -e .git/once ] && exit 0\ntouch .git/once\nkill -9 $PPID\n",
+            )
+            .unwrap();
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+            let _ = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["rebase", &other])
+                .output()
+                .unwrap();
+            assert!(repo.join(".git/rebase-merge").exists());
+            for lock in ["index.lock", "HEAD.lock"] {
+                let _ = fs::remove_file(repo.join(".git").join(lock));
+            }
+            fs::write(repo.join("notes.txt"), "a change of its own\n").unwrap();
+            let key = ctrlgit_core::trust::trust_key(repo.to_str().unwrap()).unwrap();
+            let mut d = Driver::open_with_config(
+                &repo,
+                CtrlGitConfig {
+                    trusted_repositories: vec![key],
+                    ..test_config()
+                },
+            );
+            d.run_until("the rebase", |app| operation(app) == Some("rebase"));
+            d.settle();
+            d.app
+                .execute_palette_command(PaletteCommand::ContinueOperation);
+            d.run_until("the end", quiet);
+            d.settle();
+            let said = git_stdout(
+                &repo,
+                &[
+                    "-c",
+                    "i18n.logOutputEncoding=UTF-8",
+                    "log",
+                    "-1",
+                    "--format=%s",
+                ],
+            );
+            assert_eq!(
+                (operation(&d.app), said.trim()),
+                (None, "caf\u{e9}"),
+                "STATUS {}",
+                status_text(&d.app)
+            );
         }
     );
 }

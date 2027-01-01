@@ -473,3 +473,218 @@ fn changes_show__e2e_every_button_of_the_lists_is_off_while_they_cannot_be_read(
         }
     );
 }
+
+/// How many times the window laid out lines itself, rows or a page.
+fn laid_out_by_the_window(d: &Driver) -> (usize, usize) {
+    let graph = &d.app.graph_state;
+    (graph.full_layouts_here, graph.pages_laid_out_here)
+}
+
+/// A branch put on the stash's own commit, so that the graph has it with the list unread.
+fn stash_on_a_branch(repo: &Path) -> String {
+    git(repo, &["stash", "push", "-q", "-m", "mine"]);
+    git(repo, &["branch", "on-the-stash", "stash@{0}"]);
+    fs::write(repo.join("new.txt"), "new\n").unwrap();
+    git_stdout(repo, &["rev-parse", "stash@{0}"]).trim().into()
+}
+
+/// The stashes can't be read and a commit comes: its rows are drawn with the lines read with them, and
+/// a thread draws those of the stashes kept. The window laid out every row itself, still meanwhile.
+#[test]
+fn graph_lanes__e2e_with_the_stashes_unread_a_thread_lays_out_a_history_that_moves() {
+    run_isolated!(
+        "graph_lanes__e2e_with_the_stashes_unread_a_thread_lays_out_a_history_that_moves",
+        |area| {
+            let repo = fixture_repo(area);
+            let stash = stash_on_a_branch(&repo);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            let of_a_stash = |d: &Driver| {
+                let rows = &d.app.repo_state.as_ref().unwrap().rows;
+                let at = rows.iter().position(|row| row.hash == stash).unwrap();
+                let wip = usize::from(d.app.graph_state.last_has_wip);
+                let drawn = &d.app.graph_state.layouts.to_vec()[at + wip];
+                drawn.bottom.iter().any(|line| line.is_stash)
+            };
+            assert!(of_a_stash(&d));
+            let before = laid_out_by_the_window(&d);
+            fs::write(repo.join(".git/refs/stash"), "").unwrap();
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "came"]);
+            read_again(&mut d);
+            assert!(unread(&d.app, RepoPart::Stashes));
+            let rows = &d.app.repo_state.as_ref().unwrap().rows;
+            assert_eq!(rows[0].subject, "came");
+            d.run_until("the lines", |app| app.graph_state.lines_under_way.is_none());
+            assert!(of_a_stash(&d), "drawn as the stash it is");
+            assert_eq!(laid_out_by_the_window(&d), before);
+        }
+    );
+}
+
+/// The search is closed while the history can't be read: the rows the graph had come back with their
+/// lines, laid out by the thread that found it out.
+#[test]
+fn graph_filter_search__e2e_left_with_the_history_unread_a_thread_lays_out_the_graph() {
+    run_isolated!(
+        "graph_filter_search__e2e_left_with_the_history_unread_a_thread_lays_out_the_graph",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            let rows = d.app.repo_state.as_ref().unwrap().rows.len();
+            let before = laid_out_by_the_window(&d);
+            d.app.graph_search_open = true;
+            d.app.search_query = "second".into();
+            d.app.set_graph_search_filter(true);
+            d.run_until("the commits found", |app| {
+                let repo = app.repo_state.as_ref();
+                repo.is_some_and(crate::graph::full_layout::search_results)
+            });
+            d.settle();
+            fs::write(repo.join(".git/packed-refs"), "not a reference\n").unwrap();
+            d.app.close_graph_search();
+            d.run_until("the graph", |app| {
+                let repo = app.repo_state.as_ref();
+                !app.is_refreshing
+                    && !app.pending_full_refresh
+                    && repo.is_some_and(|repo| !crate::graph::full_layout::search_results(repo))
+            });
+            d.settle();
+            assert!(unread(&d.app, RepoPart::History));
+            assert_eq!(d.app.repo_state.as_ref().unwrap().rows.len(), rows);
+            let wip = usize::from(d.app.graph_state.last_has_wip);
+            assert_eq!(d.app.graph_state.layouts.len(), rows + wip);
+            assert_eq!(laid_out_by_the_window(&d), before);
+        }
+    );
+}
+
+/// Three stashes, and a change.
+fn three_stashes(repo: &Path) {
+    for n in 0..3 {
+        fs::write(repo.join("a.txt"), format!("work {n}\n")).unwrap();
+        git(repo, &["stash", "push", "-q", "-m", &format!("s{n}")]);
+    }
+    fs::write(repo.join("new.txt"), "new\n").unwrap();
+}
+
+/// The list of stashes can't be opened just then, and nobody has seen it: *Pop* of the action bar is refused
+/// with what is so. Git popped the last one and took the others off the list, with no word.
+#[cfg(unix)]
+#[test]
+fn stash_pop__e2e_with_a_list_that_cannot_be_opened_every_stash_stays() {
+    run_isolated!(
+        "stash_pop__e2e_with_a_list_that_cannot_be_opened_every_stash_stays",
+        |area| {
+            use std::os::unix::fs::PermissionsExt;
+            let repo = fixture_repo(area);
+            three_stashes(&repo);
+            let mut d = Driver::open(&repo);
+            d.only_refreshes_asked_for();
+            read_again(&mut d);
+            let log = repo.join(".git/logs/refs/stash");
+            let mode = |mode| fs::set_permissions(&log, fs::Permissions::from_mode(mode)).unwrap();
+            mode(0);
+            if fs::File::open(&log).is_ok() {
+                return; // The superuser opens it all the same.
+            }
+            d.app.pop_latest_stash();
+            d.run_until("the answer", |app| {
+                !app.git_action_running() && !app.is_refreshing && app.status_message.is_some()
+            });
+            d.settle();
+            let said = d.app.status_message.as_ref().unwrap().0.clone();
+            mode(0o644);
+            assert!(said.contains("can't be opened"), "{said}");
+            assert!(said.contains("Nothing was popped"), "{said}");
+            assert!(!said.contains("no longer in the list"), "{said}");
+            let listed = git_stdout(&repo, &["stash", "list"]);
+            assert_eq!(listed.lines().count(), 3, "{listed}");
+            // And it goes on once it can be.
+            read_again(&mut d);
+            d.app.pop_latest_stash();
+            d.run_until("the pop", |app| {
+                !app.git_action_running()
+                    && !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.stashes.len() == 2)
+            });
+        }
+    );
+}
+
+/// The list of stashes is damaged, and git lists none with no error: it is said, the ones last read stay,
+/// one hidden is not forgotten, and *Stash* goes on, on for what it is.
+#[test]
+fn stash_list__e2e_a_damaged_list_is_said_and_forgets_no_stash() {
+    run_isolated!(
+        "stash_list__e2e_a_damaged_list_is_said_and_forgets_no_stash",
+        |area| {
+            let repo = fixture_repo(area);
+            three_stashes(&repo);
+            let mut d = Driver::open_with(&repo, |app| app.sidebar_state.stashes_open = true);
+            d.only_refreshes_asked_for();
+            let hidden = git_stdout(&repo, &["rev-parse", "stash@{1}"]);
+            d.app
+                .toggle_mute_stash(hidden.trim().to_string(), "stash@{1}");
+            read_again(&mut d);
+            let log = repo.join(".git/logs/refs/stash");
+            let sound = fs::read(&log).unwrap();
+            // Of the last line alone: git goes on from the one before, and would pop another stash.
+            let line = sound[..sound.len() - 1].iter().rposition(|b| *b == b'\n');
+            let (start, mut end) = (line.unwrap() + 1, sound.clone());
+            end[start..].fill(0);
+            let cut = sound[..start + 60].to_vec();
+            for (damaged, goes_on) in [
+                (Some(vec![0; sound.len()]), false),
+                (Some(end), false),
+                (Some(cut), false),
+                (Some(Vec::new()), true),
+                (None, true),
+            ] {
+                match &damaged {
+                    Some(bytes) => fs::write(&log, bytes).unwrap(),
+                    None => fs::remove_file(&log).unwrap(),
+                }
+                read_again(&mut d);
+                let labels = d.visible_labels();
+                assert!(d.has("Can't read the stashes"), "{labels:?}");
+                assert!(has_text(&d, "logs/refs/stash"), "{labels:?}");
+                assert_eq!(d.app.repo_state.as_ref().unwrap().stashes.len(), 3);
+                assert_eq!(d.app.muted_stashes.len(), 1);
+                let buttons = d.widget_matches("Stash");
+                assert!(!buttons.is_empty() && buttons.iter().all(|button| !button.disabled));
+                d.app.pop_latest_stash();
+                d.run_until("the answer", |app| {
+                    !app.git_action_running() && !app.is_refreshing
+                });
+                let said = d.app.status_message.as_ref().unwrap().0.clone();
+                assert!(
+                    said.contains("Nothing was popped") || said.contains("Not now"),
+                    "{said}"
+                );
+                if !goes_on {
+                    // Saved after the damage it would be in no list: the files stay.
+                    d.app.quick_stash();
+                    d.run_until("the refusal", |app| app.prompt_modal.is_some());
+                    d.settle();
+                    assert!(
+                        has_text(&d, "Nothing was stashed"),
+                        "{:?}",
+                        d.visible_labels()
+                    );
+                    d.key(Key::Escape, Modifiers::NONE);
+                    d.settle();
+                    assert!(d.app.prompt_modal.is_none());
+                    assert!(repo.join("new.txt").exists());
+                }
+                fs::write(&log, &sound).unwrap();
+                read_again(&mut d);
+                assert!(!d.has("Can't read the stashes"), "{:?}", d.visible_labels());
+                assert_eq!(d.app.muted_stashes.len(), 1);
+            }
+        }
+    );
+}

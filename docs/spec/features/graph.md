@@ -129,8 +129,9 @@ that the graph can be drawn and extended page by page.
   its own inputs (`LayoutInputs`, `PageLayout::continues`). When only the WIP row comes or goes the rows are laid out again on
   `ctrlgit-bg-lines` (`LinesUnderWay`): meanwhile the graph is drawn as it was, without that row, or with it saying *No
   changes*, and the files changed are listed at once. Changes that go back, or a history that moves, stop it; pages that come
-  meanwhile are added. The window's thread lays out only the list of a search (dots, no line), and lines in rare cases: a
-  thread fails, the stashes can't be read as the history moves, a search is left with a history that can't be read.
+  meanwhile are added. So are the lines of a stash kept of a list that can't be read, when the history moves and has its
+  commit; the rows put back as a search is left with a history that can't be read are laid out on the refresh thread. The
+  window's thread lays out only the list of a search (dots, no line), and lines where a thread fails.
 - **Uses**: `graph.show`, `graph.load-more`, `graph.first-parent`, `graph.path-filter`, `graph.filter-search`.
 - **Tested by**: `crates/ctrlgit-ui/src/graph/lanes.rs::test_merge_and_convergence`,
   `graph/lanes.rs::a_first_parent_history_draws_its_merges_without_a_lane_for_what_they_merged`,
@@ -142,6 +143,9 @@ that the graph can be drawn and extended page by page.
   `graph_shown.rs::graph_lanes__the_proof_sees_every_fault`,
   `graph/full_layout.rs::graph_lanes__the_row_of_the_changes_comes_and_goes_laid_out_on_a_thread`,
   `graph/full_layout.rs::graph_lanes__pages_that_come_meanwhile_are_laid_out_too`,
+  `graph/full_layout.rs::graph_lanes__the_stashes_kept_are_followed_by_a_thread`,
+  `e2e_tests/unread.rs::graph_lanes__e2e_with_the_stashes_unread_a_thread_lays_out_a_history_that_moves`,
+  `e2e_tests/unread.rs::graph_filter_search__e2e_left_with_the_history_unread_a_thread_lays_out_the_graph`,
   `graph/full_layout.rs::graph_lanes__lines_no_thread_gives_are_laid_out_here`,
   `graph/full_layout.rs::graph_lanes__lines_let_go_of_are_not_gone_on_with`,
   `e2e_tests/kept_rows.rs::graph_lanes__e2e_the_row_of_the_changes_comes_and_goes_with_the_window_free`,
@@ -204,6 +208,8 @@ Acceptance:
 - [ ] With search results, every row is in lane 0 with no line.
 - [ ] Under a path filter every line is dashed.
 - [ ] A stash's lines are dashed and link only its first parent.
+- [ ] With `refs/stash` damaged and a commit made, or a search closed with `packed-refs` damaged, the window lays out no line
+      itself; a stash's lines are still dashed.
 - [ ] The first change of a clean tree, and the last one that goes, lay out no line on the window's thread: the files are
       listed in that frame, and the commits in view and the selection stay where they are as the WIP row comes or goes.
 
@@ -279,7 +285,9 @@ Selects one commit to see it in the inspector, several to see what they bring to
 - **Reads**: the commit's details on a thread (`diff.show`); with two or more, the files between them
   (`get_compare_files`) on a thread.
 - **Thread**: *window* for the selection itself (no git); the reads it starts are *background*.
-- **After**: one commit: its message, files and diff in the inspector. Two: *Comparing 2 Commits*, from the older row
+- **After**: a click, a double click and the menu are of the commit whose row was pressed, wherever the graph has moved
+  it when the button is released (`list_row::of`); of none when it has gone.
+  One commit: its message, files and diff in the inspector. Two: *Comparing 2 Commits*, from the older row
   to the newer (`git diff older newer`). More: *N Commits Selected*, from the first parent of the oldest to the
   newest. A range keeps only the commits in the history of the newer of the two; when the older is not in it, only
   the two. Row 0 with a WIP row opens the working changes. When the selected row goes away: a reworded, amended or
@@ -289,6 +297,8 @@ Selects one commit to see it in the inspector, several to see what they bring to
   scroll.
 - **Uses**: `diff.show`, `compare.two-commits`, `graph.load-more` (a commit not loaded yet), `graph.lane-scroll`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/rewrite.rs::graph_select_commit__a_stage_in_a_stopped_rebase_still_follows_the_commit`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_select_commit__e2e_a_click_is_on_the_commit_pressed_though_the_graph_moves`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_select_commit__e2e_two_clicks_on_two_commits_open_no_file`,
   `crates/ctrlgit-ui/src/graph/canvas.rs::a_shift_click_range_keeps_only_the_history_of_the_newer_commit`,
   `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_shift_click_selects_the_history_and_ctrl_click_compares_any_two_commits`,
   `e2e_tests/graph.rs::e2e_shift_arrows_select_a_range_and_enter_opens_the_commit`,
@@ -311,6 +321,8 @@ Acceptance:
       author, committer); a commit in another encoding is read by git.
 - [ ] In rows `m2, f2, m1, f1, base` (merges `m2`, `m1` of `f2`, `f1`), `Shift+Click` from `m2` to `base` selects
       `m2, m1, base`; from `f2` to `base`, `f2, f1, base`; from `m2` to `f1`, only `m2, f1`.
+- [ ] Pressed on a commit, the WIP row coming above it before the button is released: that commit is selected, or its menu
+      opens, with the left button and the right.
 - [ ] `Ctrl+Click` on two commits of different branches shows *Comparing 2 Commits* from the lower row to the upper.
 - [ ] With 2 500 commits loaded, `End` selects the last loaded row.
 - [ ] `Shift+↓` twice from a commit selects three; `Enter` with one commit selected opens its first file.
@@ -438,7 +450,8 @@ hundreds of thousands of commits opens at once.
   `--skip=<rows walked>`; a reference that moves between two of git's reads makes it read again from the start (three times
   at most, then the next refresh does). A commit in an encoding git must convert does not stop the walk: git reads those commits of the
   page alone (`graph.show`, *Encodings*). A commit not loaded: how many come before it in the graph shown (solo, hidden
-  branches, path and first parents included), by `git rev-list [--first-parent] --stdin [-- <path>]` from its own tips,
+  branches, path and first parents included), by `git rev-list [--first-parent] [--parents] --stdin [-- <path>]` from its own tips,
+  under a path with `--parents`, as the graph is read (git lists other commits without),
   read until it names the commit or 50 000 others (`GraphView::commit_down`, on a thread), then the pages up to it plus
   150. The place of a commit found is known from the search: no `git rev-list`.
 - **Thread**: *background* (`ctrlgit-bg-history`), the page's lanes laid out there too; an older answer is dropped; it
@@ -457,9 +470,14 @@ hundreds of thousands of commits opens at once.
   move the view later. The arrows in the Reflog start none: the graph goes to the last entry once it is shown. A commit
   missing from the repository (a damaged disk) ends the history of its branch: the commits after it are shown, and a
   note names it (*Part of the history can't be read*).
+  A commit chosen that the graph said it does not come to stays chosen when others come, until no reference has it any
+  more (rewritten, reset away).
 - **Settings**: `ctrlgit.graph.initialLoadCommits` (1 000; 50 to 50 000).
 - **Uses**: `graph.lanes`, `graph.show`, `graph.from-commit`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph_jump.rs::graph_load_more__a_tag_on_no_commit_is_said_with_no_walk`,
+  `crates/ctrlgit-core/tests/commit_search.rs::graph_first_parent__a_commit_of_a_path_is_found_where_the_graph_has_it`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/graph_jump.rs::graph_load_more__a_commit_the_graph_does_not_come_to_stays_chosen`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_load_more__e2e_a_repository_that_is_gone_is_not_read_at_every_frame`,
   `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_load_more__e2e_a_way_to_a_place_that_falls_past_the_rows_ends_there`,
   `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_load_more__e2e_a_way_to_a_commit_that_falls_past_the_rows_ends_there`,
   `crates/ctrlgit-ui/src/app/e2e_tests/kept_rows.rs::graph_load_more__e2e_the_page_after_the_rows_read_for_the_view_follows_them`,
@@ -628,12 +646,12 @@ them, as dots in one column.
   also when the commit selected is not among those found; one rewritten is followed to its new version. Commits that
   come above leave the list, scrolled down, where it is. A row that does not show the match says where it is: the line of
   the message, the branch or tag, *.mailmap: Name <email>*. `Enter`/`↓` and `Shift+Enter`/`↑` step as in `graph.find`,
-  past the last one listed too. Two found and selected are compared from the one in the other's history, whatever their
+  past the last one listed too, once the next are read, unless another was chosen meanwhile. Two found and selected are compared from the one in the other's history, whatever their
   dates. Closing the search, or turning the funnel off, keeps the commits selected and goes to the one selected
   (`graph.load-more`); *Show in Graph* in a row's menu does it wherever the commit is (`graph.from-commit`). They stay
   selected, over the next refreshes and another tab too, also when the graph does not show them (a hidden branch, solo,
-  first parents). One found and then rewritten or reset away, so that no branch, tag, stash nor `HEAD` has it (`git
-  rev-list <hash> --not <all of them>`), leaves nothing selected. A commit found by its hash outside the graph is listed
+  first parents). One found and then rewritten or reset away, so that no branch, tag, stash nor `HEAD` has it (one `git
+  rev-list --stdin --not <all of them>` for all the commits selected), leaves nothing selected. A commit found by its hash outside the graph is listed
   as *Not in the commits the graph shows*, and counted (*1 of 1, not in the graph*). First-parent is not applied: the
   whole history of the branches shown is searched.
 - **Refuses**: nothing found: *No results*, and the graph *No commits to show*. A commit missing from the repository, or
@@ -642,6 +660,8 @@ them, as dots in one column.
   `graph.find`; the graph stays on the question before.
 - **Uses**: `graph.lanes` (dots in one column), `graph.find`, `graph.load-more`, `graph.from-commit`.
 - **Tested by**: `crates/ctrlgit-core/tests/commit_search.rs::graph_filter_search__a_stash_under_a_path_is_found_with_first_parents_only`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/commit_search.rs::graph_filter_search__e2e_many_commits_chosen_cost_one_git`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/commit_search.rs::graph_filter_search__e2e_one_chosen_while_a_page_comes_stays_chosen`,
   `crates/ctrlgit-core/tests/commit_search.rs::graph_filter_search__catching_up_on_a_hash_finds_what_a_whole_search_finds`,
   `crates/ctrlgit-core/tests/commit_search.rs::graph_filter_search__a_stash_of_a_solo_asked_for_by_its_hash_is_followed`,
   `crates/ctrlgit-core/tests/commit_search.rs::graph_filter_search__a_stash_of_a_solo_is_found_under_a_path_only_when_it_changes_it`,
@@ -760,7 +780,7 @@ its branches and merges without loading the commits after it.
 - **Thread**: *background* (the refresh thread), paged as `graph.load-more`.
 - **After**: the commit is the first row, selected; a bar says *Graph from a commit:* *<hash> (<subject>) and what comes
   before it: not what came after, nor the other branches* (*reading <hash> and what comes before it…* until it is there; from
-  the first commit, whose graph is one row, *<hash> is the first commit: nothing comes before it (<subject>). What came after
+  the first commit, whose graph is one row, *<hash> has no parent: nothing comes before it (<subject>). What came after
   is not shown*; in a shallow clone *<hash> is where this shallow clone ends: nothing before it is here…*), with
   **Show the Whole Graph**. The WIP row shows only from
   `HEAD`. Solo, the hidden refs and the path filter wait, their banners away; choosing solo or a path leaves this view. The funnel
@@ -1028,7 +1048,10 @@ The menu of a commit's row: the actions of the other areas on that commit, or on
   Message* copies the whole message, read once (*Copied the commit message*); *Copy Subject* its first line (*Copied the
   commit subject*).
 - **Thread**: whether a commit is on the current branch is answered from the loaded rows, else asked once on a thread
-  (*Finding out whether this commit is on the current branch…* meanwhile) and kept for 64 commits.
+  (*Finding out whether this commit is on the current branch…* meanwhile) and kept for 64 commits. An entry that waits for
+  git (*Fast-forward…*, *Check out… (Fast-Forward to…)*) is there from the first frame, off with the reason, and stays so
+  after a no. Those that are there until git says the commit is on the branch, or is not (*Merge into…*, *Rebase onto…*, the
+  rewrites), go with its answer.
 - **Uses**: the cards named above.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_search_code_finds_the_lines_of_a_commit_from_the_palette_and_the_commit_menu`,
   `graph.rs::graph_commit_menu__e2e_several_commits_selected_offer_only_what_acts_on_them_all`,

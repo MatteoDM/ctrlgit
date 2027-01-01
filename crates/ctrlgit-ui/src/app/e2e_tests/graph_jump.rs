@@ -1126,10 +1126,7 @@ fn graph_from_commit__the_first_commit_says_that_nothing_comes_before_it() {
                     .unwrap_or_else(|| panic!("{labels:?}"))
             };
             let said = bar(&mut d, &first);
-            let wanted = format!(
-                "{} is the first commit: nothing comes before it (",
-                &first[..7]
-            );
+            let wanted = format!("{} has no parent: nothing comes before it (", &first[..7]);
             assert!(said.starts_with(&wanted), "{said}");
             assert_eq!(rows(&d), 1);
             let said = bar(&mut d, &second);
@@ -1357,6 +1354,62 @@ fn conflict_resolve__e2e_a_refresh_with_the_funnel_on_keeps_the_merge_tool_open(
                 refresh(&mut d);
                 d.run_until("the search in step", done);
                 assert!(d.app.inspector_state.conflict_editor.is_some());
+            }
+        }
+    );
+}
+
+/// A commit too far down, or not in the graph shown from another, stays chosen when a commit comes: the graph
+/// said it does not show it, and missing it again is no news. Its details went, and the line with *Show in
+/// Graph*.
+#[test]
+fn graph_load_more__a_commit_the_graph_does_not_come_to_stays_chosen() {
+    run_isolated!(
+        "graph_load_more__a_commit_the_graph_does_not_come_to_stays_chosen",
+        |area| {
+            let (repo, mut d) = opened(area);
+            for from_a_commit in [false, true] {
+                let chosen = if from_a_commit {
+                    d.app.show_graph_from(hash_of(&repo, "main~20"));
+                    all_read(&mut d);
+                    hash_of(&repo, "main~3")
+                } else {
+                    hash_of(&repo, "main~600")
+                };
+                d.app.select_commit(chosen.clone());
+                all_read(&mut d);
+                d.run_until("the line", |app| app.graph_not_reached.is_some());
+                git(&repo, &["commit", "-q", "--allow-empty", "-m", "came"]);
+                d.app.refresh_state();
+                all_read(&mut d);
+                d.settle();
+                assert_eq!(selected(&d.app), Some(chosen), "{from_a_commit}");
+                assert!(!missed(&d).is_empty(), "{from_a_commit}");
+                assert!(d.app.commit_detail.is_some(), "{from_a_commit}");
+            }
+            // Rewritten, no reference has it: it is not chosen any more, with what it said before.
+            let chosen = hash_of(&repo, "main");
+            d.app.select_commit(chosen.clone());
+            all_read(&mut d);
+            d.run_until("the line", |app| app.graph_not_reached.is_some());
+            git(
+                &repo,
+                &["commit", "-q", "--amend", "--allow-empty", "-m", "better"],
+            );
+            d.app.refresh_state();
+            all_read(&mut d);
+            d.run_until("let go", |app| {
+                app.reads_pending == 0 && !app.selected_hashes.contains(&chosen)
+            });
+            // One of the reflog, which none had, stays.
+            d.app.select_commit(chosen.clone());
+            all_read(&mut d);
+            for _ in 0..2 {
+                git(&repo, &["commit", "-q", "--allow-empty", "-m", "came"]);
+                d.app.refresh_state();
+                all_read(&mut d);
+                d.settle();
+                assert_eq!(selected(&d.app), Some(chosen.clone()), "a lost one");
             }
         }
     );

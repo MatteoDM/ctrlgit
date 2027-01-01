@@ -966,10 +966,104 @@ fn graph_filter_search__where_a_commit_is_down_the_history() {
         assert!(!held(&state, &gone_merge).expect("asked"));
     }
     assert!(!held(&state, &"1".repeat(40)).expect("asked"), "pruned");
+    // A stash dropped and pruned since the references were read.
+    let mut before = read(None, false);
+    before.stashes.push(ctrlgit_core::types::Stash {
+        r#ref: "stash@{0}".into(),
+        hash: "2".repeat(40),
+        parent_hash: None,
+        snapshot_parents: Vec::new(),
+        message: "gone".into(),
+        date: 0,
+    });
+    assert!(held(&before, &kept).expect("asked"));
+    assert!(!held(&before, &gone_merge).expect("asked"));
+    // Several at once: each as by itself.
+    let pruned = "1".repeat(40);
+    let view = GraphView::of(&state);
+    for asked in [
+        vec![kept.clone(), gone_merge.clone(), hash("main~5")],
+        vec![gone_merge.clone(), pruned.clone(), kept.clone()],
+        vec![pruned.clone()],
+        vec![kept.clone()],
+    ] {
+        let alone = asked
+            .iter()
+            .filter(|one| !held(&state, one).expect("asked"));
+        let alone: std::collections::HashSet<String> = alone.cloned().collect();
+        let lost = view.not_held(repo.root(), &asked).expect("asked");
+        assert_eq!(lost, alone, "{asked:?}");
+    }
     assert!(matches!(
         down(&read(None, false), &kept, 1000),
         CommitDown::After(_)
     ));
+}
+
+/// Under a path and *First-Parent History* together git lists other commits when it is not asked for
+/// their parents, which the graph is read with: a commit the graph has was not found in it.
+#[test]
+fn graph_first_parent__a_commit_of_a_path_is_found_where_the_graph_has_it() {
+    use ctrlgit_core::repo::CommitDown;
+    let repo = TestRepo::new("first_parent_path");
+    // Each commit's parents, and what it writes in the folder.
+    let commits: [(&[usize], u8); 7] = [
+        (&[], 2),
+        (&[1], 2),
+        (&[2, 1], 3),
+        (&[3], 2),
+        (&[4], 2),
+        (&[4, 2], 0),
+        (&[1, 5], 1),
+    ];
+    let mut made: Vec<String> = Vec::new();
+    for (n, (parents, src)) in commits.iter().enumerate() {
+        std::fs::create_dir_all(repo.0.join("src")).expect("create folder");
+        std::fs::write(repo.0.join("src/a.txt"), format!("{src}\n")).expect("write");
+        std::fs::write(repo.0.join("other.txt"), format!("{n}\n")).expect("write");
+        repo.git(&["add", "-A"]);
+        let tree = repo.git(&["write-tree"]);
+        let subject = format!("c{}", n + 1);
+        let mut args = vec!["commit-tree", &tree, "-m", &subject];
+        for parent in *parents {
+            args.extend(["-p", &made[parent - 1]]);
+        }
+        let date = format!("{} +0000", T0 + n as i64);
+        let id = repo.git_with(&args, &[("GIT_COMMITTER_DATE", &date)]);
+        made.push(id);
+    }
+    repo.git(&["update-ref", "refs/heads/main", &made[6]]);
+    repo.git(&["update-ref", "refs/heads/side", &made[5]]);
+    repo.git(&["reset", "-q", "--hard"]);
+    let filter = Filter::Path {
+        path: "src".to_string(),
+        renamed_from: Vec::new(),
+    };
+    for first_parent in [true, false] {
+        let mut config = CtrlGitConfig::default();
+        if first_parent {
+            config.graph_first_parent.insert(repo.root().to_string());
+        }
+        let state =
+            assemble_repo_state(repo.root(), 100, Some(&filter), None, &config).expect("read");
+        assert!(state.rows.len() > 3, "{:?}", subjects(&state));
+        for (at, row) in state.rows.iter().enumerate() {
+            let down = GraphView::of(&state)
+                .commit_down(
+                    repo.root(),
+                    &row.hash,
+                    100,
+                    &std::sync::atomic::AtomicBool::new(false),
+                )
+                .expect("asked");
+            assert_eq!(
+                down,
+                CommitDown::After(at),
+                "{}, first parents: {first_parent}",
+                row.subject
+            );
+        }
+    }
 }
 
 /// Stopping a search ends git and the read, whatever is left to look at.

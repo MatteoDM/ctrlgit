@@ -295,6 +295,7 @@ impl CtrlGitApp {
             self.show_graph_from(jump.selected.clone());
             return;
         }
+        self.hold_the_missed(&jump.selected);
         let why = self.why_not_reached(&jump.selected, &down);
         self.graph_not_reached = Some(NotReached {
             hash: Some(jump.selected.clone()),
@@ -548,7 +549,7 @@ impl CtrlGitApp {
             .is_some_and(|repo| crate::branch_menu::shown_from(repo) == Some(from.as_str()));
         let said = match read {
             true if nothing_before && shallow == Some(false) => format!(
-                "{} is the first commit: nothing comes before it{subject}. What came after is not shown",
+                "{} has no parent: nothing comes before it{subject}. What came after is not shown",
                 short(&from)
             ),
             true if nothing_before && shallow == Some(true) => format!(
@@ -637,9 +638,10 @@ impl CtrlGitApp {
                     |ui| {
                         let (icon, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
                         paint_codicon(ui.painter(), icon, Codicon::Info, text_dim());
-                        let room = ui.available_width();
-                        let galley = crate::fit::elided(ui, &why, font_small(), text_muted(), room);
-                        ui.label(galley).on_hover_text(&why);
+                        // Whole, on more lines beside the panels of a narrow window: cut, it did not say
+                        // what happens.
+                        let why = egui::RichText::new(&why).font(font_small());
+                        ui.add(egui::Label::new(why.color(text_muted())).wrap());
                     },
                 );
             });

@@ -3306,7 +3306,8 @@ impl CommitBlocked {
             Self::NoSummary => "Write a summary to commit",
             Self::TemplateUntouched => "Edit the template to commit",
             Self::Unread(RepoPart::Changes) => "Can't read the changes",
-            Self::Unread(_) => "Can't read what to commit on",
+            Self::Unread(RepoPart::Operation) => "Can't read the operation",
+            Self::Unread(_) => "Can't read the commit checked out",
         }
     }
 

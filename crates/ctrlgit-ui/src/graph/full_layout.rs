@@ -13,8 +13,11 @@
 //!   of the changes waits for. The canvas takes the page's layout ([`PageLayout::continues`]) only when
 //!   it would lay out the very same rows from the very same lanes.
 //!
-//! The canvas lays out itself only when none of these is there: a thread that failed, or a part of the
-//! repository that could not be read and was kept from before.
+//! A part of the repository that can't be read is kept from before, and the lines go the same ways: the
+//! stashes kept are followed as the row of the changes is, and the rows a search took the place of are
+//! laid out by the refresh that found the history unread.
+//!
+//! The canvas lays out itself only when none of these is there: a thread that failed.
 
 use crate::graph::lane_store::{LaneStore, LaneStoreTail};
 use crate::graph::lanes::{GraphLanes, LaneOptions, max_lane_count};
@@ -60,8 +63,15 @@ impl LayoutInputs {
     /// Whether the same rows have the same lines from both but for the row of the changes and the line
     /// from it, which the canvas follows by itself.
     pub fn same_but_for_the_changes(&self, other: &Self) -> bool {
+        self.stash_hashes == other.stash_hashes && self.same_but_for_what_is_followed(other)
+    }
+
+    /// The same but for the stashes too: the canvas takes the lines of rows that come with others than it
+    /// shows, and follows them.
+    pub fn same_but_for_what_is_followed(&self, other: &Self) -> bool {
         let mut other = other.clone();
         (other.has_wip, other.head) = (self.has_wip, self.head.clone());
+        other.stash_hashes.clone_from(&self.stash_hashes);
         *self == other
     }
 }
@@ -228,7 +238,8 @@ impl FullLayout {
     }
 }
 
-/// The lines of the rows drawn, laid out again on a thread because the row of the changes came or went.
+/// The lines of the rows drawn, laid out again on a thread because the row of the changes came or went,
+/// or for the stashes kept of a list that can't be read.
 /// Let go of, it stops.
 pub struct LinesUnderWay {
     /// `None` of one that stopped.
@@ -595,8 +606,8 @@ mod tests {
         // The same rows, read again: a layout is only taken with the rows it was made from.
         others.push(("the rows read again", state()));
         for (what, repo) in others {
-            // The row of the changes alone came since: a thread lays them out again.
-            if what.starts_with("working-tree row") {
+            // The row of the changes alone came since, or other stashes: a thread lays them out again.
+            if what.starts_with("working-tree row") || what == "stash muted" {
                 continue;
             }
             let mut canvas = GraphCanvasState {
@@ -982,6 +993,43 @@ mod tests {
         draw_until_still(&mut canvas, &new);
         assert_eq!(canvas.target_scroll_y, Some(7.0 * ROW_HEIGHT));
         assert_eq!(canvas.reveal_lane_of_row, Some(7), "its lane too");
+    }
+
+    /// The rows came laid out with no stash, as the list could not be read, and the one shown is kept:
+    /// drawn as they came, then with its lines; the same with a page on its way.
+    #[test]
+    fn graph_lanes__the_stashes_kept_are_followed_by_a_thread() {
+        let repo = state();
+        let mut unread = repo.clone();
+        unread.stashes.clear();
+        let came = || GraphCanvasState {
+            layout_ahead: Some(FullLayout::of(&unread)),
+            ..Default::default()
+        };
+        let mut canvas = came();
+        draw(&mut canvas, &repo);
+        assert!(canvas.lines_under_way.is_some());
+        assert_eq!(drawn(&canvas), drawn(&laid_out_here(&unread)));
+        draw_until_still(&mut canvas, &repo);
+        assert_eq!(drawn(&canvas), drawn(&laid_out_here(&repo)));
+        assert_eq!(canvas.lanes, laid_out_here(&repo).lanes);
+        assert_eq!(all_laid_out_here(&canvas), 0);
+
+        // A page asked for from the lines that came, and there before the others.
+        for cut in 1..repo.rows.len() {
+            let shorter = first_rows(&repo, cut);
+            let mut canvas = GraphCanvasState {
+                layout_ahead: Some(FullLayout::of(&first_rows(&unread, cut))),
+                ..Default::default()
+            };
+            draw(&mut canvas, &shorter);
+            let start = canvas.page_start(&shorter).expect("all laid out");
+            canvas.page_ahead = Some(start.lay_out(&repo.rows[cut..]));
+            draw_until_still(&mut canvas, &repo);
+            assert_eq!(drawn(&canvas), drawn(&laid_out_here(&repo)), "{cut}");
+            let here = all_laid_out_here(&canvas) + canvas.pages_laid_out_here;
+            assert_eq!(here, 0, "{cut}");
+        }
     }
 
     /// The thread failed: the window does without it, and the lines are right.

@@ -13,6 +13,15 @@ and stops if the section is missing.
 
 ## [Unreleased]
 
+What you will notice most:
+
+- With much of a long history loaded, a stage, a commit and the first change of a file no longer stop the window or read everything again.
+- The search of the whole history shows what it finds as it goes and counts all of it, and **Show Graph From Here** opens the graph at any commit.
+- What can't be read is said, and what was on screen stays: *Working tree clean* is no longer shown over changes that are there.
+- A click is on what you pressed, also when a commit or a file comes in that moment.
+
+What is left of each is in *Known issues*.
+
 ### Added
 - **Show Graph From Here**: the graph of one commit and what comes before it, wherever it is in the history, as `git log <commit>`
   lists it. In the menu of a commit, of a branch and of a reflog entry (a lost commit too), and in the palette. A bar above the
@@ -24,12 +33,14 @@ and stops if the section is missing.
 - **The search of the whole history shows what it finds as it goes, and counts all of it** (*1 of 37 so far*, then *1 of 90338*). It
   stopped counting at 2 000. 500 are listed, and more as you scroll, without searching again.
 - **It runs beside everything else.** The list of changes waited for it. A stage, a commit or a fetch no longer starts it again:
-  only the new commits are looked at.
+  only the new commits are looked at. With a path filter on, a commit or a fetch still does, and nothing waits for it.
 - **The commits found are in the order of the graph**, by the commit's date; they were by the author's.
-- **A commit looked for by its hash is the first found, at once**, however far down it is; it came when the search got there.
+- **A commit looked for by its hash, 7 characters or more, is the first found, at once**, however far down it is; it came when the search got there.
 - **An action no longer reads again the commits the graph has.** With much of a long history loaded, the graph and the list of
   changes came back after every stage once all of it was read and laid out again. A stage now leaves the graph as it is; a commit, a
-  fetch or a checkout reads only what came, and the commits are no longer in memory twice meanwhile. `F5` still reads everything.
+  fetch or a checkout reads only what came, and the commits are no longer in memory twice meanwhile. `F5` still reads everything. So
+  does a commit, a fetch or a checkout where Git reads the history: a shallow clone, a path filter, replaced commits, SHA-256, a
+  *reftable*, *Read backend: Git only*.
 - **Commits that arrive no longer push down the ones you are looking at.** Scrolled down, the graph stays on the same commits; at the
   top it shows the new ones.
 - **Choosing a commit more than 50 000 commits down no longer loads the graph down to it.** On very large histories that took
@@ -39,7 +50,7 @@ and stops if the section is missing.
   graph up to it; far, or not in the graph, with the graph from it down; where there is no commit to show, it says why.
 - **A commit missing from the repository** (a damaged disk) no longer empties the graph: the commits after it are shown, and a note
   names it. The search goes on with the other branches.
-- **What CtrlGit can't read is said, never shown as empty.** When Git can't read the changes, the branches, the history, the
+- **What CtrlGit can't read is said, in place of an empty list.** When Git can't read the changes, the branches, the history, the
   stashes or another part of the repository (a damaged file, Git LFS taken away, a file another program holds), a note above the
   graph names the part and gives Git's words, and what was on screen stays, marked as last read. It was shown as a fact:
   *Working tree clean* over changes that were there, no branch, no stash, *No commits to show*. What acts on that part is off, or
@@ -50,41 +61,53 @@ and stops if the section is missing.
   They wrote the files, then failed to move the branch, and the files stayed as changes.
 - **Continue and Skip show the commands a rebase has still to run, and ask before they run**, when it was begun in a terminal
   (`git rebase --exec`): **Run them and continue**, once for each rebase. A plan made in CtrlGit with **+ exec**, a *Reword*
-  and a repository you trusted go on without a question, also after CtrlGit was closed.
+  and a repository you trusted go on without a question, also after CtrlGit was closed. A plan with **+ exec** begun in 0.36 and
+  still stopped at the update is asked about once.
 - In a repository with a folder CtrlGit may go through but not list, a merge, a pull, a rebase or a cherry-pick no longer
   follows a folder that one side renamed, unless you trust the repository. On Linux and macOS a folder it may not even enter
   (another user's, a container's data) changes nothing.
 - **Trust This Repository?** also lists, when the repository's own settings have them, the aliases Git runs for a merge strategy of
-  another name than its own, merge options of a branch that do more than say how to merge, and a `core.commentChar` that is a
-  letter or has a blank.
+  another name than its own, merge options of a branch that do more than say how to merge, and a comment text (`core.commentChar`,
+  `core.commentString`) that starts with a letter or a digit, or has a blank.
 - A rebase begun in CtrlGit lists each commit by its subject, whatever `rebase.instructionFormat` says: `git status` and `git
   rebase --edit-todo` in a terminal, while it is stopped, show it so.
-- A stopped patch, or a rebase that applies patches, goes on only with the options Git itself writes for it, unless you trust the
-  repository; **Abort** ends it.
+- *Continue* and *Skip* of a stopped patch, or of a rebase that applies patches, are refused when the options kept for it in the Git
+  folder are not ones Git writes there, unless you trust the repository; **Abort** ends it.
+- **The refs filter says how many it leaves in each section of the sidebar**, on its header: *TAGS (90/958)*. With the section closed
+  nothing told that there were any.
 
 ### Fixed
+- **A click could land on the commit, the branch or the file beside the one under the pointer**, and in a menu on the entry beside it, when what
+  was read meanwhile moved them before the button was released: as with the click that brings CtrlGit back after a file is saved, or a commit made,
+  elsewhere. *Create Branch Here…* could check out the commit. What is read now waits for the button: in a long drag the window stays as it was.
+- **Pop of the action bar could take every stash off the list** when the list couldn't be opened just then (held by another program): it popped the
+  last one, and Git forgot the others. It is refused, as from a stash's own menu.
+- **With the list of stashes damaged or lost (`.git/logs/refs/stash`), CtrlGit showed fewer stashes or none, unsaid**, and forgot which were hidden. A note says it
+  with the way out, and the ones last read stay. *Stash* and a checkout that puts your changes aside are refused when a new stash would be in no list: the
+  changes had left the files, and did not come back.
+- **With the repository out of reach (a network folder, a disk taken away) and the graph scrolled to its last commits, all of it was read again at every
+  frame**, and tens of thousands of commits were loaded once it was back.
+- **The window could go on saying *detached HEAD*** after a `git checkout` of a commit and back, until `F5`, when they ran while it was reading.
+- **With a path filter and First-Parent History together, *Show in Graph* could miss a merge the graph has**, and showed the graph from
+  it down instead.
 - **The window stood still at the first change of a file**, and when the last one was saved or discarded, with much of a long history
   loaded: over a second with 300 000 commits. The files are listed at once and the window stays free; the row of the
-  uncommitted changes comes to the graph, or goes, once its lines are drawn again beside everything else. The same when scrolling
+  uncommitted changes comes to the graph, or goes, as late as before, once its lines are laid out again. The same when scrolling
   down brought the commit checked out.
 - The menu of a commit looked through every commit loaded while it was open.
-- **Commits could be missing from a graph gone back to**, until `F5` or the next action: a commit that came, or *First-Parent History*
-  turned off, while a search of the whole history had found nothing yet, and the tab left just after closing it.
 - On Linux and macOS, opening and refreshing a repository no longer wait forever for a settings, index, reference or state file that
   is not a regular one, of the repository, its worktrees or the submodules in its Git folder: CtrlGit says which file it is, or, for one of a stopped operation, goes on without it.
 - *Continue* of a rebase Git was stopped in no longer leaves a commit out when another one's subject is not in UTF-8, and a *Reword*
-  a hook refused there gets its new message.
+  a hook refused there gets its new message. A commit applied again there keeps its accents in an encoding other than UTF-8.
 - **Choosing a tag on no commit did nothing and said nothing** (Git lets a tag name a folder of files, as the Linux kernel's
   `v2.6.11`). What it names is said at once above the graph, and what needs a commit (*Check Out Tag*, *Create Branch Here…*, a
   new worktree) is off with the reason, in place of Git's error once started.
 - **The menu of an old commit offered to fast-forward the branch to it** when the branch already had it and the graph had not loaded
-  that far (a commit found by the search): it did nothing. It is offered only where the branch is behind the commit.
-- **With one branch shown alone and a path filter, the search listed stashes that change nothing of that path**, which the graph
-  does not show.
+  that far (a commit found by the search): it did nothing. There Git is asked, and the entry is off until it
+  answers, and where the branch is not behind the commit.
 - **After `git replace -d` in a terminal the graph could miss commits**, and a branch say a wrong distance from its upstream, also after a
   `git replace`, until the repository was opened again. In a clone cut by hand (`info/grafts`, or a `shallow` file over commits
   that are there) the distance is Git's too.
-- **The list of a search jumped back to its top** at the refresh after a hidden branch, tag or stash was deleted.
 - **With one branch shown alone, a stash made on a commit in the graph could be missing**, also with the whole history loaded, where
   commits are dated before their parents (a computer's clock behind).
 - **A commit could appear twice in the graph, or be missing**, where Git reads the history (a shallow clone, a path filter, in-process
@@ -108,7 +131,8 @@ and stops if the section is missing.
 - **Search Code from the palette searched `HEAD`** when the commit selected was not loaded in the graph.
 - **Closing the search with branches that can't be read left the graph empty**: it shows the history it had.
 - **With First-Parent History, commits chosen among those found could lose the selection** when the search closed.
-- **First-Parent History turned on just before going to another tab could be missing** from the graph on the way back.
+- **First-Parent History turned on or off just before going to another tab** could leave the graph of before on the way back, with
+  commits missing when it was turned off.
 - **Two commits found by the search were compared the wrong way round** when the older by date was the later in the history.
 - **The sides picked in the merge tool were lost, unasked, when `git status` failed during a merge**: the conflict was taken for
   solved and the tool closed.
@@ -122,6 +146,43 @@ and stops if the section is missing.
 - **An index put back from a backup, or written twice in the same instant, showed the staged files of before.**
 - **In a linked worktree a file could be missing from the untracked ones** with an `includeIf "gitdir:<repository>/.git"` meant for
   the main one.
+
+### Known issues
+- **On very large histories the row of the uncommitted changes comes late.** With hundreds of thousands of commits loaded it follows the
+  files by a second or more, by about 15 seconds with the 1.5 million of the Linux kernel; a commit or a fetch takes about as long to show in
+  the graph. The window stays free meanwhile.
+- **Where Git reads the history** (a shallow clone, a path filter, replaced commits, SHA-256, a *reftable*, *Read backend: Git only*) a
+  commit, a fetch or a checkout still reads every commit loaded again.
+- **Some things that can't be read still look empty**: a submodule whose state can't be read has no mark, as a clean one, and a commit whose
+  files can't be read is shown without files.
+- **A commit damaged on the disk after the graph has read it** is told only by `F5`.
+- **A branch whose file is gone in a repository that keeps no log of it** (`core.logAllRefUpdates=false`, or `.git/logs` deleted) can't be told from
+  one with no commit yet, by Git either: *Discard all changes* then takes the committed files away too.
+- **On macOS, `⌘Q` quits without asking about work that is not saved** (picks in the merge tool, a rebase plan, the edited
+  message of a merge). Close the window instead: that asks.
+- **A commit message being written is lost, without a question, when its tab or CtrlGit is closed**, on every system.
+- **With a clone that has hooks or commands of its own in one of the folders** (`tools/`, `vendor/`), or a folder CtrlGit may go through but not
+  list, in a repository you have not trusted, a merge, a pull, a rebase or a cherry-pick does not follow a folder that one side renamed. With
+  such a clone and `submodule.recurse` on, a checkout also leaves the submodules where they were. Keep it out of the repository's folder.
+- **While a button of the mouse is down the window shows nothing new**: dragging the graph's scroll bar for long, more commits can come only once it is let go.
+- **A rebase begun in a terminal with a `reword` still to come** keeps that commit's old message when it goes on with *Continue*. Go on in the terminal, or
+  reword it after.
+- **A pull request that comes on top of the list as you click one** can have the one beside it opened.
+- **A repository made with `git init` in a folder of tracked files can be deleted** by a merge, a pull, a rebase or a
+  cherry-pick that has a file in place of that folder, as Git does. Only a checkout refuses. Move it elsewhere first.
+- **In a sparse checkout, a file you have not added can still be written over** by a pull request that `gh`, `glab` or `az`
+  checks out, and by a rebase or a series of commits that renames its folder, past 50 commits or with Git before 2.45.
+- **When the Git LFS server, or the server of a partial clone, can't be reached**, *Restore*, *Discard* and *Hard Reset* can
+  leave files empty or missing. Try again once it answers.
+- **With `fetch.prune` on in your Git settings**, and `fetch.pruneTags` too or a remote that also fetches tags, notes or branches of
+  yours, *Fetch* and *Pull* delete those you never pushed, as Git does. The background fetch does not.
+- **With `fetch.pruneTags` on, the tags of commits on no branch** do not arrive while *Auto-Prune* is on. `git fetch --tags` brings them.
+- **On Linux and macOS, a file only you can read (`0600`) becomes readable by the other users** after a *Stash* and its *Pop*, a
+  pull, a merge or a rebase that sets your changes aside, or a *Discard* or a *Restore* of the whole file, as with Git.
+- **With Git 2.39, a merge that Git refuses** can take a file marked *Assume Unchanged* back to the last commit, with its changes.
+  A newer Git does not.
+- **With `core.autocrlf=true`, discarding a hunk or some lines** gives a file with `\n` line endings back with `\r\n`, as Git does.
+- **In a shallow clone, *Pull (Rebase)* onto another branch** can bring back files that branch deleted. Fetch the full history first.
 
 ## [0.36.0] - 2026-12-29
 

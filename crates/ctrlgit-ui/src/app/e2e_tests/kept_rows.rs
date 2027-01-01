@@ -738,7 +738,8 @@ fn branch_fast_forward__e2e_is_offered_on_a_commit_found_only_where_the_branch_i
                 });
                 d.settle();
                 let label = format!("\u{E6A6} Fast-forward '{branch}' to this commit");
-                assert_eq!(d.has(&label), offered, "{:?}", d.visible_labels());
+                // There all the same, off: gone at git's answer, those under it would move.
+                assert_eq!(d.enabled(&label), Some(offered), "{:?}", d.visible_labels());
                 // Asked once, however many frames the menu is open.
                 let asked = d.app.graph_state.on_head_from_git.borrow().len() - from;
                 assert!(asked <= 2, "{asked} questions to git");
@@ -2322,6 +2323,7 @@ mod reached {
                     search: None,
                     at_hand: at_hand(&was),
                     drawn: None,
+                    put_aside: Default::default(),
                     from_the_disk: false,
                     in_view: over(&was, &[180]),
                 };
@@ -2343,4 +2345,307 @@ mod reached {
             }
         );
     }
+}
+
+fn button(pos: Pos2, button: PointerButton, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+/// Steps with the window's clock still, until `done`: within the time of a click however long it takes.
+fn in_the_time_of_a_click(d: &mut Driver, what: &str, done: impl Fn(&Driver) -> bool) {
+    let (clock, until) = (d.clock, std::time::Instant::now());
+    while !done(d) {
+        assert!(until.elapsed() < Duration::from_secs(30), "{what}");
+        d.clock = clock;
+        d.step(Vec::new());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    d.clock = clock;
+}
+
+fn is_read(d: &Driver) -> bool {
+    !d.app.refresh_rx.is_empty()
+}
+
+/// A refresh that comes while a button is down, as with the click that brings the window back from an
+/// editor, waits for it to be up: the click, or the menu, is of the row that was pressed, in the sidebar
+/// too, and of the entry that was pressed in a menu. They were of what had come to that place.
+#[test]
+fn repo_refresh__e2e_a_click_is_on_what_was_pressed_though_a_refresh_comes() {
+    run_isolated!(
+        "repo_refresh__e2e_a_click_is_on_what_was_pressed_though_a_refresh_comes",
+        |area| {
+            let (repo, mut d) = opened(area);
+            git(&repo, &["checkout", "-q", "--", "."]);
+            for branch in ["mmm", "nnn"] {
+                git(&repo, &["branch", branch, "main~1"]);
+            }
+            refresh(&mut d);
+            d.settle_until_still();
+            let press = |d: &mut Driver, pos: Pos2, how: PointerButton, comes: &mut dyn FnMut()| {
+                d.clock += 2.0;
+                d.step(vec![Event::PointerMoved(pos)]);
+                d.step(vec![button(pos, how, true)]);
+                comes();
+                d.app.refresh_incremental();
+                in_the_time_of_a_click(d, "the read", is_read);
+                // Held, however long the button is, and what comes after is read too.
+                fs::write(repo.join("later.txt"), "x\n").expect("write");
+                for _ in 0..3 {
+                    d.step(Vec::new());
+                    assert!(is_read(d), "it waits for the button");
+                }
+                d.step(vec![button(pos, how, false)]);
+                assert!(is_read(d), "the click is given out first");
+                d.step(Vec::new());
+                assert!(!is_read(d), "then it is taken");
+                d.run_until("what came after", |app| {
+                    let repo = app.repo_state.as_ref();
+                    repo.is_some_and(|repo| {
+                        let mut files = repo.working.unstaged.iter();
+                        files.any(|file| file.path == "later.txt")
+                    })
+                });
+                fs::remove_file(repo.join("later.txt")).expect("remove it");
+                d.settle();
+            };
+            // The graph, left and right, under a commit that comes and under the first change of a file.
+            for (case, how) in [
+                (0, PointerButton::Primary),
+                (1, PointerButton::Secondary),
+                (2, PointerButton::Primary),
+                (3, PointerButton::Secondary),
+            ] {
+                let wanted = rows(&d)[6].clone();
+                let pos = d.commit_row(&wanted.hash[..7], &wanted.subject);
+                let pos = pos.unwrap_or_else(|| panic!("{:?}", d.visible_labels()));
+                press(&mut d, pos, how, &mut || match case < 2 {
+                    true => drop(commit_elsewhere(&repo, "came")),
+                    false => fs::write(repo.join("a.txt"), "changed\n").expect("write"),
+                });
+                let menu = ("graph-commit", &wanted.hash);
+                let on = match how {
+                    PointerButton::Primary => selected(&d.app) == Some(wanted.hash.clone()),
+                    _ => crate::popup::context_menu_open(&d.ctx, menu),
+                };
+                assert!(on, "case {case}");
+                d.key(Key::Escape, Modifiers::NONE);
+                git(&repo, &["checkout", "-q", "--", "."]);
+                refresh(&mut d);
+                d.settle_until_still();
+            }
+            // A branch of the sidebar, one that comes above it.
+            let pos = d.target("Local branch nnn").expect("the branch");
+            press(&mut d, pos, PointerButton::Secondary, &mut || {
+                git(&repo, &["branch", "aaa", "main~1"])
+            });
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.contains("'nnn'")),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle_until_still();
+            // An entry of a menu, one that comes above it.
+            let commit = rows(&d)[6].clone();
+            let pos = d.commit_row(&commit.hash[..7], &commit.subject);
+            d.click_with(pos.expect("the row"), PointerButton::Secondary);
+            d.settle_until_still();
+            let pos = d.text_center("\u{E3D4} Create Branch Here…");
+            press(
+                &mut d,
+                pos.expect("the entry"),
+                PointerButton::Primary,
+                &mut || git(&repo, &["tag", "came", &commit.hash]),
+            );
+            assert!(matches!(
+                d.app.prompt_modal,
+                Some(PromptModal::CreateBranch { .. })
+            ));
+            assert_eq!(
+                git_line(&repo, &["symbolic-ref", "--short", "HEAD"]),
+                "main"
+            );
+        }
+    );
+}
+
+/// The button that is down never holds what was read for good: it is taken once the pointer or the focus
+/// has left the window, where its release may not be said.
+#[test]
+fn repo_refresh__e2e_a_button_let_go_outside_the_window_holds_nothing() {
+    run_isolated!(
+        "repo_refresh__e2e_a_button_let_go_outside_the_window_holds_nothing",
+        |area| {
+            let (repo, mut d) = opened(area);
+            let pos = pos2(700.0, 300.0);
+            for focus_lost in [false, true] {
+                d.step(vec![Event::PointerMoved(pos)]);
+                d.step(vec![button(pos, PointerButton::Primary, true)]);
+                let came = commit_elsewhere(&repo, "came");
+                d.app.refresh_incremental();
+                in_the_time_of_a_click(&mut d, "the read", is_read);
+                // The window wakes by itself to look at the button again.
+                d.step(Vec::new());
+                assert!(is_read(&d));
+                match focus_lost {
+                    true => d.step_with(Vec::new(), |input| input.focused = false),
+                    false => d.step(vec![Event::PointerGone]),
+                }
+                assert!(!is_read(&d), "focus lost: {focus_lost}");
+                assert_eq!(rows(&d)[0].hash, came);
+                // And the next ones, the release never said: with the pointer and the focus back too.
+                let came = commit_elsewhere(&repo, "came again");
+                d.app.refresh_incremental();
+                let until = std::time::Instant::now() + Duration::from_secs(30);
+                while rows(&d)[0].hash != came {
+                    assert!(std::time::Instant::now() < until);
+                    d.step(vec![Event::PointerMoved(pos)]);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                d.step(vec![Event::PointerMoved(pos)]);
+                d.step(vec![button(pos, PointerButton::Primary, false)]);
+                d.settle_until_still();
+            }
+        }
+    );
+}
+
+/// The lines with the row of the changes come from their thread between the press and the release, and move
+/// every commit down by a row: the click is on the one pressed.
+#[test]
+fn graph_select_commit__e2e_a_click_is_on_the_commit_pressed_though_the_graph_moves() {
+    run_isolated!(
+        "graph_select_commit__e2e_a_click_is_on_the_commit_pressed_though_the_graph_moves",
+        |area| {
+            let (repo, mut d) = opened(area);
+            for how in [PointerButton::Primary, PointerButton::Secondary] {
+                git(&repo, &["checkout", "-q", "--", "."]);
+                git(&repo, &["clean", "-fdq"]);
+                refresh(&mut d);
+                d.settle_until_still();
+                fs::write(repo.join("a.txt"), "changed\n").expect("write");
+                d.app.refresh_incremental();
+                d.run_until("the files", |app| {
+                    let repo = app.repo_state.as_ref();
+                    repo.is_some_and(|repo| repo.changes == 1)
+                });
+                let none = crossbeam_channel::never();
+                let under_way = d.app.graph_state.lines_under_way.as_mut();
+                let held = std::mem::replace(&mut under_way.expect("asked").answer, none);
+                d.step(Vec::new());
+                let wanted = rows(&d)[6].clone();
+                let pos = d.commit_row(&wanted.hash[..7], &wanted.subject);
+                let pos = pos.unwrap_or_else(|| panic!("{:?}", d.visible_labels()));
+                d.clock += 2.0;
+                d.step(vec![Event::PointerMoved(pos)]);
+                d.step(vec![button(pos, how, true)]);
+                let under_way = d.app.graph_state.lines_under_way.as_mut();
+                under_way.expect("still asked").answer = held;
+                in_the_time_of_a_click(&mut d, "the lines", |d| d.app.graph_state.last_has_wip);
+                d.step(vec![button(pos, how, false)]);
+                d.step(Vec::new());
+                let menu = ("graph-commit", &wanted.hash);
+                let on = match how {
+                    PointerButton::Primary => selected(&d.app) == Some(wanted.hash.clone()),
+                    _ => crate::popup::context_menu_open(&d.ctx, menu),
+                };
+                assert!(on, "{how:?}");
+                d.key(Key::Escape, Modifiers::NONE);
+            }
+        }
+    );
+}
+
+/// The repository goes (a network folder, a disk taken away) with the last rows loaded in view: one read
+/// tells it, and no page is asked for until one can read it again. Each frame read all of it, for 500 commits
+/// more than the one before. Not on Windows, which renames no folder with a file open in it.
+#[cfg(not(windows))]
+#[test]
+fn graph_load_more__e2e_a_repository_that_is_gone_is_not_read_at_every_frame() {
+    run_isolated!(
+        "graph_load_more__e2e_a_repository_that_is_gone_is_not_read_at_every_frame",
+        |area| {
+            let (repo, mut d) = opened(area);
+            let limit = d.app.commit_limit;
+            fs::rename(repo.join(".git"), repo.join("gone")).expect("take it away");
+            scroll_to(&mut d, 1.0e6);
+            let reads = d.app.refresh_epoch;
+            let until = std::time::Instant::now() + Duration::from_millis(1500);
+            while std::time::Instant::now() < until {
+                d.step(Vec::new());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(d.app.refresh_epoch - reads <= 2, "{}", d.app.refresh_epoch);
+            assert!(d.app.commit_limit <= limit + MORE_COMMITS_PAGE);
+            fs::rename(repo.join("gone"), repo.join(".git")).expect("put it back");
+            // What the window does by itself every few seconds: then the pages go on.
+            d.app.refresh_incremental();
+            let loaded = rows(&d).len();
+            d.run_until("more rows", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|repo| repo.rows.len() > loaded)
+            });
+        }
+    );
+}
+
+/// Two clicks at one place, a commit come between them: no double click, as they are on two commits. The
+/// second one's first file was opened.
+#[test]
+fn graph_select_commit__e2e_two_clicks_on_two_commits_open_no_file() {
+    run_isolated!(
+        "graph_select_commit__e2e_two_clicks_on_two_commits_open_no_file",
+        |area| {
+            let repo = fixture_repo(area);
+            for n in 0..6 {
+                fs::write(repo.join("n.txt"), format!("{n}\n")).expect("write");
+                git(&repo, &["add", "n.txt"]);
+                git(&repo, &["commit", "-q", "-m", &format!("commit {n}")]);
+            }
+            let mut d = Driver::open(&repo);
+            d.only_refreshes_asked_for();
+            d.settle();
+            let shown = rows(&d);
+            let pos = d.commit_row(&shown[3].hash[..7], &shown[3].subject);
+            let pos = pos.expect("the row");
+            let press = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            d.clock += 2.0;
+            d.step(vec![Event::PointerMoved(pos)]);
+            d.step(vec![press(true)]);
+            d.step(vec![press(false)]);
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "came"]);
+            d.app.refresh_incremental();
+            let (clock, until) = (d.clock, std::time::Instant::now());
+            while rows(&d)[0].hash == shown[0].hash {
+                assert!(until.elapsed() < Duration::from_secs(30));
+                d.clock = clock;
+                d.step(Vec::new());
+            }
+            d.clock = clock + 0.1;
+            d.step(vec![press(true)]);
+            d.step(vec![press(false)]);
+            d.settle();
+            assert!(d.app.inspector_state.selected_file.is_none());
+            assert_eq!(selected(&d.app), Some(shown[2].hash.clone()));
+            d.clock += 3.0;
+            d.double_click(pos);
+            d.run_until("the file", |app| {
+                app.inspector_state.selected_file.is_some()
+            });
+        }
+    );
 }

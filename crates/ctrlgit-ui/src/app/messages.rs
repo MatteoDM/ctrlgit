@@ -3,6 +3,40 @@
 
 use super::*;
 
+/// How often a press is looked at again while something read waits for it to end: nothing says so when it
+/// ends outside the window.
+const WHILE_PRESSED: Duration = Duration::from_millis(100);
+
+/// A button of the mouse that is down.
+#[derive(Default)]
+pub(crate) struct Press {
+    /// The pointer or the focus left the window since it was pressed: no click comes of it, and its release
+    /// may never be said.
+    over: bool,
+    /// Something read waited for it to end.
+    held: bool,
+    /// Whether the window had the focus on the last frame.
+    focused: bool,
+}
+
+impl Press {
+    /// Whether what moves the rows is to wait in this frame: a button is down over the window, or was let go
+    /// in this frame, whose clicks are still to be given out.
+    fn is_on(&mut self, ctx: &egui::Context) -> bool {
+        ctx.input(|input| {
+            let pointer = &input.pointer;
+            if pointer.any_pressed() {
+                self.over = false;
+            }
+            // The focus as it leaves, not while it is away: the click that brings the window back can be said
+            // before the focus it brings.
+            self.over |= !pointer.has_pointer() || (self.focused && !input.focused);
+            self.focused = input.focused;
+            (pointer.any_down() || pointer.any_released()) && !self.over
+        })
+    }
+}
+
 impl CtrlGitApp {
     /// The body of `eframe::App::logic`.
     pub(super) fn run_logic(&mut self, ctx: &egui::Context) {
@@ -939,7 +973,23 @@ impl CtrlGitApp {
             ctx.request_repaint();
         }
 
-        while let Ok((epoch, root, result, announce, ahead)) = self.refresh_rx.try_recv() {
+        // What was read waits for the button to be up: it would move the rows and the menu entries under a
+        // press, and the release would be on another one.
+        let waits = self.press.is_on(ctx) && !self.refresh_rx.is_empty();
+        if waits {
+            self.press.held = true;
+            ctx.request_repaint_after(WHILE_PRESSED);
+        } else if self.press.held {
+            ctx.request_repaint();
+            // Not while the Performance Report measures: it waits for its own reads.
+            if self.refresh_rx.is_empty() && !self.is_refreshing && self.perf_report.is_none() {
+                // And what changed meanwhile, which nothing read: the one that waited stood in its way.
+                self.press.held = false;
+                self.refresh_incremental();
+            }
+        }
+        while !waits && let Ok((epoch, root, result, announce, ahead)) = self.refresh_rx.try_recv()
+        {
             if epoch != self.refresh_epoch || root != self.repo_root {
                 continue;
             }
@@ -947,6 +997,7 @@ impl CtrlGitApp {
             self.compare_edit_error = None;
             self.follow_files_changed_on_disk();
             self.is_refreshing = false;
+            self.last_read_failed = result.is_none();
             let quiet = self.refresh_quiet_epoch.take() == Some(epoch);
             let maybe_state = match result {
                 Some((RefreshOutcome::Full(state), _))

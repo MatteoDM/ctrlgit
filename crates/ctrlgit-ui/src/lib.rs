@@ -21,6 +21,7 @@ pub mod icons;
 pub mod inspector;
 pub mod keys;
 pub mod labels;
+mod list_row;
 pub mod markdown;
 pub mod modals;
 pub mod popup;

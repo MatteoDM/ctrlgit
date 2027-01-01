@@ -39,8 +39,8 @@ pub(super) struct HistorySearch {
     error: Option<String>,
     /// A page of the list is being read, or could not be.
     page: Page,
-    /// The next commit found is to be selected once its page is there.
-    step_on: bool,
+    /// The next commit found is to be selected once its page is there, if this one still is.
+    step_on: Option<String>,
     /// The stashes and the `HEAD` the commits shown were found with, while the repository read
     /// since has others: to follow the selection from.
     before: Option<(Vec<Stash>, Option<String>)>,
@@ -131,8 +131,8 @@ impl HistorySearch {
     }
 
     /// Lets the next commit be selected once its page is read.
-    pub fn step_on_with_the_page(&mut self) {
-        self.step_on = true;
+    pub fn step_on_with_the_page(&mut self, from: String) {
+        self.step_on = Some(from);
     }
 
     fn end(&self) -> SearchEnd {
@@ -205,7 +205,7 @@ impl CtrlGitApp {
             walked: 0,
             error: None,
             page: Page::None,
-            step_on: false,
+            step_on: None,
             before: before.as_mut().and_then(|search| search.before.take()),
         };
         search.instead_of = before
@@ -581,7 +581,8 @@ impl CtrlGitApp {
                 search.page = Page::None;
                 self.append_found(rows);
                 self.say_where_the_search_is();
-                if step_on {
+                // Another one chosen meanwhile stays.
+                if step_on.is_some_and(|from| self.is_alone_selected(&from)) {
                     self.step_graph_search(true);
                 }
             }

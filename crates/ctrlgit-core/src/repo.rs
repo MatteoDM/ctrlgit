@@ -324,8 +324,10 @@ fn read(
         };
         // As a tick that can't read them says it: nothing new while the reason is the same.
         let next = match why_not_read(&state.unread, RepoPart::Changes) {
+            // The submodules shown stay with them: read again with them, whatever these are.
             Some(why) => RefreshCursor {
                 status: unread_digest(&why),
+                submodules: unread_digest(&why),
                 ..next
             },
             None => next,
@@ -345,15 +347,17 @@ fn read(
         Ok(read) => read,
         Err(why) => {
             // The list stays as it was shown, and so do the submodules beside it.
-            let next = RefreshCursor {
+            let mut next = RefreshCursor {
                 status: unread_digest(&why),
                 operation: operation.clone(),
                 operation_unread,
+                worktrees: worktrees_at,
                 ..previous.clone()
             };
             if &next == previous {
                 return Ok((RefreshOutcome::Unchanged, next));
             }
+            let worktrees = worktrees_moved(root, &mut next, previous, &mut unread);
             unread.push(UnreadPart::whole(RepoPart::Changes, why));
             let working = WorkingState::default();
             let snapshot = WorkingSnapshot {
@@ -369,7 +373,7 @@ fn read(
                 changes_set_aside: crate::ops::left_by_a_merge(root),
                 operation,
                 submodules: None,
-                worktrees: None,
+                worktrees,
                 unread,
             };
             return Ok((RefreshOutcome::Working(snapshot), next));
@@ -438,19 +442,7 @@ fn read(
         return Ok((RefreshOutcome::Unchanged, next));
     }
 
-    // Their names in the graph and in the sidebar, never the history: a rebase in another worktree
-    // moves its `HEAD` at each step.
-    let worktrees = (next.worktrees != previous.worktrees)
-        .then(|| match read_worktrees(root) {
-            Ok(worktrees) => Some(worktrees),
-            Err(error) => {
-                let why = unread::why_of(error);
-                unread.push(UnreadPart::whole(RepoPart::Worktrees, why));
-                next.try_again = TryAgain::default().next();
-                None
-            }
-        })
-        .flatten();
+    let worktrees = worktrees_moved(root, &mut next, previous, &mut unread);
     let submodules = (next.submodules != previous.submodules
         || next.submodule_dirt != previous.submodule_dirt
         || next.submodule_look_inside != previous.submodule_look_inside)
@@ -530,6 +522,28 @@ fn read(
         unread,
     };
     Ok((RefreshOutcome::Working(snapshot), next))
+}
+
+/// The other worktrees, when one moved since `previous`. Their names in the graph and in the sidebar, never
+/// the history: a rebase in another worktree moves its `HEAD` at each step.
+fn worktrees_moved(
+    root: &str,
+    next: &mut RefreshCursor,
+    previous: &RefreshCursor,
+    unread: &mut Vec<UnreadPart>,
+) -> Option<Vec<Worktree>> {
+    if next.worktrees == previous.worktrees {
+        return None;
+    }
+    match read_worktrees(root) {
+        Ok(worktrees) => Some(worktrees),
+        Err(error) => {
+            let why = unread::why_of(error);
+            unread.push(UnreadPart::whole(RepoPart::Worktrees, why));
+            next.try_again = TryAgain::default().next();
+            None
+        }
+    }
 }
 
 fn why_not_read(unread: &[UnreadPart], part: RepoPart) -> Option<String> {
@@ -2395,34 +2409,88 @@ impl GraphView {
     /// Whether a branch, a tag, `HEAD` or a stash still has the commit `hash` in its history,
     /// whatever the graph shows of them. One rewritten or reset away is in none.
     pub fn is_held(&self, root: &str, hash: &str) -> AppResult<bool> {
-        let mut args = vec![
-            "rev-list".to_string(),
-            "--max-count=1".to_string(),
-            hash.to_string(),
-            "--not".to_string(),
-        ];
-        add_user_history_refs(&mut args, &[]);
-        // Whether `--not` reaches the standard input depends on git's version: ended, and said there.
-        args.extend(["--not".to_string(), "--stdin".to_string()]);
-        let stashes: String = (self.stashes.iter())
-            .map(|stash| format!("^{}\n", stash.hash))
-            .collect();
-        match crate::git::exec::git_exec_stdin(root, &args, &stashes) {
-            Ok(out) => Ok(out.trim().is_empty()),
-            Err(error) => {
-                // Pruned too, git does not know the commit itself.
-                let known = ["cat-file", "--batch-check"];
-                let said = crate::git::exec::git_exec_stdin(root, &known, &format!("{hash}\n"))?;
-                match said.trim().ends_with("missing") {
-                    true => Ok(false),
-                    false => Err(error),
-                }
-            }
+        let lost = self.not_held(root, std::slice::from_ref(&hash.to_string()))?;
+        Ok(lost.is_empty())
+    }
+
+    /// Those of `hashes` that are not ([`Self::is_held`]): one git for them all.
+    pub fn not_held(&self, root: &str, hashes: &[String]) -> AppResult<HashSet<String>> {
+        let stashes: Vec<String> = self.stashes.iter().map(|s| s.hash.clone()).collect();
+        let error = match self.past_every_reference(root, hashes, &stashes) {
+            Ok(lost) => return Ok(lost),
+            Err(error) => error,
+        };
+        // Pruned too, git does not know the commit itself; or a stash dropped since they were read.
+        let known = ["cat-file", "--batch-check"];
+        let asked = hashes.iter().chain(&stashes).map(String::as_str);
+        let input = crate::interactive_rebase::stdin_lines(asked);
+        let said = crate::git::exec::git_exec_stdin(root, &known, &input)?;
+        let pruned = said
+            .lines()
+            .filter_map(|line| line.strip_suffix(" missing"));
+        let pruned: HashSet<String> = pruned.map(str::to_string).collect();
+        if pruned.is_empty() {
+            return Err(error);
         }
+        let there = |hashes: &[String]| -> Vec<String> {
+            let there = hashes.iter().filter(|hash| !pruned.contains(*hash));
+            there.cloned().collect()
+        };
+        let mut lost = self.past_every_reference(root, &there(hashes), &there(&stashes))?;
+        lost.extend(hashes.iter().filter(|hash| pruned.contains(*hash)).cloned());
+        Ok(lost)
+    }
+
+    /// Those of `hashes` no branch, tag, `HEAD` or one of `stashes` has in its history, as `git rev-list` lists them:
+    /// read until all are, as what they alone have before them can be long.
+    fn past_every_reference(
+        &self,
+        root: &str,
+        hashes: &[String],
+        stashes: &[String],
+    ) -> AppResult<HashSet<String>> {
+        let mut lost = HashSet::new();
+        if hashes.is_empty() {
+            return Ok(lost);
+        }
+        // The commits first: git reads them there, before the `--not`, which reaches them or not by its
+        // version, and before the `--ignore-missing` of the references, under which one that is not in
+        // the repository would be held.
+        let mut args = ["rev-list", "--stdin", "--not"]
+            .map(str::to_string)
+            .to_vec();
+        add_user_history_refs(&mut args, &[]);
+        let hidden = stashes.iter().map(|stash| format!("^{stash}"));
+        let input: Vec<String> = hashes.iter().cloned().chain(hidden).collect();
+        let input = crate::interactive_rebase::stdin_lines(input.iter().map(String::as_str));
+        let asked: HashSet<&str> = hashes.iter().map(String::as_str).collect();
+        let all_are = AtomicBool::new(false);
+        let mut rest = String::new();
+        git_exec_stream_until(
+            root,
+            &args,
+            &[],
+            Some(input.as_bytes()),
+            &|| all_are.load(Ordering::Relaxed),
+            &mut |bytes| {
+                rest.push_str(&String::from_utf8_lossy(bytes));
+                let whole = rest.rfind('\n').map_or(0, |end| end + 1);
+                let listed = rest[..whole].lines().filter(|id| asked.contains(id));
+                lost.extend(listed.map(str::to_string));
+                rest.drain(..whole);
+                if lost.len() == asked.len() {
+                    all_are.store(true, Ordering::Relaxed);
+                }
+            },
+        )?;
+        Ok(lost)
     }
 
     /// How far down the graph the commit `hash` is, through `most` commits at most: `git
     /// rev-list` from the graph's own tips, in its order, read until it names it or `stop` is set.
+    ///
+    /// Under a path with the parents, as the graph is read: asked for them git goes through other commits
+    /// of the merges, and with [`Self::first_parent`] it lists others.
     pub fn commit_down(
         &self,
         root: &str,
@@ -2433,6 +2501,9 @@ impl GraphView {
         let mut args = vec!["rev-list".to_string(), "--ignore-missing".to_string()];
         if self.first_parent {
             args.push("--first-parent".to_string());
+        }
+        if self.path.is_some() {
+            args.push("--parents".to_string());
         }
         args.push("--stdin".to_string());
         if let Some(path) = &self.path {
@@ -2456,7 +2527,8 @@ impl GraphView {
                     if found || before >= most {
                         break;
                     }
-                    found = line == hash;
+                    // Its parents come after it on the line, when they are asked for.
+                    found = line.split(' ').next() == Some(hash);
                     before += usize::from(!found);
                 }
                 rest.drain(..whole);

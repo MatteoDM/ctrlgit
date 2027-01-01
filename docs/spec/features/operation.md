@@ -281,6 +281,9 @@ message typed in the panel.
 - **Uses**: `operation.panel`, `operation.continue-without-hooks`, `operation.skip`, `operation.stale-lock-file`,
   `conflict.resolve`.
 - **Tested by**: `crates/ctrlgit-core/tests/commands_ahead.rs::operation_continue_operation__commands_of_a_terminals_rebase_are_asked_about_once`,
+  `crates/ctrlgit-core/tests/rebase_cut.rs::operation_continue_operation__the_question_about_commands_writes_nothing_first`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/stopped_operation.rs::operation_continue_operation__e2e_no_command_is_asked_about_when_nothing_can_go_on`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/stopped_operation.rs::operation_continue_operation__e2e_a_message_in_another_encoding_stays_after_git_was_killed`,
   `commands_ahead.rs::operation_continue_operation__a_list_changed_since_the_question_is_asked_about_again`,
   `commands_ahead.rs::operation_continue_operation__a_plan_made_in_ctrlgit_goes_on_without_a_question`,
   `commands_ahead.rs::operation_continue_operation__a_plan_goes_on_without_a_question_after_a_restart`,

@@ -95,6 +95,114 @@ pub(crate) fn reference_damaged(root: &str, reference: &str) -> Option<String> {
     ))
 }
 
+/// The file of the list of stashes, as the sentences about it name it.
+const STASH_LIST: &str = "The list of stashes, 'logs/refs/stash' in the Git folder,";
+
+/// The way out of a list git can't read: the commits it had are then in no reference, and are found.
+const STASH_WAY_OUT: &str = "To have the stashes back: `git stash clear` in a terminal, which takes the \
+     damaged list away, then *Find dropped stashes* in the sidebar.";
+
+/// Why the stashes git lists, `first` the first of them, are not the ones there are: the list is the log of
+/// `refs/stash`, and git passes over what it can't read of it with no word. Its last line is the first stash,
+/// the commit `refs/stash` names: a list that starts from another one lost it, and git would pop one stash and
+/// take the other off. `None` when nothing is known to be wrong, and when its last line is whole and names that
+/// commit: another git was writing them. In process, or from the files.
+pub(crate) fn stash_list_lost(root: &str, first: Option<&str>) -> Option<String> {
+    const NAME: &str = "refs/stash";
+    let dirs = resolve_git_dirs(Path::new(root))?;
+    let id = match crate::git::inproc::reference_target(root, NAME) {
+        Ok(id) => id?,
+        Err(_) => match branch_in_files(&dirs, NAME.into()) {
+            BranchInFiles::Loose(file) => match named_by(&file) {
+                Ok(Named::Commit(id)) => id,
+                _ => return None,
+            },
+            BranchInFiles::Packed(id) => id,
+            _ => return None,
+        },
+    };
+    // A list in tables is not a file.
+    if first == Some(id.as_str()) || dirs.common_dir.join("reftable").is_dir() {
+        return None;
+    }
+    let list = dirs.common_dir.join("logs").join(NAME);
+    let what = match std::fs::File::open(&list).and_then(|file| file.metadata()) {
+        Ok(meta) if !meta.is_file() => "is not a file",
+        Ok(meta) if meta.len() == 0 => {
+            "is empty, as `git reflog expire --all` or a power cut can leave it"
+        }
+        Ok(_) if last_line_names(&list, &id) => return None,
+        Ok(_) => "is damaged, as a power cut can leave it",
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // The mirror of another repository has its last stash and never had its list.
+            let mirrors = ["config", "--get-regexp", r"^remote\..*\.mirror$", "^true$"];
+            if git_exec(root, &mirrors).is_ok_and(|said| !said.trim().is_empty()) {
+                return None;
+            }
+            "is missing"
+        }
+        // Held by another program: it passes, and there is nothing to mend.
+        Err(error) => {
+            return Some(format!(
+                "{STASH_LIST} can't be opened ({error}). The last stash is commit {id}."
+            ));
+        }
+    };
+    Some(format!(
+        "{STASH_LIST} {what}. The last stash is commit {id}. {STASH_WAY_OUT}"
+    ))
+}
+
+/// Whether the last line of the log `list` is whole and moved its reference to the commit `id`.
+fn last_line_names(list: &Path, id: &str) -> bool {
+    const END: u64 = 64 * 1024;
+    let end = || -> std::io::Result<Vec<u8>> {
+        let mut file = std::fs::File::open(list)?;
+        let length = file.metadata()?.len();
+        file.seek(SeekFrom::Start(length.saturating_sub(END)))?;
+        let mut end = Vec::new();
+        file.take(END).read_to_end(&mut end)?;
+        Ok(end)
+    };
+    let Ok(end) = end() else {
+        return false;
+    };
+    let Some(lines) = end.strip_suffix(b"\n") else {
+        return false;
+    };
+    let line = lines.rsplit(|byte| *byte == b'\n').next();
+    let mut words = line.unwrap_or_default().split(|byte| *byte == b' ');
+    // The commit before it: zeros for the first stash.
+    let before = words.next().unwrap_or_default();
+    before.len() == id.len()
+        && before.iter().all(u8::is_ascii_hexdigit)
+        && words.next() == Some(id.as_bytes())
+}
+
+/// Refuses to save a stash where git would not list it: the list ends in the middle of a line, and git writes
+/// the new one after it. The files went back to the commit, and a checkout's own stash did not come back.
+/// `nothing_done` says what did not happen ("Nothing was stashed").
+pub(crate) fn refuse_a_stash_list_cut(root: &str, nothing_done: &str) -> AppResult<()> {
+    let Some(dirs) = resolve_git_dirs(Path::new(root)) else {
+        return Ok(());
+    };
+    let list = dirs.common_dir.join("logs/refs/stash");
+    let last = || -> std::io::Result<u8> {
+        let (mut file, mut last) = (std::fs::File::open(&list)?, [0]);
+        file.seek(SeekFrom::End(-1))?;
+        file.read_exact(&mut last)?;
+        Ok(last[0])
+    };
+    // One that is empty, missing or not to be opened is git's to write, or to refuse.
+    match last() {
+        Ok(last) if last != b'\n' => Err(AppError::Refused(format!(
+            "{nothing_done}. {STASH_LIST} is damaged, as a power cut can leave it, and Git would not \
+             list a new stash. {STASH_WAY_OUT}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// Why the commit checked out is not known.
 enum NotRead {
     Cancelled(AppError),
