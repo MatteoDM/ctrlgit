@@ -114,14 +114,16 @@ Risposte il 13/12/2026: **Q1** solo per la sessione, **Q2** le sezioni restano c
 
 ### Fonti
 
-1. https://raw.githubusercontent.com/microsoft/vscode/main/src/vs/workbench/contrib/files/browser/views/explorerView.ts (`collapseByDefault`, `workbench.explorer.treeViewState` per workspace)
-2. https://code.visualstudio.com/docs/getstarted/userinterface ("Each time you start VS Code, it opens up in the same state it was in when you last closed it")
-3. https://raw.githubusercontent.com/microsoft/vscode/main/src/vs/workbench/contrib/scm/browser/scmViewPane.ts (`isSCMTreeElementCollapsedByDefault`, `scm.viewState2`, `scm.defaultViewMode`)
-4. https://intellij-support.jetbrains.com/hc/zh-cn/community/posts/207073755/comments/207479479
-5. https://help.gitkraken.com/gitkraken-desktop/interface/, https://help.gitkraken.com/gitkraken-desktop/7x/ (7.7.2), https://help.gitkraken.com/gitkraken-desktop/current/ (12.1.0)
-6. https://fork.dev/releasenoteswin (1.15, 1.31, 2.20, 2.23) e https://fork.dev/releasenotes (1.0.14)
-7. https://www.git-tower.com/updates/tower3-mac/stable/releases (8.1, 8.2, 15.0)
-8. https://www.sublimemerge.com/download (build 1070, 1084)
-9. https://www.git-tower.com/help/guides/branches-and-tags/overview/mac
-10. https://www.gitkraken.com/blog/gitkraken-v3-1
-11. https://www.jetbrains.com/help/idea/2022.2/commit-changes-dialog.html
+Gli indirizzi non sono qui: il repository non nomina gli altri client.
+
+1. Client K, codice: l'albero dei file (chiuso di suo, lo stato per workspace)
+2. Client K, documentazione dell'interfaccia (si riapre nello stato in cui era stato chiuso)
+3. Client K, codice: il pannello delle modifiche (lo stato dell'albero e la vista di partenza)
+4. Client L, una risposta nel forum del produttore
+5. Client A, documentazione dell'interfaccia e note di versione (7.7.2, 12.1.0)
+6. Client B, note di versione per i due sistemi (1.15, 1.31, 2.20, 2.23; 1.0.14)
+7. Client D, note di versione (8.1, 8.2, 15.0)
+8. Client C, note di versione (build 1070, 1084)
+9. Client D, documentazione: i rami
+10. Client A, articolo del produttore sulla versione 3.1
+11. Client L, documentazione: il dialogo di commit

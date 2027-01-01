@@ -23,25 +23,27 @@ produttore; "n.d." vuol dire che la documentazione non ne parla.
 
 ### Fonti
 
-1. https://help.gitkraken.com/gitkraken-client/branching-and-merging/ (immagini `select-rebase-sidebar@2x.png`, `select-rebase@2x.png`)
-2. https://help.gitkraken.com/working-with/pushing-and-pulling/ (GIF `drag-and-drop-push-2025.gif`)
-3. https://help.gitkraken.com/gitkraken-client/interactive-rebase (GIF `interactive-rebase-init.gif`)
-4. https://fork.dev/releasenotes e https://fork.dev/releasenoteswin (1.0.58: "You can drag items in both directions"; 1.0.86: merge e rebase sui rami remoti)
-5. https://www.git-fork.com/blog/posts/forkwin-1.48/
-6. https://github.com/fork-dev/TrackerWin/issues/2349 (risposta del produttore: il rebase sposta i commit del ramo trascinato)
-7. https://github.com/fork-dev/TrackerWin/issues/2096
-8. https://github.com/fork-dev/Tracker/issues/190
-9. https://www.sublimemerge.com/download e https://github.com/sublimehq/sublime_merge/issues/2062
-10. https://www.git-tower.com/features/drag-and-drop
-11. https://www.git-tower.com/help/guides/branches-and-tags/merge-rebase/mac
-12. https://www.git-tower.com/help/guides/branches-and-tags/push/mac
-13. https://www.git-tower.com/help/guides/branches-and-tags/pull/mac
-14. https://www.git-tower.com/help/mac/faq-and-tips/tips-and-tricks/drag-drop
-15. https://www.smartgit.dev/changelogs/changelog-20.2.txt e changelog-22.1.txt
-16. https://www.smartgit.dev/changelogs/changelog-25.1.txt e changelog-21.1.txt
-17. https://docs.smartgit.dev/Latest/Rebase.html
-18. https://code.visualstudio.com/docs/sourcecontrol/history e https://github.com/microsoft/vscode/issues/258229
-19. https://github.com/gitkraken/vscode-gitlens/issues/3850 (aperta, del 2024)
+Gli indirizzi non sono qui: il repository non nomina gli altri client.
+
+1. Client A, documentazione: rami e merge, con due immagini del menu del rebase
+2. Client A, documentazione: push e pull, con un'animazione del trascinamento (2025)
+3. Client A, documentazione: rebase interattivo, con un'animazione
+4. Client B, note di versione per i due sistemi (1.0.58: "You can drag items in both directions"; 1.0.86: merge e rebase sui rami remoti)
+5. Client B, articolo del produttore sulla versione 1.48
+6. Client B, segnalazione 2349 (risposta del produttore: il rebase sposta i commit del ramo trascinato)
+7. Client B, segnalazione 2096
+8. Client B, segnalazione 190 (aperta)
+9. Client C, note di versione e segnalazione 2062
+10. Client D, pagina del produttore sul trascinamento
+11. Client D, documentazione: merge e rebase
+12. Client D, documentazione: push
+13. Client D, documentazione: pull
+14. Client D, documentazione: suggerimenti sul trascinamento
+15. Client E, note di versione 20.2 e 22.1
+16. Client E, note di versione 25.1 e 21.1
+17. Client E, documentazione: rebase
+18. Client K, documentazione della cronologia e una segnalazione
+19. Client H, segnalazione 3850 (aperta, del 2024)
 
 ### Che cosa se ne ricava
 

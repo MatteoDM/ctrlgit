@@ -212,34 +212,35 @@ così com'è.
 
 ## Fonti
 
-1. https://github.com/microsoft/vscode/blob/main/extensions/git/src/commands.ts (5a0880be, 13/12/2026)
-2. https://github.com/microsoft/vscode/blob/main/extensions/git/src/actionButton.ts
-3. https://github.com/microsoft/vscode/blob/main/extensions/git/src/repository.ts
-4. https://github.com/microsoft/vscode/blob/main/extensions/git/src/statusbar.ts
-5. https://github.com/microsoft/vscode/blob/main/src/vs/workbench/contrib/mergeEditor/browser/view/scrollSynchronizer.ts
-6. https://github.com/microsoft/vscode/issues/153186
-7. https://github.com/microsoft/vscode/issues/274407
-8. https://github.com/desktop/desktop/blob/development/app/src/lib/stores/app-store.ts (55215bf, 11/12/2026)
-9. https://github.com/desktop/desktop/blob/development/app/src/ui/multi-commit-operation/base-multi-commit-operation.tsx
-10. https://github.com/desktop/desktop/blob/development/app/src/lib/stores/updates/changes-state.ts
-11. https://help.gitkraken.com/gitkraken-desktop/branching-and-merging/
-12. https://help.gitkraken.com/gitkraken-desktop/guide/
-13. https://help.gitkraken.com/gitkraken-desktop/interactive-rebase/
-14. https://help.gitkraken.com/gitkraken-desktop/current/
-15. https://fork.dev/releasenotes
-16. https://www.git-tower.com/help/guides/branches-and-tags/merge-conflicts/mac
-17. https://www.git-tower.com/help/guides/commit-history/interactive-rebase/windows
-18. https://www.git-tower.com/updates/tower3-mac/stable/releases
-19. https://www.jetbrains.com/help/idea/resolve-conflicts.html
-20. https://www.jetbrains.com/help/idea/apply-changes-from-one-branch-to-another.html
-21. https://github.com/JetBrains/intellij-community/blob/master/platform/diff-impl/src/com/intellij/diff/tools/util/SyncScrollSupport.java
-22. https://www.jetbrains.com/help/idea/differences-viewer.html
-23. https://www.sublimemerge.com/docs/getting_started
-24. https://www.sublimemerge.com/blog/sublime-merge-tips-editing-git-commits
-25. https://docs.smartgit.dev/latest/manual/gui/branch/rebase
-26. https://docs.smartgit.dev/Latest/Manual/GUI/Branch/Rebase-Interactive
-27. https://docs.smartgit.dev/Latest/Manual/GUI/Branch/Merge
-28. https://docs.smartgit.dev/latest/manual/gui/branch/conflict-solver
-29. https://jira.atlassian.com/browse/SRCTREEWIN-8452
-30. Client A, *Git Tutorial #27: What Is a Merge Conflict and How to Resolve It*,
-    https://www.youtube.com/watch?v=MzpW-k66XE8 (fotogrammi ogni 4 s fra 0:48 e 2:40).
+Gli indirizzi non sono qui: il repository non nomina gli altri client.
+
+1. Client K, codice: i comandi di git (13/12/2026)
+2. Client K, codice: il pulsante d'azione
+3. Client K, codice: il repository
+4. Client K, codice: la barra di stato
+5. Client K, codice: lo scorrimento insieme dell'editor dei conflitti
+6. Client K, segnalazione 153186
+7. Client K, segnalazione 274407
+8. Client F, codice: lo stato dell'app (11/12/2026)
+9. Client F, codice: le operazioni su più commit
+10. Client F, codice: lo stato delle modifiche
+11. Client A, documentazione: rami e merge
+12. Client A, documentazione: guida
+13. Client A, documentazione: rebase interattivo
+14. Client A, note di versione
+15. Client B, note di versione
+16. Client D, documentazione: conflitti di merge
+17. Client D, documentazione: rebase interattivo
+18. Client D, note di versione
+19. Client L, documentazione: risolvere i conflitti
+20. Client L, documentazione: portare modifiche da un ramo a un altro
+21. Client L, codice: lo scorrimento insieme dei pannelli
+22. Client L, documentazione: il confronto
+23. Client C, documentazione: primi passi
+24. Client C, articolo del produttore sulla modifica dei commit
+25. Client E, documentazione: rebase
+26. Client E, documentazione: rebase interattivo
+27. Client E, documentazione: merge
+28. Client E, documentazione: risolvere i conflitti
+29. Client G, segnalazione 8452
+30. Client A, un video del produttore sui conflitti (fotogrammi ogni 4 s fra 0:48 e 2:40).

@@ -59,20 +59,11 @@ What is left of each is in *Known issues*.
   other branches are shown with their history.
 - **Merge and Pull are refused before they start when the file of the branch checked out is damaged**, as *Discard* already was.
   They wrote the files, then failed to move the branch, and the files stayed as changes.
-- **Continue and Skip show the commands a rebase has still to run, and ask before they run**, when it was begun in a terminal
-  (`git rebase --exec`): **Run them and continue**, once for each rebase. A plan made in CtrlGit with **+ exec**, a *Reword*
-  and a repository you trusted go on without a question, also after CtrlGit was closed. A plan with **+ exec** begun in 0.36 and
-  still stopped at the update is asked about once.
 - In a repository with a folder CtrlGit may go through but not list, a merge, a pull, a rebase or a cherry-pick no longer
   follows a folder that one side renamed, unless you trust the repository. On Linux and macOS a folder it may not even enter
   (another user's, a container's data) changes nothing.
-- **Trust This Repository?** also lists, when the repository's own settings have them, the aliases Git runs for a merge strategy of
-  another name than its own, merge options of a branch that do more than say how to merge, and a comment text (`core.commentChar`,
-  `core.commentString`) that starts with a letter or a digit, or has a blank.
 - A rebase begun in CtrlGit lists each commit by its subject, whatever `rebase.instructionFormat` says: `git status` and `git
   rebase --edit-todo` in a terminal, while it is stopped, show it so.
-- *Continue* and *Skip* of a stopped patch, or of a rebase that applies patches, are refused when the options kept for it in the Git
-  folder are not ones Git writes there, unless you trust the repository; **Abort** ends it.
 - **The refs filter says how many it leaves in each section of the sidebar**, on its header: *TAGS (90/958)*. With the section closed
   nothing told that there were any.
 
@@ -95,8 +86,6 @@ What is left of each is in *Known issues*.
   uncommitted changes comes to the graph, or goes, as late as before, once its lines are laid out again. The same when scrolling
   down brought the commit checked out.
 - The menu of a commit looked through every commit loaded while it was open.
-- On Linux and macOS, opening and refreshing a repository no longer wait forever for a settings, index, reference or state file that
-  is not a regular one, of the repository, its worktrees or the submodules in its Git folder: CtrlGit says which file it is, or, for one of a stopped operation, goes on without it.
 - *Continue* of a rebase Git was stopped in no longer leaves a commit out when another one's subject is not in UTF-8, and a *Reword*
   a hook refused there gets its new message. A commit applied again there keeps its accents in an encoding other than UTF-8.
 - **Choosing a tag on no commit did nothing and said nothing** (Git lets a tag name a folder of files, as the Linux kernel's
@@ -146,6 +135,19 @@ What is left of each is in *Known issues*.
 - **An index put back from a backup, or written twice in the same instant, showed the staged files of before.**
 - **In a linked worktree a file could be missing from the untracked ones** with an `includeIf "gitdir:<repository>/.git"` meant for
   the main one.
+
+### Security
+- **Continue and Skip show the commands a rebase has still to run, and ask before they run**, when it was begun in a terminal
+  (`git rebase --exec`): **Run them and continue**, once for each rebase. A plan made in CtrlGit with **+ exec**, a *Reword*
+  and a repository you trusted go on without a question, also after CtrlGit was closed. A plan with **+ exec** begun in 0.36 and
+  still stopped at the update is asked about once.
+- **Trust This Repository?** also lists, when the repository's own settings have them, the aliases Git runs for a merge strategy of
+  another name than its own, merge options of a branch that do more than say how to merge, and a comment text (`core.commentChar`,
+  `core.commentString`) that starts with a letter or a digit, or has a blank.
+- *Continue* and *Skip* of a stopped patch, or of a rebase that applies patches, are refused when the options kept for it in the Git
+  folder are not ones Git writes there, unless you trust the repository; **Abort** ends it.
+- On Linux and macOS, opening and refreshing a repository no longer wait forever for a settings, index, reference or state file that
+  is not a regular one, of the repository, its worktrees or the submodules in its Git folder: CtrlGit says which file it is, or, for one of a stopped operation, goes on without it.
 
 ### Known issues
 - **On very large histories the row of the uncommitted changes comes late.** With hundreds of thousands of commits loaded it follows the
