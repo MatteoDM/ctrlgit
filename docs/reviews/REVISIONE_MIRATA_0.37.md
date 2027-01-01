@@ -133,7 +133,20 @@ correggerlo cambia la lista scritta dall'utente, e per questo è una scelta a pa
 - **macOS**: solo clippy; la suite gira nella CI.
 - **Windows**: la suite e la prova del grafo, non la finestra vera. Da guardare lì: il clic che riporta la finestra in primo piano con l'antivirus acceso, `HEAD` e il registro degli stash tenuti aperti da
   un altro programma, un worktree mosso da un terminale.
-- L'aggiornamento dalla 0.34 con le impostazioni di allora, che prova la regia; Git LFS, `gh`, `glab` e ssh veri; il kernel intero su Windows.
+- L'installatore di Windows sopra una 0.34 e i token nel portachiavi ([sotto](#laggiornamento-dalla-034)); Git LFS, `gh`, `glab` e ssh veri; il kernel intero su Windows.
+
+## L'aggiornamento dalla 0.34
+
+Provato dalla regia il 01/01/2027 su Linux, su schermo virtuale, con la **0.34.1 pubblicata** e la 0.37 sulla stessa cartella di impostazioni, dove quasi tutte le
+116 voci erano diverse dal valore di partenza (tema personale, schede, gruppi, rami nascosti, *First-Parent*, integrazioni, IA).
+
+- **Niente si perde:** aprendo la 0.37 nessuna voce cambia. Il messaggio di commit scritto con la 0.34 è nella cronologia, la finestra ha la stessa misura.
+- **La fiducia** data nella 0.34 resta: il repository si apre senza richiederla.
+- **A metà di un'operazione:** un merge in conflitto si ritrova com'era. Un rebase con un `exec`, cominciato in un terminale, mostra il comando e chiede prima di
+  lanciarlo, poi finisce.
+- **Insieme e all'indietro:** con la 0.34.1 e la 0.37 aperte insieme, un'impostazione cambiata in ciascuna resta; la 0.34.1 riapre ciò che la 0.37 ha scritto.
+
+Non provati: l'installatore di Windows sopra la versione vecchia, e i token nel portachiavi.
 
 ## Dove sono le prove
 

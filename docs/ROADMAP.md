@@ -102,8 +102,8 @@ l'ha lasciato alla regia. Più persone usano CtrlGit ogni giorno per lavoro dall
 velocità, e un aggiornamento dalla 0.34 deve tenere le impostazioni. Ogni fase è su `main` prima che cominci la seguente. Dove questo documento o
 un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la voce ha qui.
 
-1. **La 0.37**: il codice è finito e riletto (01/01/2027, [rilettura mirata](reviews/REVISIONE_MIRATA_0.37.md)); restano l'aggiornamento provato dalla 0.34 con le
-   impostazioni di allora, e la release. Il passo 6 della storia lunga non si fa (il motivo è nella sua voce).
+1. **La 0.37**: il codice è finito e riletto (01/01/2027, [rilettura mirata](reviews/REVISIONE_MIRATA_0.37.md)); l'aggiornamento dalla 0.34 è provato su Linux (stessa
+   rilettura); resta la release. Il passo 6 della storia lunga non si fa (il motivo è nella sua voce).
 2. **Ciò che si può ancora perdere**: le fasi 6–10 del [piano per radici](reviews/PIANO_PER_RADICI.md). In parallelo, in un ramo che si
    butta: la prova che un solo elenco leggero regga tutte le viste del grafo, e una prova automatica contro l'azione sul commit sbagliato.
 3. **Il grafo rifatto con il modello a indice** (*Media priorità*), una versione sua, se la prova del punto 2 dice che regge.
@@ -664,6 +664,10 @@ un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la
     Toglierlo vuol dire sorvegliare tutte le cartelle di lavoro: su Windows e macOS una sorveglianza sola, su Linux una per cartella (circa 6 000 nel kernel, con un limite del
     sistema), saltando quelle ignorate perché una compilazione non faccia rileggere di continuo. **M**, da decidere; accorciare il giro a 2 secondi è **S**, e costa più del
     doppio delle letture a riposo;
+  - con `HEAD` staccato, anche a una sosta di un rebase, la *Git Console* conta fra gli errori ogni `git symbolic-ref --quiet HEAD`, che risponde 1
+    proprio per dire «staccato» (visto il 01/01/2027 nella prova di aggiornamento; c'era già nella 0.34.1). **Fatto quando** quella risposta non conta. **S**;
+  - non provati: l'installatore di Windows sopra una 0.34 installata, e i token salvati nel portachiavi passando dalla 0.34 alla 0.37 (i nomi delle voci
+    nel codice sono gli stessi). **Fatto quando** un PC aggiornato li ha ancora;
   - su Windows da provare: il clic che riporta la finestra in primo piano, un worktree mosso in un terminale (`git checkout --detach`), `HEAD` o il registro degli stash
     tenuti aperti da un altro programma.
 - [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):
