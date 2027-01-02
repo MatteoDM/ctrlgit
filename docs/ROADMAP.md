@@ -711,6 +711,10 @@ un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la
     rifiutato), alla chiusura quel messaggio non è riscritto nel file. **Fatto quando** lo è. **S**;
   - i testi scritti nei dialoghi (*Reword*, il messaggio di un tag, di uno stash o di uno *squash*, una pull request) si perdono ancora se git rifiuta: è la fase 15. Il
     guardiano `tests/written_texts.rs` li conta, e il conto può solo scendere.
+  - *Overwrite* del merge tool (il file cambiato da un altro programma) non tiene la risposta sul Cestino del momento del clic, come fanno le azioni vicine: con
+    l'impostazione spenta mentre il lavoro aspetta in coda, quel cambiamento è coperto senza una copia. **Fatto quando** la tiene (`with_the_bin_as_asked`). **S**;
+  - *Use current* o *incoming version* di un file che manca dal disco: se un altro programma lo crea negli stessi microsecondi in cui parte l'azione, passa per il lato
+    scelto (trovato rileggendo la correzione del Cestino letto due volte, 02/01/2027). **Fatto quando** vale solo per un file che c'era al confronto. **S**;
 - [ ] **I resti della fase 11 del piano per radici** (0.37, trovati lavorando il 29/12/2026, nessuno corretto):
   - la domanda *Trust This Repository?* può dire solo «settings (could not be read)», senza il perché: è una lettura a parte, prima
     che il repository si apra. Così anche con `.git/HEAD` vuoto: si ferma a quella domanda, senza la nota sopra il grafo. **Fatto quando**

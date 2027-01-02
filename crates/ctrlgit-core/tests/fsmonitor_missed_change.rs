@@ -189,7 +189,7 @@ fn stage_all_takes_a_change_the_monitor_missed() {
 
 /// D1: a discard decides what goes to the bin with `git diff`, which asked the monitor: the
 /// missed change was discarded and was not in the bin. The only test of this binary that turns
-/// the bin on (a setting of the whole process), after a discard with it off.
+/// the bin on, after a discard with it off.
 #[test]
 fn a_discard_with_the_bin_keeps_a_change_the_monitor_missed() {
     let without_bin = repo("discard");
@@ -201,7 +201,6 @@ fn a_discard_with_the_bin_keeps_a_change_the_monitor_missed() {
     assert_eq!(real_status(&without_bin), "");
     let _ = std::fs::remove_dir_all(without_bin.parent().unwrap());
 
-    ctrlgit_core::trash::set_discard_to_trash(true);
     type Discard = fn(&str) -> ctrlgit_core::AppResult<()>;
     let discards: [(&str, Discard); 3] = [
         ("discard_files", |root| {
@@ -218,7 +217,9 @@ fn a_discard_with_the_bin_keeps_a_change_the_monitor_missed() {
         let repo = repo(name);
         let change = format!("{name}: {MISSED}");
         miss_a_change(&repo, "a.txt", &change);
-        discard(repo.to_str().unwrap()).unwrap();
+        // On this thread alone: the setting is the whole process's, the other tests' too.
+        ctrlgit_core::trash::with_the_bin_as_asked(true, || discard(repo.to_str().unwrap()))
+            .unwrap();
         assert_eq!(
             std::fs::read_to_string(repo.join("a.txt")).unwrap(),
             "a\n",

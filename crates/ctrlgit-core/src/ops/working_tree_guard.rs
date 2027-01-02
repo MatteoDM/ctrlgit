@@ -179,6 +179,14 @@ pub(crate) struct Blocked {
 /// for one action and dropped with it.
 pub(crate) struct Guard<'r> {
     root: &'r str,
+    /// Whether what goes is moved to the bin first, read once as the action begins: the setting may
+    /// change while it runs, and a plan made with the bin off is no answer to a question asked with it
+    /// on (a conflict's file never compared with the side chosen passed for it, and the other side was
+    /// staged).
+    bin: bool,
+    /// The files of [`Guard::plan_conflict_files`] were compared with their versions: those it does not
+    /// send to the bin hold one.
+    compared: bool,
     /// Names git gave as they are ([`Guard::names_from_git`]).
     names_from_git: HashSet<String>,
     /// The repositories `git clean` would delete ([`Guard::keep_repositories_under`]).
@@ -304,6 +312,8 @@ impl<'r> Guard<'r> {
     pub(crate) fn new(root: &'r str) -> Self {
         Self {
             root,
+            bin: crate::trash::discards_go_to_trash(),
+            compared: false,
             names_from_git: HashSet::new(),
             kept: Vec::new(),
             assumed: None,
@@ -535,7 +545,7 @@ impl<'r> Guard<'r> {
         refuse_names_not_utf8(self.root, &added).map_err(refused)?;
         // Looked at once, before the bin: a name that holds `�` is on disk now, and not after it.
         self.names_from_git(untracked.iter().chain(&added));
-        let bin = crate::trash::discards_go_to_trash();
+        let bin = self.bin;
         // What the restore replaces: changed, added or of another type.
         let mut changed = Vec::new();
         let mut written: Vec<(String, bool)> = Vec::new();
@@ -1083,7 +1093,7 @@ impl<'r> Guard<'r> {
         from_head: bool,
         pathspecs: &[String],
     ) -> AppResult<()> {
-        if !crate::trash::discards_go_to_trash() {
+        if !self.bin {
             return Ok(());
         }
         let root = self.root;
@@ -1494,7 +1504,7 @@ impl<'r> Guard<'r> {
             }
             cleaned
         };
-        let bin = crate::trash::discards_go_to_trash();
+        let bin = self.bin;
         // The files where git puts back a folder that go to the bin, to ask which are ignored.
         let mut files_aside: Vec<String> = Vec::new();
         for way in ways {
@@ -1624,7 +1634,7 @@ impl<'r> Guard<'r> {
                 InTheWay::Folder { .. } => None,
             })
             .collect();
-        if crate::trash::discards_go_to_trash() {
+        if self.bin {
             self.remember(
                 paths
                     .iter()
@@ -1699,7 +1709,7 @@ impl<'r> Guard<'r> {
             InTheWay::Folder { .. } => None,
         }));
         self.lost.extend(lost);
-        if !crate::trash::discards_go_to_trash() {
+        if !self.bin {
             return Ok(());
         }
         // Before the look at the disk, where such a name is found nowhere and would pass.
@@ -5779,7 +5789,7 @@ impl Guard<'_> {
         let root = self.root;
         aside.sort();
         aside.dedup();
-        if crate::trash::discards_go_to_trash() && (!aside.is_empty() || !files.is_empty()) {
+        if self.bin && (!aside.is_empty() || !files.is_empty()) {
             let mut binned: Vec<String> = aside
                 .iter()
                 .map(|path| path.trim_end_matches('/').to_string())
@@ -6058,7 +6068,7 @@ impl HardResetPlan<'_> {
         // A log a program goes on writing: the reset ends all the same, the other files are gone to the
         // bin by now, and says which.
         let mut goes_on = Vec::new();
-        if crate::trash::discards_go_to_trash() {
+        if self.guard.bin {
             for round in 1.. {
                 let saved = self.guard.saved_since_the_plan()?;
                 if saved.is_empty() {
@@ -6329,7 +6339,7 @@ impl Guard<'_> {
     /// ls-tree` only when something stands in its way.
     pub(crate) fn plan_a_hard_reset(&mut self, commit: &str) -> AppResult<Vec<String>> {
         let root = self.root;
-        let bin = crate::trash::discards_go_to_trash();
+        let bin = self.bin;
         let everything = [".".to_string()];
         let meta = |path: &str| std::fs::symlink_metadata(Path::new(root).join(path)).ok();
         let a_file_on_disk = |path: &str| meta(path).is_some_and(|meta| !meta.is_dir());
@@ -7804,15 +7814,7 @@ pub(crate) fn keep_a_conflict_version(
         NOTHING_CHANGED,
     )?;
     let literal_path = format!(":(literal){path}");
-    // With the bin on, the plan hashed the file (`differing_from_versions`): a regular file it
-    // left out of the bin already holds the side kept, its mode too, and staging it is enough
-    // (review before 0.32.0, minor 4: *Keep modified version* ran three processes).
-    let already_the_side = chosen.is_some_and(|(mode, _)| {
-        crate::trash::discards_go_to_trash()
-            && guard.to_bin.is_empty()
-            && std::fs::symlink_metadata(Path::new(root).join(path))
-                .is_ok_and(|meta| meta.is_file() && mode == regular_file_mode(&meta))
-    });
+    let already_the_side = chosen.is_some_and(|(mode, _)| guard.holds_the_version(path, mode));
     let mode = super::conflict::mode_to_stage(root, path, chosen);
     let result = (|| {
         guard.bin_planned(NOTHING_CHANGED)?;
@@ -8046,7 +8048,7 @@ impl Guard<'_> {
         nothing_done: &str,
     ) -> AppResult<()> {
         let root = self.root;
-        let bin = crate::trash::discards_go_to_trash();
+        let bin = self.bin;
         let mut looked: HashSet<&str> = HashSet::new();
         for (file, _) in files {
             for (at, _) in file.match_indices('/') {
@@ -8115,12 +8117,24 @@ impl Guard<'_> {
         }
         if bin {
             let differing = differing_from_versions(root, files)?;
+            self.compared = true;
             self.lost.extend(differing.iter().cloned());
             self.to_bin.extend(differing);
         }
         self.to_bin.sort();
         self.to_bin.dedup();
         Ok(())
+    }
+
+    /// Whether `path`, the one file of [`Guard::plan_conflict_files`], holds the version of `mode` it was
+    /// planned with already, and staging it is enough (review before 0.32.0, minor 4: *Keep modified
+    /// version* ran three processes): a regular file the plan compared (`differing_from_versions`) and
+    /// left out of the bin, its mode too. Never one that was not compared, as with the bin off.
+    fn holds_the_version(&self, path: &str, mode: &str) -> bool {
+        self.compared
+            && self.to_bin.is_empty()
+            && std::fs::symlink_metadata(Path::new(self.root).join(path))
+                .is_ok_and(|meta| meta.is_file() && mode == regular_file_mode(&meta))
     }
 
     /// What the bin took ([`Guard::bin_planned`]), as named: a folder ends in `/`.
@@ -8272,6 +8286,67 @@ mod tests {
             bin_refused(root, &files, &inside, "Nothing was discarded", "denied").to_string();
         assert!(said.contains("every file is as it was"), "{said}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The bin turned on between the plan of a conflict's side and the step that stages it: the file, never
+    /// compared with the side chosen, passed for it, and the other side was staged as the resolution
+    /// (found by a test that failed beside one that turns the bin on, 02/01/2027).
+    #[test]
+    fn conflict_use_side__a_file_not_compared_is_not_the_side_chosen() {
+        let dir = std::env::temp_dir().join(format!("ctrlgit_bin_twice_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_str().unwrap();
+        git_exec(root, &["init", "-q", "-b", "main"]).unwrap();
+        git_exec(root, &["config", "core.autocrlf", "false"]).unwrap();
+        let id_of = |text: &str| {
+            std::fs::write(dir.join("f.sh"), text).unwrap();
+            let id = git_exec(root, &["hash-object", "-w", "f.sh"]).unwrap();
+            id.trim().to_string()
+        };
+        let theirs = ("100644".to_string(), id_of("theirs\n"));
+        let plan = |chosen: &(String, String)| {
+            let mut guard = super::Guard::new(root);
+            let files = [("f.sh".to_string(), vec![chosen.clone()])];
+            guard
+                .plan_conflict_files(&files, true, "Nothing was changed")
+                .unwrap();
+            guard
+        };
+        let on = |check: &dyn Fn() -> bool| crate::trash::with_the_bin_as_asked(true, check);
+
+        // Planned with the bin off, `f.sh` holding the other side.
+        let ours = ("100644".to_string(), id_of("ours\n"));
+        let guard = plan(&theirs);
+        assert!(!guard.holds_the_version("f.sh", "100644"));
+        assert!(!on(&|| guard.holds_the_version("f.sh", "100644")));
+
+        // Compared: the other side is not the one chosen, its own side is, and the mode counts.
+        assert!(!on(&|| plan(&theirs).holds_the_version("f.sh", "100644")));
+        assert!(on(&|| plan(&ours).holds_the_version("f.sh", "100644")));
+        assert!(!on(&|| plan(&ours).holds_the_version("f.sh", "100755")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An action of the guard reads once whether the bin is on, as it begins ([`super::Guard`]'s `bin`): a
+    /// second read may be another answer.
+    #[test]
+    fn the_guard_reads_the_bins_setting_once() {
+        let source = include_str!("working_tree_guard.rs");
+        let code = source.split("#[cfg(test)]").next().unwrap();
+        let reads: Vec<&str> = code
+            .lines()
+            .filter(|line| line.contains("discards_go_to_trash()"))
+            .map(str::trim)
+            .collect();
+        assert_eq!(
+            reads,
+            [
+                "bin: crate::trash::discards_go_to_trash(),",
+                // Only the words of a refusal.
+                "let then = if crate::trash::discards_go_to_trash() {",
+            ]
+        );
     }
 
     /// Once the bin took a discard's files, *Cancel* no longer stops the rest of it: the

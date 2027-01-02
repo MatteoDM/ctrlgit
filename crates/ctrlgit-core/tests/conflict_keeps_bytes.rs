@@ -194,10 +194,12 @@ fn conflict_save__overwrite_keeps_the_permission_and_the_line_breaks() {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        ctrlgit_core::trash::set_discard_to_trash(bin);
-        let auto = LineEnding::Auto;
-        ops::save_conflict_over_changed_file(repo.root(), "f.sh", "one\ntyped\n", auto).unwrap();
-        ctrlgit_core::trash::set_discard_to_trash(false);
+        // On this thread alone: the setting is the whole process's, the other tests' too.
+        ctrlgit_core::trash::with_the_bin_as_asked(bin, || {
+            let auto = LineEnding::Auto;
+            ops::save_conflict_over_changed_file(repo.root(), "f.sh", "one\ntyped\n", auto)
+                .unwrap();
+        });
         assert_eq!(
             std::fs::read(&file).unwrap(),
             b"one\r\ntyped\r\n",

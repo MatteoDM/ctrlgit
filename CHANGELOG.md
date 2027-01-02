@@ -46,6 +46,8 @@ and stops if the section is missing.
 - A message put aside with `↑` comes back with `↓` also after a visit to another tab.
 - A commit message over 64 KB emptied the previous messages of its repository.
 - `Ctrl+Q` closed CtrlGit while you were typing in a field, or under a dialog.
+- *Use current version* and *Use incoming version* could stage the file as it was, the other side, if *Move discarded files to the Trash* was
+  turned on in the same instant.
 - **Commits left on no branch are said.** When a checkout, *Undo*, a step or the end of a bisect, *Update Submodule* or a pull leaves
   commits that no branch, tag or stash has, the status bar says how many, which is the last, and that the Reflog has them. They were gone
   from the graph with no word. Nothing is said of commits somebody else made.
