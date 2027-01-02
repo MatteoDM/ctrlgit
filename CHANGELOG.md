@@ -47,6 +47,13 @@ and stops if the section is missing.
   apart a Git repository among them.
 - The Git Console counts as a warning what git starts with *Warning:*, as the one of a checkout that leaves commits.
 
+### Security
+- **On Linux, `zbus` and `zvariant` are updated for their RustSec advisories** (RUSTSEC-2026-0740, RUSTSEC-2026-0741
+  and RUSTSEC-2026-0752). CtrlGit reaches the system's keyring and the screen readers through them: one invalid message
+  from another program could cut it off from either, and, while the desktop's accessibility is on (as a screen reader
+  turns it on), one large message could make CtrlGit use up the memory. The third, a deadlock, needs a program whose
+  answer to a call adds, removes or looks up objects: none of CtrlGit's does.
+
 ## [0.37.0] - 2027-01-01
 
 What you will notice most:
