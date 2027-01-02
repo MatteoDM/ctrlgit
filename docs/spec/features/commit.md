@@ -436,8 +436,8 @@ after it are written again with the same files, author and date.
   `rebase-merge/amend` against `git rev-parse HEAD`, and when they differ, after an amend at the stop, `git show -s
   --format='p %P' HEAD <amend>`: the same parents), on the thread of the click; for an older commit, on a thread, `git rev-list --count <hash>..HEAD` and
   `git branch -r --contains <hash>`.
-- **Plan**: last commit: `git commit --amend --only --cleanup=whitespace -F -` (the message on standard input, a long
-  one in a file as in `commit.create`; what
+- **Plan**: last commit: `git commit --amend --only --cleanup=whitespace -F -` (the message on standard input, one
+  over 4,096 bytes, more than the smallest pipe holds, in a file as in `commit.create`; what
   is staged stays staged). Older: `git rev-list --topo-order --reverse --ancestry-path <hash>..HEAD`, `git cat-file
   --batch`, `git hash-object -w -t commit --no-filters --stdin-paths`, `git update-ref -m "reword: <subject>"
   refs/heads/<branch> <new> <old>`; signatures of the rewritten commits are dropped. `git config --get

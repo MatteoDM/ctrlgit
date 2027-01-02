@@ -394,8 +394,9 @@ const DELETIONS: &[(&str, usize, &str)] = &[
     ("ctrlgit-core/ssh/known_hosts.rs", 1, "a copy of its own"),
     (
         "ctrlgit-core/whole_files.rs",
-        6,
-        "copies of its own, and a new file that could not be written whole",
+        7,
+        "copies of its own, a new file that could not be written whole, and the file a long commit message \
+         was given to git in, once git has ended",
     ),
 ];
 

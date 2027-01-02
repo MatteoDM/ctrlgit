@@ -153,7 +153,7 @@ palette, only where it was refused.
     replayed commits' hooks still run;
   - a pull: the same pull with every hook off (`git pull --no-verify` would still run `pre-rebase`);
   - the last commit's reword: `git commit --amend --only --cleanup=whitespace -F -` with every hook off, with the
-    message typed (shown in the note).
+    message typed (shown in the note; over 4,096 bytes in a file, as in `commit.reword`).
 - **Thread**: *background*: the push and the async actions as git actions, the reword on the job queue.
 - **Danger**: None beyond the action's own: a force push was confirmed when first asked and runs again with the same
   flag; the hooks stay in the repository.
@@ -201,7 +201,8 @@ Commits again the message a hook refused, this once with `git commit --no-verify
 - **Entry points**: **Commit without hooks** in the note above the commit button.
 - **Commands**: none (see **Differs**).
 - **Offered when**: the last commit of this repository was refused by a hook (`commit_hook_stop`).
-- **Plan**: `git commit --cleanup=whitespace -m <message> --no-verify` with the box's `--amend`, `--signoff`, `-S` /
+- **Plan**: `git commit --cleanup=whitespace -m <message> --no-verify` (a message over 10,000 bytes in a file, as in
+  `commit.create`) with the box's `--amend`, `--signoff`, `-S` /
   `--no-gpg-sign`; when a hook `--no-verify` leaves running refused it (`prepare-commit-msg`), with every hook off
   too.
 - **Thread**: *background*, the repository's job queue.

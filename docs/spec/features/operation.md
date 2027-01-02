@@ -201,8 +201,8 @@ message typed in the panel.
   trusts (`repo.trust`). The list is read in process; no git is started for it, but one `git config --list` when a merge
   strategy that is not git's own is in use. A list that changed since the question is asked about again. The opening of the repository asks
   nothing about them.
-- **Plan**: a merge: `git commit --cleanup=whitespace -F -` with the typed message on standard input (a long one in a file,
-  as in `commit.create`), or `git commit
+- **Plan**: a merge: `git commit --cleanup=whitespace -F -` with the typed message on standard input (one over 4,096
+  bytes in a file, as in `commit.create`), or `git commit
   --no-edit` (git's `MERGE_MSG`) without one. A rebase or drop: the typed message written to `rebase-merge/message`,
   then `git rebase --continue` (`GIT_EDITOR=true`); at an `edit` stop with nothing staged, where git's continue reads
   no message, a message other than the commit's (read with `git log -1 --encoding=UTF-8 --format=%B HEAD`, and without

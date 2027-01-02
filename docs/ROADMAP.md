@@ -715,9 +715,13 @@ un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la
     l'impostazione spenta mentre il lavoro aspetta in coda, quel cambiamento è coperto senza una copia. **Fatto quando** la tiene (`with_the_bin_as_asked`). **S**;
   - *Use current* o *incoming version* di un file che manca dal disco: se un altro programma lo crea negli stessi microsecondi in cui parte l'azione, passa per il lato
     scelto (trovato rileggendo la correzione del Cestino letto due volte, 02/01/2027). **Fatto quando** vale solo per un file che c'era al confronto. **S**;
-  - il messaggio di un tag, di uno stash, di uno *squash* e del primo commit di un repository creato da CtrlGit va ancora a git sulla riga di comando: oltre circa 32 000
-    caratteri su Windows (128 KB su Linux) è rifiutato, come lo era quello del riquadro del commit fino al 02/01/2027; così anche la prima riga
-    di un *reword* di un commit più vecchio (`update-ref -m`). **Fatto quando** passano da un file, come quello (`whole_files::MessageFile`). **S**;
+  - il messaggio di un tag, di uno *squash* e del primo commit di un repository creato da CtrlGit, quello di uno stash e la prima riga di un *reword* di un commit più
+    vecchio vanno ancora a git sulla riga di comando: oltre circa 32 000 caratteri su Windows (128 KB su Linux) sono rifiutati, come lo era il messaggio del riquadro del
+    commit fino al 02/01/2027. **Fatto quando** i primi tre passano da un file (`whole_files::MessageFile`), e per gli altri due, che in git non hanno `-F`, uno stash
+    troppo lungo è rifiutato prima di partire con il limite detto e la riga del reflog del *reword* è accorciata. **S**;
+  - un messaggio oltre 10 000 byte è in un file della cartella Git (`ctrlgit-message-<pid>-<n>`) mentre git fa il commit. Se CtrlGit si chiude in quel momento il file resta,
+    nessuno lo toglie, e se poi un hook rifiuta è l'unica copia di un messaggio oltre 64 KB, mentre la domanda alla chiusura dice che è perso. **Fatto quando**
+    all'apertura del repository un file lasciato così è nominato se il suo messaggio non è in un commit, e tolto se c'è. **S**;
 - [ ] **I resti della fase 11 del piano per radici** (0.37, trovati lavorando il 29/12/2026, nessuno corretto):
   - la domanda *Trust This Repository?* può dire solo «settings (could not be read)», senza il perché: è una lettura a parte, prima
     che il repository si apra. Così anche con `.git/HEAD` vuoto: si ferma a quella domanda, senza la nota sopra il grafo. **Fatto quando**

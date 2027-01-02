@@ -4,7 +4,7 @@
 use super::working_tree_guard::{Clean, Conflicts, Guard, Restore, Tracked, is_a_repository};
 use super::working_tree_preview::{KeptPath, KeptWhy, WorkingTreePreview};
 use super::*;
-use crate::whole_files::MessageFile;
+use crate::whole_files::{LONGEST_ON_A_COMMAND_LINE, LONGEST_ON_STANDARD_INPUT, MessageFile};
 
 pub(crate) use super::working_tree_guard::{discard_changes_in, untracked_pathspecs};
 
@@ -1769,7 +1769,7 @@ fn commit_with(
         // git takes a branch that is lost for one with no commit yet, and makes a first commit of it all.
         commit_checked_out(root, "Nothing was committed")?;
     }
-    let long = MessageFile::of_a_long_one(root, message)?;
+    let long = MessageFile::of_a_long_one(root, message, LONGEST_ON_A_COMMAND_LINE)?;
     let (given, what) = match &long {
         Some(file) => ("-F", file.name()),
         None => ("-m", message),
@@ -1798,7 +1798,7 @@ pub(super) fn commit_with_the_message(
     args: Vec<&str>,
     message: &str,
 ) -> AppResult<String> {
-    let long = MessageFile::of_a_long_one(root, message)?;
+    let long = MessageFile::of_a_long_one(root, message, LONGEST_ON_STANDARD_INPUT)?;
     let mut args = args;
     match &long {
         Some(file) => {

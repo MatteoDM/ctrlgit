@@ -196,13 +196,16 @@ fn same_disk(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The longest message given to git by itself, in bytes: on a command line, which Windows cuts at 32 767
-/// characters (a quote takes two), or on standard input, where git reads it only once `pre-commit` has
-/// ended. What does not fit in the pipe waits in CtrlGit until then: closed meanwhile, git took the
-/// piece it had for the message and committed it.
-const LONGEST_MESSAGE_BY_ITSELF: usize = 10_000;
+/// The longest message given to git on a command line, in bytes: Windows cuts one at 32 767 characters, and
+/// a quote takes two.
+pub(crate) const LONGEST_ON_A_COMMAND_LINE: usize = 10_000;
 
-/// A commit message too long for that, whole in a file of the Git directory before git starts
+/// The longest message given to git on standard input, in bytes: what the smallest pipe holds. git reads
+/// it only once `pre-commit` has ended, and what does not fit waits in CtrlGit until then: closed
+/// meanwhile, git took the piece it had for the message and committed it.
+pub(crate) const LONGEST_ON_STANDARD_INPUT: usize = 4_096;
+
+/// A commit message too long for its way to git, whole in a file of the Git directory before git starts
 /// (`git commit -F <file>`). Deleted when dropped; a CtrlGit closed meanwhile leaves it, for the git
 /// still running.
 pub(crate) struct MessageFile {
@@ -212,20 +215,32 @@ pub(crate) struct MessageFile {
 }
 
 impl MessageFile {
-    /// `None` for a message that goes by itself.
-    pub(crate) fn of_a_long_one(root: &str, message: &str) -> io::Result<Option<Self>> {
-        if message.len() <= LONGEST_MESSAGE_BY_ITSELF {
+    /// `None` for a message of `longest` bytes at most: it goes by itself.
+    pub(crate) fn of_a_long_one(
+        root: &str,
+        message: &str,
+        longest: usize,
+    ) -> io::Result<Option<Self>> {
+        if message.len() <= longest {
             return Ok(None);
         }
         let dirs = crate::git::gitdir::resolve_git_dirs(Path::new(root))
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no Git directory"))?;
         // Whole, and not in the form Windows gives (`\\?\C:\…`): git does not open that one.
-        let path = crate::git::discover::canonical_path(&dirs.git_dir)?.join(format!(
-            "ctrlgit-message-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let mut file = private().open(&path)?;
+        let git_dir = crate::git::discover::canonical_path(&dirs.git_dir)?;
+        let (path, mut file) = loop {
+            let path = git_dir.join(format!(
+                "ctrlgit-message-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match private().open(&path) {
+                Ok(file) => break (path, file),
+                // Left by a CtrlGit that had the same number of process.
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        };
         let name = path.to_string_lossy().into_owned();
         let message_file = Self { path, name };
         file.write_all(message.as_bytes())?;
@@ -370,4 +385,46 @@ fn take_the_place(beside: &Path, target: &Path) -> io::Result<()> {
     }
     let _ = std::fs::remove_file(beside);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file left by a CtrlGit that had the same process number is passed over, and stays.
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn commit_create__a_message_file_left_by_another_ctrlgit_stops_nothing() {
+        let root = std::env::temp_dir().join(format!(
+            "ctrlgit_message_left_{}_{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let git_dir = root.join(".git");
+        std::fs::create_dir_all(&git_dir).unwrap();
+        let next = NEXT.load(Ordering::Relaxed);
+        let left = |n: usize| git_dir.join(format!("ctrlgit-message-{}-{n}", std::process::id()));
+        for n in next..next + 100 {
+            std::fs::write(left(n), "left").unwrap();
+        }
+        let message = "m".repeat(LONGEST_ON_STANDARD_INPUT + 1);
+        let root_text = root.to_str().unwrap();
+        let file = MessageFile::of_a_long_one(root_text, &message, LONGEST_ON_STANDARD_INPUT)
+            .expect("the next number")
+            .expect("a long one");
+        assert_eq!(std::fs::read_to_string(file.name()).unwrap(), message);
+        let name = PathBuf::from(file.name());
+        drop(file);
+        assert!(!name.exists());
+        for n in next..next + 100 {
+            assert_eq!(std::fs::read_to_string(left(n)).unwrap(), "left");
+        }
+        let short = &message[1..];
+        assert!(
+            MessageFile::of_a_long_one(root_text, short, LONGEST_ON_STANDARD_INPUT)
+                .unwrap()
+                .is_none()
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

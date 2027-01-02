@@ -459,6 +459,16 @@ fn commit_create__a_long_message_is_whole_in_a_file_while_the_hooks_run() {
     assert_eq!((last(), whole()), (long("long"), Some(long("long"))));
     assert_eq!(told(), "message\n");
 
+    // What a small pipe may not hold: on standard input, a file already; on a command line, not yet.
+    let middling = |subject: &str| format!("{subject}\n\n{}", "m".repeat(5_000));
+    commit_changes(root(&repo), &middling("amended"), true).expect("amend");
+    assert_eq!((last(), whole()), (middling("amended"), None));
+    reword_commit(root(&repo), "HEAD", &middling("reworded")).expect("reword");
+    assert_eq!(
+        (last(), whole()),
+        (middling("reworded"), Some(middling("reworded")))
+    );
+
     reword_commit(root(&repo), "HEAD", &long("reworded")).expect("reword");
     assert_eq!(
         (last(), whole()),
@@ -472,9 +482,12 @@ fn commit_create__a_long_message_is_whole_in_a_file_while_the_hooks_run() {
     merge(root(&repo), "long-side").expect_err("a conflict");
     fs::write(repo.join("long.txt"), "both").unwrap();
     git(&repo, &["add", "long.txt"]);
-    ctrlgit_core::ops::continue_operation(root(&repo), "merge", Some(&long("merged")))
+    ctrlgit_core::ops::continue_operation(root(&repo), "merge", Some(&middling("merged")))
         .expect("merge");
-    assert_eq!((last(), whole()), (long("merged"), Some(long("merged"))));
+    assert_eq!(
+        (last(), whole()),
+        (middling("merged"), Some(middling("merged")))
+    );
     assert!(files().is_empty(), "{:?}", files());
 
     hook(&repo, "pre-commit", 1);
