@@ -216,15 +216,20 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   rebase in progress (`operation.*`). Failure *<label> failed: <message>*, with `hooks.retry-without-hooks` when a hook
   stopped it. When the branch moved and the submodules were then not fetched, or not updated, their remote out of reach
   or *Cancel*: *Pulled. The submodules were not fetched: <message>*, *Pulled. The submodules were not updated:
-  <message>*, never *failed* or *cancelled* (*Already up to date.* in place of *Pulled.* when nothing was new).
-  A pull that fails or is cancelled before it began (a file another program holds open, a filter that fails) with your
-  changes set aside by git: `git merge --quit`, or `git rebase --quit` for a rebase that never began, then the stash is
-  applied when the tracked files are as the last commit has them. Said first: *<label> failed: Your uncommitted changes
-  are back in the files.*, with the new files git had already written named (they stop the next pull), or *… Your
-  uncommitted changes are in the stash (its 'autostash' entry): discard what is left in the files, then apply it to have
-  them back.*; after a cancel, *<label> cancelled. Your uncommitted changes are back in the files.* Cancelled once the
-  branch had moved, in a `post-merge` hook: *Pulled, but Git was stopped before its end, as it ran a hook or put your
-  changes back.*
+  <message>*, never *failed* or *cancelled* (*Already up to date.* in place of *Pulled.* when nothing was new). A pull
+  that fails or is cancelled before it began (a file another program holds open, a filter that fails) with your changes
+  set aside by git: `git merge --quit`, or `git rebase --quit` for a rebase that never began, then the stash is applied
+  when the tracked files are as the last commit has them. Said first: *<label> failed: Your uncommitted changes are
+  back in the files.*, with the new files git had already written named (they stop the next pull), or *… Your
+  uncommitted changes are in the stash (its 'autostash' entry): discard what is left in the files, then apply it to
+  have them back.*; after a cancel, *<label> cancelled. Your uncommitted changes are back in the files.* Cancelled once
+  the branch had moved, in a `post-merge` hook: *Pulled, but Git was stopped before its end, as it ran a hook or put
+  your changes back.* A pull that rebases and leaves out commits the remote branch was rewritten without (`git rebase`
+  takes them for the remote's to drop): *… 1 commit no longer in the branch (<hash> <subject>): 'origin/main' was
+  rewritten without it, and the Reflog still has it.* Said too when a fetch before the pull brought the rewritten
+  branch, for another branch than the upstream, and for an upstream of this repository. Not said: one whose author's
+  date and subject a new commit of the branch has (the remote changed it: a file taken out of it goes with no word), and
+  a remote with no `remote.<name>.fetch` for that branch.
 - **Refuses**: the branch checked out can't be read: *Nothing was pulled: branch 'main' can't be read, …*, before the fetch
   (as `merge.into-current`); palette: "This repository has no remote", "HEAD is not on a branch", "Finish or abort the operation in
   progress first". Core, with changes an earlier pull or merge left aside (`stash.autostash-left`), which git up to 2.43
@@ -240,7 +245,8 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   `ctrlgit.fetch.autoPrune`.
 - **Uses**: `conflict.resolve`, `operation.continue-operation`, `operation.abort`, `hooks.retry-without-hooks`,
   `stash.autostash-left`.
-- **Tested by**: `crates/ctrlgit-core/tests/unread_parts.rs::merge_into_current__a_damaged_branch_is_refused_before_git_writes`,
+- **Tested by**: `crates/ctrlgit-core/tests/left_behind.rs::sync_pull__a_rebase_that_drops_a_published_commit_says_it`,
+  `crates/ctrlgit-core/tests/unread_parts.rs::merge_into_current__a_damaged_branch_is_refused_before_git_writes`,
   `crates/ctrlgit-core/tests/fetch_keeps_what_is_only_here.rs::sync_fetch__sync_pull__a_branch_in_the_place_of_one_deleted_stops_nothing`,
   `crates/ctrlgit-core/tests/hidden_autostash.rs::sync_pull__stopped_midway_puts_the_changes_back`,
   `hidden_autostash.rs::sync_pull__stopped_midway_with_a_file_in_use_puts_them_in_the_stash_list`,

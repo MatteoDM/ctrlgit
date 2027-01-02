@@ -243,7 +243,7 @@ fn branch_delete__e2e_the_forced_question_says_which_commits_nothing_else_names(
             };
             ask(&mut d, "old");
             assert!(
-                d.has("The commits of 'old' are also in 'main': only the branch's name goes."),
+                d.has("The commits of 'old' are also in 'main': the branch's name goes, with its upstream, its description and its reflog."),
                 "{:?}",
                 d.visible_labels()
             );
@@ -254,7 +254,7 @@ fn branch_delete__e2e_the_forced_question_says_which_commits_nothing_else_names(
             git(&repo, &["tag", "topic", "topic"]);
             ask(&mut d, "topic");
             assert!(
-                d.has("The commits of 'topic' are also in other branches or tags: only the branch's name goes."),
+                d.has("The commits of 'topic' are also in other branches or tags: the branch's name goes, with its upstream, its description and its reflog."),
                 "{:?}",
                 d.visible_labels()
             );
@@ -315,7 +315,7 @@ fn branch_delete__e2e_the_forced_question_says_which_commits_nothing_else_names(
             d.settle();
             assert_eq!(
                 d.app.status_message.as_ref().map(|(said, _)| said.as_str()),
-                Some(format!("Force-deleted branch 'topic' (it was at {short})").as_str())
+                Some(format!("Force-deleted branch 'topic' (it was at {})", &short[..7]).as_str())
             );
         }
     );
@@ -334,7 +334,7 @@ fn branch_delete__e2e_the_button_of_the_forced_question_does_not_move_once_it_is
             let (answer, read) = crossbeam_channel::bounded(1);
             d.app.prompt_modal = Some(PromptModal::DeleteBranchConfirm {
                 name: "topic".into(),
-                commits: crate::app::prompt_modal::BranchCommitsRead::answered_by(read),
+                commits: crate::app::question_read::BranchCommitsRead::answered_by(read),
             });
             d.settle();
             let button = |d: &Driver| d.target("Force Delete (-D)").expect("the button");
@@ -1056,6 +1056,7 @@ fn fd_long_name_dialogs_at_the_narrowest_window() {
                 PromptModal::RemoveRemoteConfirm {
                     name: "github-mycompany-platform-team-fork-of-the-authentication-service"
                         .into(),
+                    left: crate::app::question_read::LeftRead::read(Default::default()),
                 },
             ),
         ];

@@ -361,7 +361,7 @@ pub fn branch_from_picked_stash(
     root: &str,
     branch_name: &str,
     stash: &PickedStash,
-) -> AppResult<()> {
+) -> AppResult<Option<String>> {
     stash_branch(
         root,
         branch_name,
@@ -1499,7 +1499,9 @@ pub fn stash_store(root: &str, commit: &str, message: &str) -> AppResult<()> {
 /// `HEAD` has a submodule and that commit a file at its path), refused first as every checkout
 /// of CtrlGit's is (review of the 0.34, I5), nor while an operation is stopped
 /// ([`refuse_checkout_during_operation`]).
-pub fn stash_branch(root: &str, branch_name: &str, ref_name: &str) -> AppResult<()> {
+///
+/// Returns what that checkout left on no branch, to say, as git warns of it.
+pub fn stash_branch(root: &str, branch_name: &str, ref_name: &str) -> AppResult<Option<String>> {
     not_an_option(branch_name, "branch name")?;
     not_an_option(ref_name, "stash")?;
     refuse_checkout_during_operation(root)?;
@@ -1509,8 +1511,9 @@ pub fn stash_branch(root: &str, branch_name: &str, ref_name: &str) -> AppResult<
         false,
     )?;
     super::letter_case::refuse_taken_in_another_case(root, "refs/heads/", branch_name, None)?;
-    git_exec(root, &["stash", "branch", branch_name, ref_name])?;
-    Ok(())
+    let args = ["stash", "branch", branch_name, ref_name];
+    let (_, stderr) = crate::git::exec::git_exec_env_with_stderr(root, &args, &[])?;
+    Ok(super::by_a_checkout(root, &stderr))
 }
 
 pub fn stash_clear(root: &str) -> AppResult<()> {

@@ -490,8 +490,7 @@ impl CtrlGitApp {
                 (Err(message), Some(JobFollowUp::DeleteBranch { name }))
                     if message.contains("not fully merged") =>
                 {
-                    let commits =
-                        prompt_modal::BranchCommitsRead::start(&self.repaint, &root, &name);
+                    let commits = question_read::commits_of_a_branch(&self.repaint, &root, &name);
                     self.offer_modal(
                         root.clone(),
                         PromptModal::DeleteBranchConfirm { name, commits },

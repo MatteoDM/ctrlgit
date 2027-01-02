@@ -251,10 +251,30 @@ fn parse_verify_tag_output(output: &str) -> (Option<String>, Option<String>) {
     (signer, key)
 }
 
-pub fn delete_tag(root: &str, name: &str) -> AppResult<()> {
+/// `word` as a shell reads it whole: in single quotes when it has a character that means
+/// something there (`#12-fix` starts a comment, `fix(ui)` is a syntax error, `v1;rm` is two commands: git
+/// takes them all, and a name comes from whoever made it).
+pub fn shell_word(word: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/._-+@%=,:".contains(c);
+    if word.chars().all(plain) {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// Deletes the tag `name` here and says what brings it back, with its message and its signature: the id git
+/// prints is the tag's own.
+pub fn delete_tag(root: &str, name: &str) -> AppResult<String> {
     not_an_option(name, "tag name")?;
-    git_exec(root, &["tag", "-d", name])?;
-    Ok(())
+    let out = git_exec(root, &["tag", "-d", name])?;
+    Ok(match super::branch::was_at(&out) {
+        Some(was) => format!(
+            "Deleted tag '{name}' (git tag {} {was} brings it back)",
+            shell_word(name)
+        ),
+        None => format!("Deleted tag '{name}'"),
+    })
 }
 
 /// Pushes tag `name` to [`tag_remote`]; returns that remote.

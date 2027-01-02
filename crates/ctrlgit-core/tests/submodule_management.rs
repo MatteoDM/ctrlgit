@@ -1208,6 +1208,7 @@ fn a_worktree_goes_with_its_branch_and_its_remote_branch_only_when_merged() {
         false,
         Some("merged"),
         Some(("origin", "merged")),
+        None,
     )
     .expect("remove all");
     assert!(done.contains("origin/merged"), "{done}");
@@ -1236,6 +1237,7 @@ fn a_worktree_goes_with_its_branch_and_its_remote_branch_only_when_merged() {
         false,
         Some("pushed"),
         Some(("origin", "pushed")),
+        None,
     )
     .unwrap_err()
     .to_string();
@@ -1256,9 +1258,10 @@ fn a_worktree_goes_with_its_branch_and_its_remote_branch_only_when_merged() {
     worktree_add(root(&repo), root(&topic), "main", Some("topic")).expect("add");
     configure(&topic);
     commit_file(&topic, "t.txt", "t\n", "topic work");
-    let err = remove_worktree_and_branch(root(&repo), root(&topic), false, Some("topic"), None)
-        .unwrap_err()
-        .to_string();
+    let err =
+        remove_worktree_and_branch(root(&repo), root(&topic), false, Some("topic"), None, None)
+            .unwrap_err()
+            .to_string();
     assert!(err.contains("Could not delete branch 'topic'"), "{err}");
     assert!(!topic.exists());
     assert!(!git(&repo, &["branch", "--list", "topic"]).trim().is_empty());
@@ -1268,11 +1271,13 @@ fn a_worktree_goes_with_its_branch_and_its_remote_branch_only_when_merged() {
     worktree_add(root(&repo), root(&busy), "main", Some("busy")).expect("add");
     std::fs::write(busy.join("a.txt"), "changed\n").unwrap();
     assert!(
-        remove_worktree_and_branch(root(&repo), root(&busy), false, Some("busy"), None).is_err()
+        remove_worktree_and_branch(root(&repo), root(&busy), false, Some("busy"), None, None)
+            .is_err()
     );
     assert!(busy.exists());
     assert!(!git(&repo, &["branch", "--list", "busy"]).trim().is_empty());
-    remove_worktree_and_branch(root(&repo), root(&busy), true, Some("busy"), None).expect("forced");
+    remove_worktree_and_branch(root(&repo), root(&busy), true, Some("busy"), None, None)
+        .expect("forced");
     assert!(!busy.exists());
 }
 
@@ -1325,6 +1330,7 @@ fn a_remote_branch_with_commits_of_its_own_is_never_deleted_with_the_worktree() 
             false,
             Some(branch),
             Some(("origin", branch)),
+            None,
         )
         .unwrap_err()
         .to_string();
@@ -3532,8 +3538,9 @@ fn deleting_a_submodule_counts_its_ignored_and_assume_unchanged_files() {
         SubmoduleWorkLost {
             changed: 0,
             untracked: 0,
-            ignored: 2,
-            assumed: 2,
+            // The files first: a `.env` is the user's, a build's folder is not.
+            ignored: vec!["run.log".into(), "build/".into()],
+            assumed: vec!["m.txt".into(), "inner/i.txt".into()],
             ..Default::default()
         }
     );
@@ -3808,7 +3815,7 @@ fn an_update_never_checks_a_submodule_out_over_files_in_its_folder() {
         );
         assert!(!f.sub().join(".git").exists(), "not checked out");
     };
-    let refused = |what: &str, done: ctrlgit_core::AppResult<()>| {
+    let refused = |what: &str, done: ctrlgit_core::AppResult<Option<String>>| {
         let Err(ctrlgit_core::AppError::Refused(why)) = &done else {
             panic!("{what}: {done:?}");
         };
@@ -4073,4 +4080,104 @@ fn changes_stage__a_clone_where_a_committed_file_was_is_asked_about_as_a_nested_
             "a link is no repository staged as a commit"
         );
     }
+}
+
+/// SUBMODULE-4: a worktree linked to the submodule has its index, its `HEAD` and its commits in the clone.
+/// And what only the clone has is counted for the question: it said *commits found only there are lost*,
+/// whether there were some or not.
+#[test]
+#[allow(non_snake_case)]
+fn submodule_delete__refuses_the_clone_of_a_linked_worktree_and_names_what_only_it_has() {
+    let f = Fixture::new("clone_linked");
+    let parent = root(&f.parent);
+    let loss = || {
+        let found = ctrlgit_core::ops::submodule_clone_to_delete(parent, "deps/lib", "deps/lib");
+        let dir = found.expect("read").expect("a clone").dir;
+        ctrlgit_core::ops::submodule_clone_loss(&dir, "deps/lib").expect("read")
+    };
+    let (unsent, linked) = loss();
+    assert_eq!(
+        (unsent.what().as_str(), linked.len()),
+        ("", 0),
+        "nothing of its own"
+    );
+
+    let other = f.area.0.join("linked");
+    git(
+        &f.sub(),
+        &["worktree", "add", "-q", "-b", "feature", root(&other)],
+    );
+    commit_file(&other, "f.txt", "f\n", "feature work");
+    std::fs::write(f.sub().join("lib.txt"), "stashed\n").unwrap();
+    git(&f.sub(), &["stash", "push", "-q", "-m", "mine"]);
+    let (unsent, linked) = loss();
+    assert_eq!(linked.len(), 1);
+    let what = unsent.what();
+    assert!(
+        what.starts_with("1 commit on none of its remotes ("),
+        "{what}"
+    );
+    assert!(what.ends_with("feature work) and 1 stash"), "{what}");
+
+    // Not checked out either, its commands send all of it: in its empty folder git is in the parent's.
+    git(&f.parent, &["submodule", "deinit", "-f", "deps/lib"]);
+    std::fs::remove_dir(f.sub()).unwrap();
+    let (unsent, _) = loss();
+    for command in &unsent.to_keep {
+        let args: Vec<&str> = command.split(' ').skip(1).collect();
+        git(&unsent.folder, &args);
+    }
+    assert_eq!(loss().0.what(), "");
+    git(&f.parent, &["submodule", "update", "--init", "-q"]);
+
+    let why = delete_submodule(parent, "deps/lib", "deps/lib", true)
+        .expect_err("refused")
+        .to_string();
+    assert!(why.contains("was not deleted: the worktree at"), "{why}");
+    assert!(f.sub().join("lib.txt").exists(), "nothing was touched");
+    git(&other, &["status", "--short"]);
+    // Without the clone the submodule goes, and the worktree stays whole.
+    delete_submodule(parent, "deps/lib", "deps/lib", false).expect("deleted");
+    git(&other, &["status", "--short"]);
+}
+
+/// SUBMODULE-10: a renamed section of `.gitmodules` finds the clone another submodule of that name left.
+#[test]
+#[allow(non_snake_case)]
+fn submodule_delete__never_offers_the_clone_another_submodule_left() {
+    let f = Fixture::new("clone_of_another");
+    let parent = root(&f.parent);
+    let path = f.parent.join(".gitmodules");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("\"deps/lib\"", "\"new\"")).unwrap();
+    git(&f.parent, &["commit", "-qam", "rename the section"]);
+    let left = f.parent.join(".git/modules/new");
+    git(
+        &f.parent,
+        &["clone", "-q", "--bare", root(&f.source), root(&left)],
+    );
+    let why = ctrlgit_core::ops::submodule_clone_to_delete(parent, "deps/lib", "new")
+        .expect_err("not its own")
+        .to_string();
+    assert!(why.contains("is another submodule's"), "{why}");
+    delete_submodule(parent, "deps/lib", "new", true).expect_err("nothing is deleted");
+    assert!(left.exists() && f.sub().join("lib.txt").exists());
+}
+
+/// SUBMODULE-9: counted as *1 ignored folder*, a repository there went with its history.
+#[test]
+#[allow(non_snake_case)]
+fn submodule_deinit__names_a_repository_in_an_ignored_folder() {
+    let f = Fixture::new("ignored_repository");
+    let exclude = f.parent.join(".git/modules/deps/lib/info/exclude");
+    std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    std::fs::write(&exclude, "vendor/\n.env\n").unwrap();
+    std::fs::write(f.sub().join(".env"), "SECRET\n").unwrap();
+    let nested = f.sub().join("vendor/tool");
+    std::fs::create_dir_all(&nested).unwrap();
+    git(&nested, &["init", "-q"]);
+    let lost = submodule_uncommitted(root(&f.parent), "deps/lib").unwrap();
+    assert_eq!(lost.ignored, [".env", "vendor/"]);
+    assert_eq!(lost.ignored_repositories, ["vendor/tool/"]);
+    assert!(!lost.not_all_looked_at);
 }

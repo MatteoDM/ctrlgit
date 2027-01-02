@@ -9,14 +9,14 @@ use crate::modals::command_palette::{PaletteCommand, PaletteMode, PickKind};
 /// A library with two commits on `main` and a parent recording its first one at `deps/lib`,
 /// with a change in the parent's working tree (the driver waits for one). Local submodules are
 /// allowed for every git of the test (its `HOME` is the area).
-struct Fixture {
+pub(super) struct Fixture {
     library: PathBuf,
-    parent: PathBuf,
+    pub(super) parent: PathBuf,
     first: String,
     second: String,
 }
 
-fn fixture(area: &Path) -> Fixture {
+pub(super) fn fixture(area: &Path) -> Fixture {
     git(
         area,
         &["config", "--global", "protocol.file.allow", "always"],
@@ -475,10 +475,7 @@ fn e2e_delete_submodule_takes_it_out_and_stages_the_change() {
                     .contains(": 1 changed and 0 untracked file(s)")),
                 "{drawn}"
             );
-            assert_eq!(
-                d.toggled("Also delete its clone (commits found only there are lost)"),
-                Some(false)
-            );
+            assert_eq!(d.toggled("Also delete its clone"), Some(false));
             d.click_label("Delete Submodule");
             d.run_until("the submodule gone", |app| {
                 app.repo_state
@@ -605,6 +602,11 @@ fn e2e_a_worktree_is_removed_with_its_branch_from_its_menu_button() {
                 d.toggled("Also delete branch 'feature' (only if merged, as git branch -d)"),
                 Some(true)
             );
+            // Its button is off until what goes with it is read.
+            d.run_until("what goes to be read", |app| {
+                matches!(&app.prompt_modal, Some(PromptModal::RemoveWorktree(form)) if !form.loss.waits())
+            });
+            d.settle();
             d.click_label("Remove Worktree and Branch");
             d.run_until("the worktree and its branch gone", |app| {
                 app.repo_state.as_ref().is_some_and(|r| {
@@ -2498,7 +2500,7 @@ fn e2e_deleting_a_submodule_with_its_git_folder_inside_offers_its_history() {
             d.app.open_delete_submodule("nested");
             d.run_until("what the submodule holds", |app| app.reads_pending == 0);
             d.settle();
-            let history = "Also delete its history (commits found only there are lost)";
+            let history = "Also delete its history";
             assert!(shows(&d, ".git/modules/nested"), "{:?}", d.visible_labels());
             assert_eq!(d.toggled(history), Some(false), "{:?}", d.visible_labels());
             d.click_label(history);

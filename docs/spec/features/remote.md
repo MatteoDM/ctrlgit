@@ -77,13 +77,17 @@ Removes a remote and its remote branches from this repository; local branches st
 - **Entry points**: **Remove Remote...** in a remote's menu in REMOTE.
 - **Asks**: *Remove remote '<name>'?*, *This will remove the remote configuration and all remote-tracking branches
   (refs/remotes/<name>/\*) from your local repository.* and *Commits on your local branches will not be affected.*;
-  *Cancel* (focused) or **Remove '<name>'**.
+  *Cancel* (focused) or **Remove '<name>'**. What only its remote branches have, read on a thread while the question is
+  open: *2 commits are in no other branch or tag, the last <hash> <subject>. …*
 - **Plan**: `git remote remove <name>`.
 - **Thread**: background, queued (*Removing remote '<name>'*).
 - **Danger**: Confirm, because its remote branches go and the branches tracking them lose their upstream.
 - **Undo**: not undone; `remote.add` and `sync.fetch` bring it back.
 - **After**: *Removed remote '<name>'*; failure *Error removing remote: <message>*.
-- **Tested by**: `crates/ctrlgit-core/tests/test_repo.rs::test_remote_crud_operations`,
+- **Tested by**:
+  `crates/ctrlgit-core/tests/left_behind.rs::remote_remove__the_commits_only_its_branches_have_are_counted`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/names_left.rs::remote_remove__e2e_says_the_commits_only_its_branches_have`,
+  `crates/ctrlgit-core/tests/test_repo.rs::test_remote_crud_operations`,
   `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_remote_management_in_sidebar_and_modals`.
 - **Differs**: no palette command removes a remote (`crates/ctrlgit-ui/src/modals/command_palette.rs`).
 

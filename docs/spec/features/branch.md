@@ -61,6 +61,11 @@ Switches the working tree to another local branch from the graph, the sidebar or
   `merge.into-current`.
 - **Undo**: `undo.undo` checks the previous branch out again (the reflog's `checkout: moving from A to B`).
 - **After**: the status message *Checked out '<branch>'*; the label shows *Checking out '<branch>'…* while it runs.
+  Leaving commits made on a detached `HEAD` that nothing names, as git warns (not of commits that are all somebody else's, by their
+  committer: none of the addresses this `HEAD`'s reflog has, nor `user.email`): *… 2
+  commits are on no branch now, the last is <hash> <subject>: the Reflog has them, to create a branch there.* (a
+  warning in the status bar; no git command more, and nothing said where a branch, a tag or a stash has them). Without
+  a reflog it gives `git branch <new name> <hash>` instead.
 - **Refuses**: palette: "Open a repository first", "The repository has no commit yet", "Finish or abort the operation
   in progress first". While an operation is stopped, before git runs, from every way to check something out (a branch,
   a commit, a tag, a new branch, a branch from a stash, a pull request, the start of a bisect): *A rebase is in
@@ -75,7 +80,10 @@ Switches the working tree to another local branch from the graph, the sidebar or
   path git leaves the repository, and the checkout runs.
 - **Settings**: `ctrlgit.checkout.autostash`, `ctrlgit.submodules.updateAfterCheckout`.
 - **Uses**: `branch.checkout-with-changes`, `branch.file-in-use`, `undo.undo`, `app.command-palette`.
-- **Tested by**: `crates/ctrlgit-core/tests/reftable.rs::branch_checkout__a_remote_branch_of_a_reftable_repository_makes_its_local_branch`,
+- **Tested by**: `crates/ctrlgit-core/tests/left_behind.rs::branch_checkout__says_the_commits_left_on_no_branch`,
+  `left_behind.rs::branch_checkout__says_nothing_of_commits_a_name_keeps`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/names_left.rs::branch_checkout__e2e_says_the_commits_left_on_no_branch`,
+  `crates/ctrlgit-core/tests/reftable.rs::branch_checkout__a_remote_branch_of_a_reftable_repository_makes_its_local_branch`,
   `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::branch_checkout__recurse_refuses_over_a_file_where_a_folder_not_utf8_was`,
   `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::branch_checkout__recurse_refuses_over_a_file_where_a_folder_of_the_submodule_was`,
   `app/e2e_tests/double_clicks.rs::branch_checkout__a_double_click_that_moves_the_rows_checks_out_nothing`,
@@ -504,9 +512,9 @@ Acceptance:
 Deletes a branch; a branch with commits found nowhere else is deleted only after a confirmation.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::delete_branch(root, name, force) -> AppResult<()>`; what the forced question says,
-  `ops::commits_of_a_branch(root, name) -> AppResult<BranchCommits>` (its tip, how many commits it alone names, else a
-  branch or a tag that has them).
+- **Function**: `ctrlgit_core::ops::delete_branch(root, name, force) -> AppResult<String>` (the sentence of what it
+  did); what the forced question says, `ops::commits_of_a_branch(root, name) -> AppResult<BranchCommits>` (its tip, how
+  many commits it alone names, else a branch or a tag that has them).
 - **Implemented in**: `CtrlGitApp::delete_local_branch` and `delete_branch_job` (`crates/ctrlgit-ui/src/app.rs`), the
   follow-up `JobFollowUp::DeleteBranch` (`app/messages.rs`), dialog `PromptModal::DeleteBranchConfirm`.
 - **Entry points**: **Delete Branch...** and **Force Delete (-D)...** in a local branch's menu (not the current one);
@@ -520,13 +528,14 @@ Deletes a branch; a branch with commits found nowhere else is deleted only after
   you are asked again before Force Delete.*, **Delete branch** or **Cancel** (`request_destructive`, unless
   `ctrlgit.confirm.deleteBranch` is off). When git says *not fully merged*, or from **Force Delete (-D)...**: **Confirm
   Force Delete Branch**, which reads what goes first (*Looking for the commits of '<b>' in the other branches and
-  tags…*, the button off meanwhile): *The commits of '<b>' are also in '<other>': only the branch's name goes.*, or,
-  when no branch or remote branch has them all (a tag alone, or several together), *The commits of '<b>' are also in
-  other branches or tags: only the branch's name goes.*, or *'<b>' has N commit(s) in no other branch or tag.* and
-  *Deleting it leaves them with no name. Until git cleans them up, this brings the branch back: git branch <b> <id>*
-  (the name quoted when a shell needs it); **Force Delete (-D)** or *Cancel (Esc)*. A read that fails says so and leaves the button on. The button
-  is where it stays from the frame it turns on (as in every dialog of fixed width that changes height: it is laid out
-  again before it is shown).
+  tags…*, the button off meanwhile): *The commits of '<b>' are also in '<other>': the branch's name goes, with its
+  upstream, its description and its reflog.*, or, when no branch or remote branch has them all (a tag alone, or several
+  together), *The commits of '<b>' are also in other branches or tags: the branch's name goes, with its upstream, its
+  description and its reflog.*, or *'<b>' has N commit(s) in no other branch or tag.* and *Deleting it leaves them with
+  no name. Until git cleans them up, this brings the branch back, without its upstream, its description and its reflog:
+  git branch <b> <id>* (the name quoted when a shell needs it); **Force Delete (-D)** or *Cancel (Esc)*. A read that
+  fails says so and leaves the button on. The button is where it stays from the frame it turns on (as in every dialog
+  of fixed width that changes height: it is laid out again before it is shown).
 - **Reads**: for the forced question, on a thread stopped when the dialog closes: `git rev-list --count` of the branch
   without every other branch, remote branch and tag (a detached `HEAD` holds them only until the next checkout), and,
   when there are none, `git for-each-ref --contains=<tip> --format=%(refname) refs/heads/ refs/remotes/` to name a
@@ -535,16 +544,21 @@ Deletes a branch; a branch with commits found nowhere else is deleted only after
 - **Plan**: `git branch -d <name>`; after the confirmation `git branch -D <name>`.
 - **Thread**: background, queued.
 - **Danger**: Confirm (the setting turns off only the first question): for an unmerged branch the second question is
-  always asked, because its commits then stay only in the reflog (`-d` keeps any branch whose commits are found
-  nowhere else).
+  always asked, because its commits then stay only in the reflog (`-d` keeps any branch whose commits are found nowhere
+  else). With no branch checked out git takes `HEAD` for a name of the commits: a branch nothing else has them of is
+  refused as not merged, so the second question follows.
 - **Undo**: not undone; the forced question and its status give the commit to make the branch from again, and the
   commits of a deleted branch are found with `reflog.show` or `reflog.lost-commits`.
-- **After**: *Deleted branch '<b>'* or *Force-deleted branch '<b>' (it was at <id>)*; a soloed branch deleted ends solo.
+- **After**: *Deleted branch '<b>' (it was at <id>)*, with *: 'origin/<b>' has its commits, the branch checked out does
+  not* when git warns of it, or *Force-deleted branch '<b>' (it was at <id>)*; a soloed branch deleted ends solo.
 - **Refuses**: palette: "The repository has no commit yet", "No branch to delete but the current one". Handler:
   *Cannot delete current checked-out branch '<b>'. Switch to another branch first.* git: *Failed to delete branch:
   <message>*, *Failed to force-delete branch: <message>*.
 - **Uses**: `branch.delete-several`, `reflog.lost-commits`.
-- **Tested by**: `e2e_tests/branches.rs::e2e_sidebar_deletes_a_merged_branch_from_its_context_menu`,
+- **Tested by**:
+  `crates/ctrlgit-core/tests/left_behind.rs::branch_delete__says_where_it_was_and_what_alone_has_its_commits`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/names_left.rs::branch_delete__e2e_asks_again_when_only_a_detached_head_has_its_commits`,
+  `e2e_tests/branches.rs::e2e_sidebar_deletes_a_merged_branch_from_its_context_menu`,
   `branches.rs::branch_delete__e2e_one_branch_is_asked_first_from_the_sidebar_and_the_graph`,
   `crates/ctrlgit-core/src/config.rs::older_config_files_ask_before_deleting_a_branch`,
   `branches.rs::e2e_solo_mode_ends_when_the_branch_is_deleted`,
@@ -560,11 +574,13 @@ Acceptance:
       `git branch -d <b>` and says *Deleted branch '<b>'*; with `ctrlgit.confirm.deleteBranch` off it runs at once.
 - [ ] Deleting a branch with commits found nowhere else opens **Confirm Force Delete Branch**; **Force Delete (-D)**
       runs `git branch -D <b>`.
-- [ ] That dialog says *only the branch's name goes* for a branch whose commits another one has, and how many commits
+- [ ] That dialog says *the branch's name goes, with its upstream, its description and its reflog* for a branch whose commits another one has, and how many commits
       it alone names, with the `git branch` command that brings it back, otherwise.
 - [ ] *Cancel (Esc)* there leaves the branch.
 - [ ] A branch whose commits only a tag has: the dialog says *The commits of '<b>' are also in other branches or tags:
-      only the branch's name goes.*, and no tag is looked through.
+      the branch's name goes, …*, and no tag is looked through.
+- [ ] On a detached `HEAD` at the tip of `feat`, which nothing else has: *Delete Branch* asks the second question, and
+      *Clean Up Branches* does not offer `feat`.
 - [ ] With only one local branch the palette shows "No branch to delete but the current one".
 
 ### `branch.delete-several` — Delete several local branches together
@@ -767,17 +783,21 @@ Lists the local branches merged into the one checked out, or whose remote branch
   commits stay only in the reflog*; *Kept, checked out in another worktree: …*; **Delete <n> Branches (<f> with -D)**
   or *Cancel (Esc)*.
 - **Reads**: `git for-each-ref --format=%(refname)%00%(HEAD)%00%(upstream:track)%00%(worktreepath)%00%(symref)
-  refs/heads refs/remotes` and `git for-each-ref --merged=HEAD --format=%(refname) refs/heads`, on a thread.
+  refs/heads refs/remotes` and `git for-each-ref --merged=HEAD --format=%(refname) refs/heads`, on a thread. With no
+  branch checked out, one `git log` and one `git for-each-ref` more.
 - **Plan**: `git branch -d <names…>` and `git branch -D <names…>`, as few commands as fit on a command line.
 - **Thread**: background (read and delete).
-- **Danger**: Confirm, because branches go; `-D` only after its own tick. A branch ahead of its upstream is not
-  offered as merged.
+- **Danger**: Confirm, because branches go; `-D` only after its own tick. A branch ahead of its upstream is not offered
+  as merged. With no branch checked out, one whose commits only `HEAD` has beside it is not offered as merged.
 - **Undo**: not undone; `reflog.lost-commits` finds the commits of a `-D`.
-- **After**: *Deleted <n> branches; kept '<b>': <git's reason>* (three named, then *and <n> more kept*).
+- **After**: *Deleted <n> branches; kept '<b>': <git's reason>* (three named, then *and <n> more kept*). Those deleted
+  with `-D` say where they were: *Deleted branch '<b>' (not merged: '<b>' was at <id>)*.
 - **Refuses**: palette: "The repository has no commit yet", "No branch to delete but the current one". Handler: *No
   branch to clean up: none is merged into '<head>' or lost its remote branch*; *Could not read the branches to clean
   up: <message>*; *No branch was deleted* when git kept them all.
-- **Tested by**: `crates/ctrlgit-core/tests/branch_ops.rs::the_clean_up_lists_merged_and_gone_branches_and_keeps_the_rest`,
+- **Tested by**:
+  `crates/ctrlgit-core/tests/left_behind.rs::branch_clean_up__a_branch_only_a_detached_head_has_is_not_merged`,
+  `crates/ctrlgit-core/tests/branch_ops.rs::the_clean_up_lists_merged_and_gone_branches_and_keeps_the_rest`,
   `branch_ops.rs::the_main_line_is_the_one_the_remote_head_names`,
   `branch_ops.rs::a_branch_ahead_of_its_remote_branch_is_not_offered_as_merged`,
   `e2e_tests/branches.rs::e2e_merged_and_gone_branches_are_cleaned_up_after_a_confirmation`,

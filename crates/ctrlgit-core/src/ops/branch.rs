@@ -134,8 +134,9 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
         } else {
             "commit's"
         };
-        checkout_name_step(root, ref_name, &[], switched_to(ref_name), whose, None)?;
-        return Ok(format!("Checked out '{ref_name}'"));
+        let step = checkout_name_step(root, ref_name, &[], switched_to(ref_name), whose, None)?;
+        let done = format!("Checked out '{ref_name}'");
+        return Ok(super::and_left(&done, step.left.as_deref()));
     }
 
     let branch_name = local_name_of_remote_branch(ref_name);
@@ -152,7 +153,10 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
             "branch's",
             None,
         ) {
-            Ok(_) => return Ok(format!("Checked out '{branch_name}' tracking '{ref_name}'")),
+            Ok(step) => {
+                let done = format!("Checked out '{branch_name}' tracking '{ref_name}'");
+                return Ok(super::and_left(&done, step.left.as_deref()));
+            }
             // Created and checked out: only the files are missing. Refused before git ran: a
             // repository in the way, which the same checkout without `--track` would meet too.
             Err(stop @ (AppError::PartlyDone(_) | AppError::Refused(_))) => return Err(stop),
@@ -175,8 +179,9 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
         } else {
             &["checkout", "-b", branch_name, &remote]
         };
-        checkout_step(root, args, &[], switched_to(branch_name), "branch's", None)?;
-        return Ok(format!("Checked out '{branch_name}' from '{ref_name}'"));
+        let step = checkout_step(root, args, &[], switched_to(branch_name), "branch's", None)?;
+        let done = format!("Checked out '{branch_name}' from '{ref_name}'");
+        return Ok(super::and_left(&done, step.left.as_deref()));
     }
 
     // Read before the checkout (refs only, the same either side of it): what a checkout done in
@@ -214,7 +219,7 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
     // only when a checkout that worked would have fast-forwarded it (behind, not diverged, and
     // tracking that remote branch): else nothing was left undone.
     let not_updated = format!("'{branch_name}' was not brought up to date with '{ref_name}'.");
-    checkout_name_step(
+    let step = checkout_name_step(
         root,
         branch_name,
         &[],
@@ -222,20 +227,21 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
         "branch's",
         (behind > 0 && ahead == 0 && tracks_it).then_some(not_updated.as_str()),
     )?;
+    let done = |message: String| Ok(super::and_left(&message, step.left.as_deref()));
     if behind == 0 {
-        return Ok(format!("Checked out '{branch_name}'"));
+        return done(format!("Checked out '{branch_name}'"));
     }
     if !tracks_it {
         let tracks = match upstream.strip_prefix("refs/remotes/") {
             Some(other) => format!("it tracks '{other}'"),
             None => "it tracks no remote branch".to_string(),
         };
-        return Ok(format!(
+        return done(format!(
             "Checked out '{branch_name}', {behind} commit(s) behind '{ref_name}': {tracks}, so it was not moved"
         ));
     }
     if ahead > 0 {
-        return Ok(format!(
+        return done(format!(
             "Checked out '{branch_name}', which has diverged from '{ref_name}' ({ahead} ahead, {behind} behind): pull to integrate, or reset it to '{ref_name}'"
         ));
     }
@@ -252,10 +258,10 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
         })
     });
     match fast_forwarded {
-        Ok(_) => Ok(format!(
+        Ok(_) => done(format!(
             "Checked out '{branch_name}' and fast-forwarded it to '{ref_name}'"
         )),
-        Err(e) => Ok(format!(
+        Err(e) => done(format!(
             "Checked out '{branch_name}', but could not fast-forward it to '{ref_name}': {e}"
         )),
     }
@@ -355,17 +361,19 @@ pub fn reset_branch_to_remote(root: &str, remote_branch: &str) -> AppResult<Stri
     }
     super::undo::refuse_during_operation(root, "resetting a branch")?;
     let current = git_exec(root, &["branch", "--show-current"])?;
+    let mut left = None;
     if current.trim() != branch {
         // `reset --keep` would keep the files left behind as changes: stop before it.
         let not_reset = format!("'{branch}' was not reset to '{remote_branch}'.");
-        checkout_name_step(
+        left = checkout_name_step(
             root,
             branch,
             &[],
             || format!("Switched to '{branch}'"),
             "branch's",
             Some(&not_reset),
-        )?;
+        )?
+        .left;
     }
     let dropped = git_exec(root, &["rev-list", "--count", &format!("{remote}..HEAD")])?
         .trim()
@@ -386,13 +394,14 @@ pub fn reset_branch_to_remote(root: &str, remote_branch: &str) -> AppResult<Stri
     // In a sparse checkout it writes over a file git does not track, too, which it refuses elsewhere.
     super::sparse::refuse_to_write_over_untracked(root, &remote)?;
     git_exec(root, &["reset", "--keep", &remote])?;
-    Ok(if dropped == 0 {
+    let done = if dropped == 0 {
         format!("Reset '{branch}' to '{remote_branch}'")
     } else {
         format!(
             "Reset '{branch}' to '{remote_branch}', dropping {dropped} commit(s) only '{branch}' had (Undo brings them back)"
         )
-    })
+    };
+    Ok(super::and_left(&done, left.as_deref()))
 }
 
 /// Fast-forwards the branch checked out to `target`: `git merge --ff-only`.
@@ -457,8 +466,14 @@ pub fn fast_forward_branch(root: &str, branch: &str, to: &str) -> AppResult<()> 
 }
 
 /// Makes branch `name` at `at`, and with `checkout_after` checks it out: refused then while an
-/// operation is stopped ([`refuse_checkout_during_operation`]), as [`checkout`] is.
-pub fn create_branch(root: &str, name: &str, at: &str, checkout_after: bool) -> AppResult<()> {
+/// operation is stopped ([`refuse_checkout_during_operation`]), as [`checkout`] is. Returns what
+/// that checkout left on no branch, to say ([`super::CommitsLeft::said`]).
+pub fn create_branch(
+    root: &str,
+    name: &str,
+    at: &str,
+    checkout_after: bool,
+) -> AppResult<Option<String>> {
     not_an_option(name, "branch name")?;
     not_an_option(at, "revision")?;
     if checkout_after {
@@ -468,7 +483,7 @@ pub fn create_branch(root: &str, name: &str, at: &str, checkout_after: bool) -> 
     // `git branch new b` takes a tag `b` before the branch `b` the menu meant.
     let at = &named_revision(root, at);
     if checkout_after {
-        checkout_step(
+        let step = checkout_step(
             root,
             &["checkout", "-b", name, at],
             &[],
@@ -476,10 +491,10 @@ pub fn create_branch(root: &str, name: &str, at: &str, checkout_after: bool) -> 
             "branch's",
             None,
         )?;
-    } else {
-        git_exec(root, &["branch", name, at])?;
+        return Ok(step.left);
     }
-    Ok(())
+    git_exec(root, &["branch", name, at])?;
+    Ok(None)
 }
 
 /// Whether git refused to switch branches, or to `reset --keep`, because uncommitted changes,
@@ -1230,11 +1245,87 @@ pub fn pop_autostash_id(root: &str, id: &str) -> AppResult<AutostashPopped> {
     })
 }
 
-pub fn delete_branch(root: &str, name: &str, force: bool) -> AppResult<()> {
+/// Deletes the local branch `name` (`git branch -d`, `-D` with `force`) and says where it was, as git
+/// does, and the branch that alone has its commits when the one checked out does not: git warns of it
+/// ("merged to 'refs/remotes/origin/feat', but not yet merged to HEAD"), and a fetch that prunes takes
+/// that one too.
+///
+/// With no branch checked out git takes `HEAD` for a name of its commits, and the next checkout leaves
+/// them: without `force` it is refused as git refuses one not merged, unless another branch, remote branch
+/// or tag has them.
+pub fn delete_branch(root: &str, name: &str, force: bool) -> AppResult<String> {
     not_an_option(name, "branch name")?;
+    if !force && only_head_has_them(root, &[name.to_string()])?.contains(name) {
+        return Err(AppError::GitError(format!(
+            "the branch '{name}' is not fully merged: only the commit checked out, on no branch, has its \
+             commits"
+        )));
+    }
     let flag = if force { "-D" } else { "-d" };
-    git_exec(root, &["branch", flag, name])?;
-    Ok(())
+    let args = ["branch", flag, name];
+    let (stdout, stderr) = crate::git::exec::git_exec_env_with_stderr(root, &args, &[])?;
+    let mut said = format!("Deleted branch '{name}'");
+    if let Some(was) = was_at(&stdout) {
+        said.push_str(&format!(" (it was at {was})"));
+    }
+    let only_in = stderr
+        .split_once("that has been merged to")
+        .and_then(|(_, rest)| rest.split_once('\''))
+        .and_then(|(_, rest)| rest.split_once("', but not yet merged to HEAD"))
+        .map(|(other, _)| other);
+    if let Some(other) = only_in {
+        let other = other
+            .strip_prefix("refs/remotes/")
+            .or_else(|| other.strip_prefix("refs/heads/"))
+            .unwrap_or(other);
+        said.push_str(&format!(
+            ": '{other}' has its commits, the branch checked out does not"
+        ));
+    }
+    Ok(said)
+}
+
+/// The id in git's "Deleted branch feat (was 1a2b3c4)." or "Deleted tag 'v1' (was 1a2b3c4)".
+pub(super) fn was_at(stdout: &str) -> Option<&str> {
+    let (_, rest) = stdout.rsplit_once(" (was ")?;
+    rest.split(')').next()
+}
+
+/// Those of the local branches `names` whose commits only a `HEAD` on no branch has beside them: none with
+/// a branch checked out. A file read, and one git with no branch checked out.
+fn only_head_has_them(
+    root: &str,
+    names: &[String],
+) -> AppResult<std::collections::HashSet<String>> {
+    let detached = match crate::git::gitdir::resolve_git_dirs(Path::new(root)) {
+        Some(dirs) => super::left_behind::detached_at(&dirs.git_dir)?.is_some(),
+        None => false,
+    };
+    if !detached || names.is_empty() {
+        return Ok(Default::default());
+    }
+    let full: Vec<String> = names.iter().map(|n| format!("refs/heads/{n}")).collect();
+    let mut alone = std::collections::HashSet::new();
+    for (full, some) in full.chunks(100).zip(names.chunks(100)) {
+        // All those asked about go: one does not keep another.
+        let left = super::commits_only_in(root, full)?;
+        if left.is_empty() {
+            continue;
+        }
+        let ids: std::collections::HashSet<&str> =
+            left.commits.iter().map(|(id, _)| id.as_str()).collect();
+        let mut args = vec!["for-each-ref", "--format=%(objectname) %(refname)"];
+        args.extend(full.iter().map(String::as_str));
+        for line in git_exec(root, &args)?.lines() {
+            if let Some((id, refname)) = line.split_once(' ')
+                && ids.contains(id)
+                && let Some(name) = some.iter().find(|n| refname == format!("refs/heads/{n}"))
+            {
+                alone.insert(name.clone());
+            }
+        }
+    }
+    Ok(alone)
 }
 
 /// What deleting a branch would leave of its commits ([`commits_of_a_branch`]).
@@ -1592,8 +1683,21 @@ pub fn branch_cleanup(root: &str) -> AppResult<BranchCleanup> {
         }
         locals.push((name.to_string(), is_merged, gone));
     }
+    // With no branch checked out, in `HEAD` is in nothing that stays.
+    let merged_names: Vec<String> = locals
+        .iter()
+        // The main line is not offered ticked: it keeps the others.
+        .filter(|(name, merged, _)| *merged && cleanup.head.is_none() && !main_lines.contains(name))
+        .map(|(name, ..)| name.clone())
+        .collect();
+    let alone = only_head_has_them(root, &merged_names)?;
     cleanup.branches = locals
         .into_iter()
+        .map(|(name, merged, gone)| {
+            let merged = merged && !alone.contains(&name);
+            (name, merged, gone)
+        })
+        .filter(|(_, merged, gone)| *merged || *gone)
         .map(|(name, merged, gone)| CleanupBranch {
             main_line: main_lines.contains(&name),
             name,
@@ -1608,6 +1712,8 @@ pub fn branch_cleanup(root: &str) -> AppResult<BranchCleanup> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeletedBranches {
     pub deleted: Vec<String>,
+    /// Where those deleted were, as git says it (a short id), by name.
+    pub were_at: Vec<(String, String)>,
     pub kept: Vec<(String, String)>,
 }
 
@@ -1620,12 +1726,39 @@ pub fn delete_branches(root: &str, names: &[String], force: bool) -> AppResult<D
     }
     let flag = if force { "-D" } else { "-d" };
     let mut refusals = String::new();
-    for batch in super::index::command_line_batches(names) {
+    // Looked at again: the branch checked out may be another since the list was read.
+    let alone = match force {
+        true => Default::default(),
+        false => only_head_has_them(root, names)?,
+    };
+    for name in &alone {
+        refusals.push_str(&format!(
+            "error: the branch '{name}' is not fully merged: only the commit checked out, on no branch, \
+             has its commits\n"
+        ));
+    }
+    let mut were_at = Vec::new();
+    let asked = names;
+    let names: Vec<String> = names
+        .iter()
+        .filter(|name| !alone.contains(*name))
+        .cloned()
+        .collect();
+    for batch in super::index::command_line_batches(&names) {
         let mut args = vec!["branch", flag];
         args.extend(batch.iter().map(String::as_str));
-        if let Err(error) = git_exec(root, &args) {
-            refusals.push_str(&error.to_string());
-            refusals.push('\n');
+        match git_exec(root, &args) {
+            Ok(said) => were_at.extend(said.lines().filter_map(|line| {
+                let (name, at) = line.strip_prefix("Deleted branch ")?.split_once(" (was ")?;
+                Some((
+                    name.to_string(),
+                    at.trim_end_matches([')', '.']).to_string(),
+                ))
+            })),
+            Err(error) => {
+                refusals.push_str(&error.to_string());
+                refusals.push('\n');
+            }
         }
     }
     let left: std::collections::HashSet<String> = git_exec(
@@ -1635,8 +1768,11 @@ pub fn delete_branches(root: &str, names: &[String], force: bool) -> AppResult<D
     .lines()
     .map(str::to_string)
     .collect();
-    let mut done = DeletedBranches::default();
-    for name in names {
+    let mut done = DeletedBranches {
+        were_at,
+        ..Default::default()
+    };
+    for name in asked {
         if !left.contains(name) {
             done.deleted.push(name.clone());
             continue;

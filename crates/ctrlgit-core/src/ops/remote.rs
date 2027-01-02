@@ -567,6 +567,18 @@ impl<'a> AutostashConfig<'a> {
         }
     }
 
+    /// `git config --get-all <key>`.
+    pub(super) fn texts(&self, key: &str) -> Vec<String> {
+        match &self.file {
+            Some(file) => (file.strings(key).into_iter().flatten())
+                .map(|value| crate::git::inproc::lossy(value.as_ref()))
+                .collect(),
+            None => git_exec(self.root, &["config", "--get-all", key])
+                .map(|values| values.lines().map(str::to_string).collect())
+                .unwrap_or_default(),
+        }
+    }
+
     /// `git config --type=bool --get <key>`; a value git would refuse as a boolean is asked of
     /// git, which says what it reads.
     fn boolean(&self, key: &str) -> Option<bool> {
@@ -916,7 +928,7 @@ fn run_pull(
     let was_at = tip();
     let mut rebased = false;
     let mut done = false;
-    let (pulled, left) = with_submodules(root, auto_prune, || {
+    let (pulled, mut left) = with_submodules(root, auto_prune, || {
         pruning.before_the_fetch(root, &[], false)?;
         let words = ("Pulled", "pulled");
         let pulled =
@@ -969,20 +981,29 @@ fn run_pull(
             error,
         )
     })?;
+    if let Some(was_at) = &was_at
+        && tip().as_ref() != Some(was_at)
+        && pull_rebases(&AutostashConfig::read(root, None), mode)
+    {
+        left.left = super::left_behind::dropped_by_a_pull(root, was_at, from);
+    }
     if updates {
-        super::working_tree_guard::update_submodules_pulled(root, rebased).map_err(|error| {
-            match error {
-                AppError::Refused(message) => {
-                    AppError::PartlyDone(format!("{} {message}", pulled_or_not()))
-                }
-                error @ AppError::PartlyDone(_) => error,
-                error => pulled_but(
-                    super::partial::SUBMODULES_NOT_UPDATED,
-                    "the update was cancelled. Update them when you need their files.",
-                    error,
-                ),
+        let updated = super::working_tree_guard::update_submodules_pulled(root, rebased);
+        let in_them = updated.map_err(|error| match error {
+            AppError::Refused(message) => {
+                AppError::PartlyDone(format!("{} {message}", pulled_or_not()))
             }
+            error @ AppError::PartlyDone(_) => error,
+            error => pulled_but(
+                super::partial::SUBMODULES_NOT_UPDATED,
+                "the update was cancelled. Update them when you need their files.",
+                error,
+            ),
         })?;
+        left.left = match (left.left.take(), in_them) {
+            (Some(dropped), Some(in_them)) => Some(format!("{dropped}. {in_them}")),
+            (dropped, in_them) => dropped.or(in_them),
+        };
     }
     Ok(left)
 }

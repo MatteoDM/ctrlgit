@@ -6,6 +6,8 @@ use std::collections::BTreeSet;
 /// Tags appended to the reflog entries Undo and Redo write, so Redo knows there is something to
 /// restore. Checkout entries keep git's "checkout: moving from A to B" form, which `@{-1}` reads.
 const UNDO_TAG: &str = "[ctrlgit-undo]";
+/// How both tags start.
+pub(super) const TAG: &str = " [ctrlgit-";
 
 const REDO_TAG: &str = "[ctrlgit-redo]";
 
@@ -58,10 +60,15 @@ fn parse_checkout_entry(entry: &str) -> Option<(&str, &str)> {
 }
 
 /// Checks out the branch a checkout entry moved away from, recording `tag` in the reflog. A
-/// file git could not replace makes it an error naming it ([`checkout_step`]).
-fn reverse_checkout(root: &str, from: &str, to: &str, tag: &str) -> AppResult<()> {
+/// file git could not replace makes it an error naming it ([`checkout_step`]). Returns what it left on
+/// no branch, to say.
+fn reverse_checkout(root: &str, from: &str, to: &str, tag: &str) -> AppResult<Option<String>> {
     // Read in the reflog: what no branch can be named is no branch.
     not_an_option(from, "branch or commit")?;
+    // On no branch, as git writes it, never what was typed: what was left there is known by it.
+    let here = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+        .and_then(|dirs| super::detached_at(&dirs.git_dir).ok().flatten());
+    let to = here.as_deref().unwrap_or(to);
     let message = format!("checkout: moving from {to} to {from} {tag}");
     let back = if tag == UNDO_TAG { " back" } else { "" };
     let whose = if from.len() >= 7 && from.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -76,8 +83,8 @@ fn reverse_checkout(root: &str, from: &str, to: &str, tag: &str) -> AppResult<()
         || format!("Switched{back} to '{from}'"),
         whose,
         None,
-    )?;
-    Ok(())
+    )
+    .map(|step| step.left)
 }
 
 /// `git reset --keep` to `to`, through [`checkout_step`] (a file git could not replace is named),
@@ -790,8 +797,8 @@ pub fn undo(root: &str) -> AppResult<String> {
         ));
     }
     if let Some((from, to)) = parse_checkout_entry(&last) {
-        reverse_checkout(root, from, to, UNDO_TAG)?;
-        return Ok("Undid branch checkout".to_string());
+        let left = reverse_checkout(root, from, to, UNDO_TAG)?;
+        return Ok(super::and_left("Undid branch checkout", left.as_deref()));
     }
     if last.starts_with(crate::interactive_rebase::DROP_REFLOG_ACTION) {
         let (before, when) = before_drop(root)?;
@@ -864,8 +871,8 @@ pub fn redo(root: &str) -> AppResult<String> {
         ));
     }
     if let Some((from, to)) = parse_checkout_entry(&last) {
-        reverse_checkout(root, from, to, REDO_TAG)?;
-        Ok("Redid branch checkout".to_string())
+        let left = reverse_checkout(root, from, to, REDO_TAG)?;
+        Ok(super::and_left("Redid branch checkout", left.as_deref()))
     } else {
         let head_move = HeadMove::of_entry(&last);
         let along = head_move.run(root, REDO_RESET, at, UNDO_RESET)?;

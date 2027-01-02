@@ -127,7 +127,7 @@ fn a_tag_named_like_an_option_writes_no_file_and_is_refused() {
         ops::checkout(root, &tag).map(|_| ()).map_err(err),
     );
     refused("merge", ops::merge(root, &tag).map_err(err));
-    refused("delete", ops::delete_tag(root, &tag).map_err(err));
+    refused("delete", ops::delete_tag(root, &tag).map(drop).map_err(err));
 
     // The tag is still there, and an ordinary name still works.
     assert!(ops::resolve_commit(root, "HEAD~1").is_ok());

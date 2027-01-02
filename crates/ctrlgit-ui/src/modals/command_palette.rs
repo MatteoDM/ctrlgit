@@ -973,7 +973,7 @@ impl PaletteCommand {
             PaletteCommand::AddWorktree => "Git: Add Worktree…",
             PaletteCommand::RemoveWorktree => "Git: Remove Worktree…",
             PaletteCommand::PruneWorktrees => {
-                "Git: Prune Worktrees (forget worktrees whose folder was deleted)"
+                "Git: Prune Worktrees… (forget worktrees whose folder is gone)"
             }
             PaletteCommand::OpenReflog => "View: Open Reflog Explorer",
             PaletteCommand::FindLostCommits => "Git: Find Lost Commits and Dropped Stashes",

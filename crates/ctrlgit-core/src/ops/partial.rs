@@ -253,6 +253,7 @@ pub fn is_partly_done(message: &str) -> bool {
         || message.contains(ABORTED_FILES_LEFT)
         || message.contains(super::hidden_autostash::STOPPED_AFTER_IT)
         || message.contains(PRUNED_THE_OTHERS)
+        || message.contains(REMOVED_THE_WORKTREE)
         || message.contains(PULLED_NOT_THE_SUBMODULES)
         || set_aside_note(message)
 }
@@ -277,6 +278,9 @@ pub(crate) const SUBMODULES_NOT_UPDATED: &str = "The submodules were not updated
 /// *Prune Worktrees* that kept a worktree with work nothing else has (`worktree::worktree_prune`).
 pub(crate) const PRUNED_THE_OTHERS: &str = "Pruned the other worktrees whose folder is gone, but ";
 
+/// *Remove Worktree* git did but for some files (`worktree::remove`): it is no worktree any more.
+pub(crate) const REMOVED_THE_WORKTREE: &str = "Removed the worktree at ";
+
 /// A pull done, whose submodules could not be fetched after it (their remote out of reach, or
 /// *Cancel*).
 pub(crate) const PULLED_NOT_THE_SUBMODULES: &str = "The submodules were not fetched: ";
@@ -300,8 +304,18 @@ pub const SET_ASIDE_NOT_ALL_BACK: &str = " set aside for the rebase could not al
 pub const AUTOSTASH_CONFLICTED: &str =
     " but putting your uncommitted changes back ran into conflicts in";
 
+/// What a [`checkout_step`] did.
+#[derive(Debug, Default)]
+pub(crate) struct Stepped {
+    pub stdout: String,
+    /// The commits it left that nothing names any more, as git warns of them on its standard error
+    /// ([`super::CommitsLeft::said`]): to say with what was done. A bisect's own steps run a quiet
+    /// checkout, which warns of nothing ([`crate::bisect`] looks by itself).
+    pub left: Option<String>,
+}
+
 /// Runs a git command that checks out a commit (`checkout`, `switch`, `bisect`) and returns its
-/// output. When git exits 0 but could not update some files, it is an error that names them
+/// output, with the commits it left on no branch. When git exits 0 but could not update some files, it is an error that names them
 /// ([`AppError::PartlyDone`]): `done` says what git did, read only then (`Switched to 'other'`),
 /// and `whose` the version that Discard brings back. `after` is added to the message: what the
 /// caller will not do now.
@@ -312,7 +326,7 @@ pub(crate) fn checkout_step(
     done: impl FnOnce() -> String,
     whose: &str,
     after: Option<&str>,
-) -> AppResult<String> {
+) -> AppResult<Stepped> {
     // A repository git would delete where the commit has a file: refused before git runs.
     if let Some((target, branch_first)) = moved_to(args) {
         super::working_tree_guard::refuse_repositories_a_move_deletes(root, target, branch_first)?;
@@ -326,16 +340,39 @@ pub(crate) fn checkout_step(
             }
         }
     }
+    // With `submodule.recurse` git moves the submodules too, and says nothing of what it leaves in them.
+    let submodules = super::submodule::git_moves_submodules(root)
+        .then(|| super::left_behind::HeadsAt::read(root, None, true));
+    let left_by = |said: &str| {
+        let here = super::by_a_checkout(root, said);
+        let in_them = submodules.as_ref().and_then(|before| before.left());
+        match (here, in_them) {
+            (Some(here), Some(in_them)) => Some(format!("{here}. {in_them}")),
+            (here, in_them) => here.or(in_them),
+        }
+    };
+    let with_left = |error: AppError, left: Option<String>| match (error, left) {
+        (AppError::PartlyDone(message), Some(left)) => {
+            AppError::PartlyDone(add_to_checkout_message(&message, &format!("{left}.")))
+        }
+        (error, _) => error,
+    };
     let (stdout, stderr) = match crate::git::exec::git_exec_env_with_stderr(root, args, envs) {
         Ok(output) => output,
-        Err(error) => return Err(post_checkout_failed(root, error, done, whose, after)),
+        Err(error) => {
+            let left = left_by(&git_message(&error));
+            let error = post_checkout_failed(root, error, done, whose, after);
+            return Err(with_left(error, left));
+        }
     };
+    let left = left_by(&stderr);
     let files = files_git_could_not_update(&stderr);
     if files.is_empty() {
-        Ok(stdout)
+        Ok(Stepped { stdout, left })
     } else {
         let submodules = submodules_git_could_not_update(&stderr);
-        Err(not_updated(&done(), &files, &submodules, whose, after))
+        let error = not_updated(&done(), &files, &submodules, whose, after);
+        Err(with_left(error, left))
     }
 }
 
@@ -351,7 +388,7 @@ pub(crate) fn checkout_name_step(
     done: impl FnOnce() -> String,
     whose: &str,
     after: Option<&str>,
-) -> AppResult<String> {
+) -> AppResult<Stepped> {
     checkout_step(
         root,
         &["checkout", "--no-guess", name, "--"],

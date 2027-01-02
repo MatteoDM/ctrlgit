@@ -92,8 +92,7 @@ pub fn bisect_start(root: &str, bad: &str, good: Option<&str>) -> AppResult<Stri
     if let Some(good) = good {
         args.push(good);
     }
-    let out = step(root, &args)?;
-    Ok(summary_line(&out))
+    step(root, &args)
 }
 
 /// Why the bisect takes no answer and does not end while operation `kind`, begun during it, is
@@ -168,8 +167,12 @@ fn refuse_during_operation(root: &str) -> AppResult<()> {
 /// A bisect command that checks out a commit to test: one git could not check out whole (a
 /// file in use by another program) is an error naming the files, as testing it would test
 /// something else.
+///
+/// A commit made during the bisect and left where it was is said after git's line: git's own checkout
+/// there is quiet.
 fn step(root: &str, args: &[&str]) -> AppResult<String> {
-    crate::ops::checkout_step(
+    let was = detached_since(root);
+    let step = crate::ops::checkout_step(
         root,
         args,
         &[],
@@ -179,7 +182,27 @@ fn step(root: &str, args: &[&str]) -> AppResult<String> {
         },
         "commit's",
         None,
-    )
+    )?;
+    let left = step.left.or_else(|| {
+        let (was_at, began) = was?;
+        crate::ops::by_the_bisect(root, Some(&was_at), began)
+    });
+    Ok(crate::ops::and_left(
+        &summary_line(&step.stdout),
+        left.as_deref(),
+    ))
+}
+
+/// The commit checked out with no branch during the bisect in progress in `root`, and when the bisect
+/// began, in seconds. Two files read.
+fn detached_since(root: &str) -> Option<(String, u64)> {
+    let git_dir = crate::git::gitdir::resolve_git_dirs(std::path::Path::new(root))?.git_dir;
+    let began = std::fs::metadata(git_dir.join("BISECT_START"))
+        .and_then(|file| file.modified())
+        .ok()?;
+    let began = began.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let head = crate::ops::detached_at(&git_dir).ok().flatten()?;
+    Some((head, began))
 }
 
 /// Marks `hash` (or the commit checked out) as good, bad or skipped; git then checks out the next
@@ -193,17 +216,19 @@ pub fn bisect_mark(root: &str, verdict: BisectVerdict, hash: Option<&str>) -> Ap
         crate::ops::not_an_option(hash, "revision")?;
         args.push(hash);
     }
-    let out = step(root, &args)?;
-    Ok(summary_line(&out))
+    step(root, &args)
 }
 
-/// Ends the bisect and checks out the branch it started from. Refused as [`bisect_mark`] is.
+/// Ends the bisect and checks out the branch it started from. Refused as [`bisect_mark`] is. Returns the
+/// commits made during it that nothing names now, to say: git warns only of the one it was on, and a
+/// *Good* left the others in silence.
 ///
 /// `git bisect reset` checks the branch out first and ends the bisect after: when the checkout
 /// fails, its `post-checkout` hook alone included, git returns before ending it. The bisect is
 /// then still running, and said so as a failure, never as the checkout done.
-pub fn bisect_reset(root: &str) -> AppResult<()> {
+pub fn bisect_reset(root: &str) -> AppResult<Option<String>> {
     refuse_during_operation(root)?;
+    let began = detached_since(root).map(|(_, began)| began);
     let result = crate::ops::checkout_step(
         root,
         &["bisect", "reset"],
@@ -219,7 +244,9 @@ pub fn bisect_reset(root: &str) -> AppResult<()> {
         None,
     );
     match result {
-        Ok(_) => Ok(()),
+        Ok(step) => Ok(began
+            .and_then(|began| crate::ops::by_the_bisect(root, None, began))
+            .or(step.left)),
         Err(error) if still_bisecting(root) => Err(not_ended(error)),
         Err(error) => Err(error),
     }

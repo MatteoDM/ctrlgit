@@ -2419,6 +2419,14 @@ fn check_out_pull_request(
                 )
                 .to_string());
             }
+            if let Some(left) = crate::ops::by_a_checkout(root, &stderr) {
+                let done = format!(
+                    "Checked out {} {}{number_or_id}",
+                    provider.item_name(),
+                    provider.number_sign()
+                );
+                return Ok(crate::ops::and_left(&done, Some(&left)));
+            }
             return Ok(if !stdout.is_empty() {
                 stdout
             } else if !stderr.is_empty() {

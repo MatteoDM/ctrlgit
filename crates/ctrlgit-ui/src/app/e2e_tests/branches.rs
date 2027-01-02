@@ -215,6 +215,16 @@ fn e2e_a_worktree_list_git_cannot_read_says_so_in_the_sidebar() {
     );
 }
 
+/// The *Remove Worktree* or *Prune Worktrees* dialog has read what goes.
+fn wait_for_the_loss(d: &mut Driver) {
+    d.run_until("what goes to be read", |app| match &app.prompt_modal {
+        Some(PromptModal::RemoveWorktree(form)) => !form.loss.waits(),
+        Some(PromptModal::PruneWorktrees(form)) => !form.read.waits(),
+        _ => false,
+    });
+    d.settle_until_still();
+}
+
 #[test]
 fn e2e_force_removing_a_worktree_asks_first() {
     run_isolated!("e2e_force_removing_a_worktree_asks_first", |area| {
@@ -245,24 +255,29 @@ fn e2e_force_removing_a_worktree_asks_first() {
             d.app.prompt_modal,
             Some(PromptModal::RemoveWorktree(_))
         ));
-        let force = "Remove it even with uncommitted or untracked files (--force): they are lost";
+        let force = "Force (--force): delete uncommitted and untracked files and submodules too";
         assert_eq!(d.toggled(force), Some(false), "never forced unless ticked");
+        wait_for_the_loss(&mut d);
+        assert!(d.has_text_containing("0 changed and 1 untracked file(s)"));
+        assert!(d.has("    work.txt"), "{:?}", d.visible_labels());
         d.click_label("Cancel");
         d.settle();
         assert!(side.join("work.txt").exists());
 
-        // Without --force git refuses, and nothing is lost.
+        // Without --force git would refuse: the button is off, and nothing is lost.
         d.context_click_label(&row);
         d.click_label("\u{E4A6} Remove This Worktree\u{2026}");
-        d.settle();
+        wait_for_the_loss(&mut d);
         d.click_label("Remove Worktree");
-        d.run_until("git's refusal", |app| app.local_jobs_pending == 0);
+        d.settle();
+        assert!(d.app.prompt_modal.is_some(), "still asking");
+        d.key(Key::Escape, Modifiers::NONE);
         d.settle();
         assert!(side.join("work.txt").exists());
 
         d.context_click_label(&row);
         d.click_label("\u{E4A6} Remove This Worktree\u{2026}");
-        d.settle();
+        wait_for_the_loss(&mut d);
         d.click_label(force);
         d.click_label("Remove Worktree");
         d.run_until("the worktree to be removed", |app| {
@@ -294,8 +309,13 @@ fn e2e_the_palette_prunes_a_worktree_whose_folder_was_deleted() {
             d.app.execute_palette_command(
                 crate::modals::command_palette::PaletteCommand::PruneWorktrees,
             );
+            wait_for_the_loss(&mut d);
+            d.click_label("Prune 1 Worktree");
             d.run_until("the prune to finish", |app| app.local_jobs_pending == 0);
-            assert_eq!(status_text(&d.app), "Pruned stale worktrees");
+            assert_eq!(
+                status_text(&d.app),
+                "Pruned 1 worktree whose folder is gone"
+            );
             assert!(!git_stdout(&repo, &["worktree", "list"]).contains("gone-tree"));
         },
     );
@@ -2453,7 +2473,11 @@ fn e2e_sidebar_picked_branches_and_tags_are_deleted_after_confirmation() {
                 app.local_jobs_pending == 0
                     && app.repo_state.as_ref().is_some_and(|r| r.tags.is_empty())
             });
-            assert_eq!(status_text(&d.app), "Deleted tag 't3'");
+            let status = status_text(&d.app);
+            assert!(
+                status.starts_with("Deleted tag 't3' (git tag t3 "),
+                "{status}"
+            );
         },
     );
 }
@@ -2607,7 +2631,7 @@ fn e2e_removing_a_worktree_says_first_that_files_set_aside_there_wait() {
                         delete_remote: false,
                     },
                 );
-                d.settle();
+                wait_for_the_loss(d);
             };
             ask(&mut d);
             let note = format!(
@@ -2672,7 +2696,7 @@ fn e2e_removing_a_worktree_with_changes_needs_force_and_a_lock_stops_it() {
                         delete_remote: false,
                     },
                 );
-                d.settle();
+                wait_for_the_loss(d);
             };
             let remove = |d: &mut Driver| {
                 ask(d);
@@ -2680,10 +2704,13 @@ fn e2e_removing_a_worktree_with_changes_needs_force_and_a_lock_stops_it() {
                 d.run_until("the removal to end", |app| app.local_jobs_pending == 0);
             };
 
-            // Like `git worktree remove`: refused while the worktree has untracked files.
+            // `git worktree remove` refuses while the worktree has untracked files: the button is off
+            // without Force.
             remove(&mut d);
-            let status = status_text(&d.app);
-            assert!(is_failure_status(&status), "{status}");
+            d.settle();
+            assert!(d.app.prompt_modal.is_some(), "{:?}", d.visible_labels());
+            d.click_label("Cancel");
+            d.settle();
             assert!(side.join("work.txt").exists());
 
             fs::remove_file(side.join("work.txt")).expect("remove work.txt");

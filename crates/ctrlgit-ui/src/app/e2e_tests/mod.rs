@@ -1072,6 +1072,10 @@ impl Driver {
         })
     }
 
+    fn has_text_containing(&self, part: &str) -> bool {
+        self.texts.iter().any(|hit| hit.text.contains(part))
+    }
+
     fn has_text_starting_with(&self, start: &str) -> bool {
         self.texts.iter().any(|hit| hit.text.starts_with(start))
     }
@@ -2492,6 +2496,7 @@ mod markdown;
 mod markdown_limits;
 mod menus;
 mod merge_tool_window;
+mod names_left;
 mod open_state;
 mod palette;
 mod perf_report;

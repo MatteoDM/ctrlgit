@@ -7372,13 +7372,14 @@ pub(crate) fn absorb_git_dirs(root: &str, path: &str) -> AppResult<()> {
 
 /// What `git submodule deinit -f` of the submodule checked out at `root` deletes that no `git
 /// status` there lists: its ignored files and folders (`git ls-files --others --ignored
-/// --exclude-standard --directory`, a folder counted once), and its files marked *Assume
+/// --exclude-standard --directory`, a folder named once), and its files marked *Assume
 /// Unchanged* or *Skip Worktree* whose content is not the one the index records
 /// ([`marked_with_changes_on_disk`]; one already deleted from the disk loses nothing more). For the confirmation of *Delete
 /// Submodule…* (U5). Two git commands, one more for the *Assume Unchanged* files when there are
-/// some; read on a thread, when the dialog opens.
-pub(crate) fn deleted_unlisted(root: &str) -> AppResult<(usize, usize)> {
-    let ignored = nul_separated(&git_exec(
+/// some; read on a thread, when the dialog opens. Last, the folders git could not look into, which it only
+/// warns of.
+pub(crate) fn deleted_unlisted(root: &str) -> AppResult<(Vec<String>, Vec<String>, Vec<String>)> {
+    let (ignored, said) = crate::git::exec::git_exec_with_stderr(
         root,
         &[
             "ls-files",
@@ -7388,11 +7389,18 @@ pub(crate) fn deleted_unlisted(root: &str) -> AppResult<(usize, usize)> {
             "--exclude-standard",
             "--directory",
         ],
-    )?)
-    .len();
+    )?;
+    let unread = (said.lines())
+        .filter_map(|line| {
+            line.split_once("could not open directory '")?
+                .1
+                .rsplit_once("': ")
+        })
+        .map(|(folder, _)| format!("{}/", folder.trim_end_matches('/')))
+        .collect();
     // *Skip Worktree* ones too (counter-review of code review 2026-12-01b, M2).
-    let assumed = marked_with_changes_on_disk(root)?.len();
-    Ok((ignored, assumed))
+    let assumed = marked_with_changes_on_disk(root)?;
+    Ok((nul_separated(&ignored), assumed, unread))
 }
 
 /// The clone of a deleted submodule (`folder`, in the parent's Git directory) moved to the bin
@@ -7464,15 +7472,20 @@ pub(crate) struct SubmoduleUpdate<'a> {
 /// With a nested repository that runs commands of its own ([`crate::trust_nested`]), one level at a
 /// time: the commit a submodule moves to may have it as a submodule. So too when a commit is not
 /// here yet: what it does inside is looked at once it is.
-pub(crate) fn update_submodules(root: &str, how: SubmoduleUpdate<'_>) -> AppResult<String> {
+///
+/// Returns what it left on no branch of the commits made in them, to say: a submodule is checked out with
+/// no branch, where a commit is easily made, and `git submodule update` leaves it without a word
+/// ([`super::left_behind::HeadsAt`]).
+pub(crate) fn update_submodules(root: &str, how: SubmoduleUpdate<'_>) -> AppResult<Option<String>> {
     let free = crate::trust_nested::is_free(Path::new(root));
     let seen = super::submodule::before_an_update(root, how, None, free)?;
-    run_submodule_update(root, how, seen)
+    let before = super::left_behind::HeadsAt::read(root, how.paths, how.recursive);
+    super::left_behind::updated(run_submodule_update(root, how, seen), &before)
 }
 
 /// The update `git pull` does with `submodule.recurse` on: `git submodule update --recursive`,
 /// with `--rebase` when the pull rebased, else `--checkout`.
-pub(crate) fn update_submodules_pulled(root: &str, rebase: bool) -> AppResult<String> {
+pub(crate) fn update_submodules_pulled(root: &str, rebase: bool) -> AppResult<Option<String>> {
     update_submodules(
         root,
         SubmoduleUpdate {

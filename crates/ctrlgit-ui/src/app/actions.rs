@@ -390,7 +390,10 @@ impl CtrlGitApp {
             SidebarAction::UpdateAllSubmodules => {
                 self.queue_local_job("Updating all submodules", None, move |root| {
                     ctrlgit_core::ops::update_submodules(root, None, true)
-                        .map(|_| "Updated all submodules (recursive)".to_string())
+                        .map(|left| {
+                            let done = "Updated all submodules (recursive)";
+                            ctrlgit_core::ops::and_left(done, left.as_deref())
+                        })
                         .map_err(|e| failed("Submodule update failed", e))
                 });
             }
@@ -558,13 +561,7 @@ impl CtrlGitApp {
                 delete_branch,
                 delete_remote,
             } => self.open_remove_worktree(&path, delete_branch, delete_remote),
-            SidebarAction::PruneWorktrees => {
-                self.queue_local_job("Pruning worktrees", None, move |root| {
-                    worktree_prune(root)
-                        .map(|_| "Pruned the worktrees whose folder is gone".to_string())
-                        .map_err(|e| failed("Prune failed", e))
-                });
-            }
+            SidebarAction::PruneWorktrees => self.open_prune_worktrees(),
             SidebarAction::AddWorktreePrompt(reference) => self.open_add_worktree(reference),
             SidebarAction::LockWorktreePrompt(path) => {
                 self.open_dialog(
@@ -792,7 +789,7 @@ impl CtrlGitApp {
             }
             BranchAction::ForceDeletePrompt(name) => {
                 let root = self.repo_root.clone();
-                let commits = prompt_modal::BranchCommitsRead::start(&self.repaint, &root, &name);
+                let commits = question_read::commits_of_a_branch(&self.repaint, &root, &name);
                 self.open_dialog(root, PromptModal::DeleteBranchConfirm { name, commits });
             }
             BranchAction::SetUpstreamPrompt(branch) => self.set_upstream_prompt(branch),
@@ -994,11 +991,15 @@ impl CtrlGitApp {
                     false,
                     move |root| {
                         let switched = current.as_deref() != Some(into.as_str());
-                        if switched {
-                            check_out_first(root, &into, "merge")?;
-                        }
+                        let left = match switched {
+                            true => check_out_first(root, &into, "merge")?,
+                            false => None,
+                        };
                         merge(root, &source)
-                            .map(|_| format!("Merged '{source}' into '{into}'"))
+                            .map(|_| {
+                                let done = format!("Merged '{source}' into '{into}'");
+                                ctrlgit_core::ops::and_left(&done, left.as_deref())
+                            })
                             .map_err(|e| {
                                 // The checkout stays: said first, as the graph shows it (the
                                 // targeted review of 0.32, minor 23).
@@ -1037,12 +1038,19 @@ impl CtrlGitApp {
                         if other.is_some() {
                             refuse_untracked_in_the_way(root, &branch)?;
                         }
-                        rebase(root, &onto, other)
+                        let (rebased, left) =
+                            ctrlgit_core::ops::with_what_head_leaves(root, || {
+                                rebase(root, &onto, other)
+                            });
+                        // The branch checked out, or the commit, is rewritten, not left.
+                        let left = left.filter(|_| other.is_some());
+                        rebased
                             .map(|moved| {
-                                format!(
+                                let done = format!(
                                     "Rebased '{branch}' onto '{onto}'.{}",
                                     super::branch_tools::stacked_note(&moved)
-                                )
+                                );
+                                ctrlgit_core::ops::and_left(&done, left.as_deref())
                             })
                             .map_err(super::branch_tools::rebase_failed)
                     },
@@ -2197,7 +2205,10 @@ impl CtrlGitApp {
             PaletteCommand::UpdateAllSubmodules => {
                 self.queue_local_job("Updating all submodules", None, move |root| {
                     ctrlgit_core::ops::update_submodules(root, None, true)
-                        .map(|_| "Updated all submodules (recursive)".to_string())
+                        .map(|left| {
+                            let done = "Updated all submodules (recursive)";
+                            ctrlgit_core::ops::and_left(done, left.as_deref())
+                        })
                         .map_err(|e| failed("Submodule update failed", e))
                 });
             }
@@ -2235,13 +2246,7 @@ impl CtrlGitApp {
                 })
             }
             PaletteCommand::RemoveWorktree => self.open_worktree_pick(),
-            PaletteCommand::PruneWorktrees => {
-                self.queue_local_job("Pruning worktrees", None, |root| {
-                    worktree_prune(root)
-                        .map(|_| "Pruned stale worktrees".to_string())
-                        .map_err(|e| failed("Error pruning worktrees", e))
-                });
-            }
+            PaletteCommand::PruneWorktrees => self.open_prune_worktrees(),
             PaletteCommand::OpenCompare => {
                 self.active_tab = AppTab::Compare;
                 self.bisect_open = false;
@@ -2672,14 +2677,19 @@ fn refuse_untracked_in_the_way(root: &str, branch: &str) -> Result<(), String> {
 /// Checks out `name` before `what` ("merge", "rebase") there. A checkout whose `post-checkout`
 /// hook alone failed is done (git switched first): what follows it still runs. One done in part
 /// otherwise (files left behind) stops there, said as it is with `what` not started: it would
-/// carry what was left as changes.
-pub(super) fn check_out_first(root: &str, name: &str, what: &str) -> Result<(), String> {
-    match checkout(root, name) {
-        Ok(_) => Ok(()),
+/// carry what was left as changes. Returns what it left on no branch, to say with what follows.
+pub(super) fn check_out_first(
+    root: &str,
+    name: &str,
+    what: &str,
+) -> Result<Option<String>, String> {
+    let (done, left) = ctrlgit_core::ops::with_what_head_leaves(root, || checkout(root, name));
+    match done {
+        Ok(_) => Ok(left),
         Err(error) => {
             let error = error.to_string();
             if ctrlgit_core::ops::only_post_checkout_hook_failed(&error) {
-                Ok(())
+                Ok(left)
             } else if ctrlgit_core::ops::is_partly_done(&error) {
                 // Switched: never "Could not check out", which the note above the graph would
                 // then contradict.
@@ -2815,7 +2825,10 @@ impl CtrlGitApp {
             None,
             move |root| {
                 update_submodules(root, Some(std::slice::from_ref(&path)), recursive)
-                    .map(|_| format!("Submodule '{path}' is at its recorded commit"))
+                    .map(|left| {
+                        let done = format!("Submodule '{path}' is at its recorded commit");
+                        ctrlgit_core::ops::and_left(&done, left.as_deref())
+                    })
                     .map_err(|e| failed(&format!("Update of submodule '{path}' failed"), e))
             },
         );
@@ -2847,8 +2860,9 @@ impl CtrlGitApp {
             None,
             move |root| {
                 ctrlgit_core::ops::update_submodule_from_remote(root, &path, recursive)
-                    .map(|_| {
-                        format!("Submodule '{path}' is at the tip of its remote branch: commit it here to record it")
+                    .map(|left| {
+                        let done = format!("Submodule '{path}' is at the tip of its remote branch: commit it here to record it");
+                        ctrlgit_core::ops::and_left(&done, left.as_deref())
                     })
                     .map_err(|e| failed("Submodule update from its remote failed", e))
             },
@@ -2937,7 +2951,7 @@ mod check_out_first_tests {
                 .expect("make the hook executable");
         }
         let root = repo.to_str().expect("UTF-8 path");
-        assert_eq!(check_out_first(root, "other", "merge"), Ok(()));
+        assert_eq!(check_out_first(root, "other", "merge"), Ok(None));
         assert_eq!(git(&repo, &["branch", "--show-current"]), "other");
         let refused = check_out_first(root, "nope", "merge").expect_err("no such branch");
         assert!(

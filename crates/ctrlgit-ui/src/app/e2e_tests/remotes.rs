@@ -3457,6 +3457,7 @@ fn e2e_wide_dialogs_keep_their_title_bar_over_their_content() {
                     "Remove Remote",
                     PromptModal::RemoveRemoteConfirm {
                         name: "github-mycompany-platform-team-fork".into(),
+                        left: crate::app::question_read::LeftRead::read(Default::default()),
                     },
                 ),
             ];

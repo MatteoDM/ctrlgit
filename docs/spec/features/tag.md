@@ -54,7 +54,8 @@ Acceptance:
 Deletes one tag, the tags picked in the sidebar, or every tag on a commit, from this repository only.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::delete_tag(root, name) -> AppResult<()>`
+- **Function**: `ctrlgit_core::ops::delete_tag(root, name) -> AppResult<String>` (the sentence of what it did); what
+  only the tags have: `ctrlgit_core::ops::commits_only_in(root, going: &[String]) -> AppResult<CommitsLeft>`
 - **Implemented in**: `DestructiveAction::DeleteTags` (`crates/ctrlgit-ui/src/app/prompt_modal.rs`, through
   `request_destructive`), `PromptModal::DeleteAllTagsConfirm`; `SidebarAction::DeleteTag` / `DeleteTags`
   (`app/actions.rs`), `GraphAction::DeleteTag` (`app/graph_tab.rs`).
@@ -67,20 +68,25 @@ Deletes one tag, the tags picked in the sidebar, or every tag on a commit, from 
 - **Asks**: *Delete tag '<t>' from this repository? Undo can't bring it back.* followed by what the remotes' last tag
   lists say (`tags_on_remotes_said`, from the refresh's state, nothing read): *<remote> has it* (or *<a> and <b> have
   it*)*: the next fetch brings it back (git fetches the tags of the commits it gets); until then it is listed as a
-  remote tag.*, *<remote> has it on another commit: a fetch may bring back the remote's; until then it is listed as
-  a remote tag.*; for several tags, *A remote has '<t>'* (or *Remotes have <t1>, <t2>*)*: a fetch brings it back…*
-  and *No remote has '<t>'* (or *the others*)*, as of the last fetch.*, *No remote has it, as of the last fetch.*, *Whether <remote> has it is not
-  known: its tags have not been read yet (a Fetch reads them).* or *No remote is configured: no copy is kept
-  anywhere.*; for a commit: **Delete All Tags on Commit**, the same sentence, **Delete All (<n> tags)** or *Cancel
-  (Esc)*.
+  remote tag.*, *<remote> has it on another commit: a fetch may bring back the remote's; until then it is listed as a
+  remote tag.*; for several tags, *A remote has '<t>'* (or *Remotes have <t1>, <t2>*)*: a fetch brings it back…* and
+  *No remote has '<t>'* (or *the others*)*, as of the last fetch.*, *No remote has it, as of the last fetch.*, *Whether
+  <remote> has it is not known: its tags have not been read yet (a Fetch reads them).* or *No remote is configured: no
+  copy is kept anywhere.*; for a commit: **Delete All Tags on Commit**, the same sentence, **Delete All (<n> tags)** or
+  *Cancel (Esc)*. What only the tag has, read on a thread while the question is open: *1 commit is in no other branch
+  or tag, the last <hash> <subject>. Nothing will name it: until git cleans up, the Reflog or Find Lost Commits has
+  it.*
 - **Plan**: `git tag -d <name>`, one per tag.
 - **Thread**: background, queued.
 - **Danger**: Confirm, always: Undo cannot bring a tag back.
 - **Undo**: not undone (the question says so); a tag still on the remote shows as a remote tag and comes back with
   `tag.restore`.
-- **After**: *Deleted tag '<t>'*, or *Deleted tags: …*; failure *Failed to delete tag '<t>': <message>*.
+- **After**: *Deleted tag '<t>' (git tag <t> <id> brings it back)*, the id of the tag itself, so with its message and
+  its signature, or *Deleted tags: …*; failure *Failed to delete tag '<t>': <message>*.
 - **Uses**: `tag.remote-tags`, `tag.restore`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_deleting_all_tags_on_a_commit_asks_first`,
+- **Tested by**:
+  `crates/ctrlgit-ui/src/app/e2e_tests/names_left.rs::tag_delete__e2e_says_the_commits_only_it_has_and_they_are_found_after`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_deleting_all_tags_on_a_commit_asks_first`,
   `branches.rs::e2e_sidebar_picked_branches_and_tags_are_deleted_after_confirmation`,
   `crates/ctrlgit-core/tests/test_repo.rs::test_tag_annotated_and_signed_crud`,
   `crates/ctrlgit-ui/src/app/e2e_tests/remote_tags.rs::tag_delete__a_tag_deleted_from_the_graph_stays_as_the_remotes_after_a_failed_background_fetch`,
@@ -91,7 +97,10 @@ Deletes one tag, the tags picked in the sidebar, or every tag on a commit, from 
 
 Acceptance:
 
-- [ ] *Delete Tag…* on `v1` asks first; confirming runs `git tag -d v1` and the status says *Deleted tag 'v1'*.
+- [ ] *Delete Tag…* on `v1` asks first; confirming runs `git tag -d v1` and the status says *Deleted
+      tag 'v1'* with the command that brings it back.
+- [ ] A tag alone on a commit: the question names the commit, and *Find Lost Commits* lists it after; a tag on a commit
+      of a branch: the question says nothing of commits.
 - [ ] *Cancel* in the question leaves `v1`.
 - [ ] *Git: Delete Tag…* lists the tags and asks the same question first; with no tag it says *The repository has no
       tag*.

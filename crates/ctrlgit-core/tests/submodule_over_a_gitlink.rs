@@ -550,7 +550,7 @@ fn submodule_update__an_ordinary_update_runs_one_git_command() {
             .collect()
     };
     record(&f.parent, "lib", &f.with_inner);
-    let update = || update_submodules(f.root(), None, true).unwrap();
+    let update = || drop(update_submodules(f.root(), None, true).unwrap());
     assert_eq!(
         commands(&update),
         ["git submodule update --init --recursive"]
@@ -574,7 +574,7 @@ fn submodule_update__an_ordinary_update_runs_one_git_command() {
     // The file is where the submodule has nothing of its own, checked out and not.
     git(&lib, &["submodule", "--quiet", "deinit", "-f", "inner"]);
     record(&f.parent, "lib", &f.with_file);
-    let ran = commands(&|| update_submodules(f.root(), None, false).unwrap());
+    let ran = commands(&|| drop(update_submodules(f.root(), None, false).unwrap()));
     assert_eq!(ran, ["git submodule update --init"]);
     assert!(lib.join("inner").is_file());
 }

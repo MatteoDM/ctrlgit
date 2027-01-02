@@ -305,6 +305,7 @@ pub(super) fn run_branch_cleanup(
     forced: &[String],
 ) -> Result<String, String> {
     let mut deleted = Vec::new();
+    let mut not_merged = Vec::new();
     let mut kept = Vec::new();
     for (names, force) in [(merged, false), (forced, true)] {
         if names.is_empty() {
@@ -312,6 +313,10 @@ pub(super) fn run_branch_cleanup(
         }
         let done = ctrlgit_core::ops::delete_branches(root, names, force)
             .map_err(|e| format!("Clean up failed: {e}"))?;
+        // Nothing else may have their commits: what brings them back is said.
+        if force {
+            not_merged.extend(done.were_at);
+        }
         deleted.extend(done.deleted);
         kept.extend(done.kept);
     }
@@ -320,6 +325,16 @@ pub(super) fn run_branch_cleanup(
         1 => format!("Deleted branch '{}'", deleted[0]),
         n => format!("Deleted {n} branches"),
     };
+    if !not_merged.is_empty() {
+        let shown: Vec<String> = (not_merged.iter().take(3))
+            .map(|(name, at)| format!("'{name}' was at {at}"))
+            .collect();
+        let more = match not_merged.len() - shown.len() {
+            0 => String::new(),
+            more => format!(" and {more} more, in the Git Console"),
+        };
+        status.push_str(&format!(" (not merged: {}{more})", shown.join(", ")));
+    }
     for (name, reason) in kept.iter().take(3) {
         status.push_str(&format!("; kept '{name}': {reason}"));
     }

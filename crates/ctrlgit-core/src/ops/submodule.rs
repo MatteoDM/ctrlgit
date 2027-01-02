@@ -6,21 +6,25 @@ use std::collections::HashMap;
 
 /// After a checkout, moves the submodules the user initialised to the commits the new HEAD
 /// records: `git submodule update` without `--init`, so a submodule left out on purpose (a large
-/// optional one) is not cloned.
-pub fn update_submodules_after_checkout(root: &str, recursive: bool) -> AppResult<()> {
+/// optional one) is not cloned. Returns the commits it left on no branch in them, to say, as the two
+/// below do.
+pub fn update_submodules_after_checkout(root: &str, recursive: bool) -> AppResult<Option<String>> {
     super::working_tree_guard::update_submodules(
         root,
         super::working_tree_guard::SubmoduleUpdate {
             recursive,
             ..Default::default()
         },
-    )?;
-    Ok(())
+    )
 }
 
 /// `git submodule update --init [--recursive] [-- <paths>]`, each path a `:(literal)` pathspec:
 /// a submodule at `lib[1]` is not a pattern that also updates `lib1`.
-pub fn update_submodules(root: &str, paths: Option<&[String]>, recursive: bool) -> AppResult<()> {
+pub fn update_submodules(
+    root: &str,
+    paths: Option<&[String]>,
+    recursive: bool,
+) -> AppResult<Option<String>> {
     super::working_tree_guard::update_submodules(
         root,
         super::working_tree_guard::SubmoduleUpdate {
@@ -29,8 +33,7 @@ pub fn update_submodules(root: &str, paths: Option<&[String]>, recursive: bool) 
             recursive,
             ..Default::default()
         },
-    )?;
-    Ok(())
+    )
 }
 
 /// Whether [`before_an_update`] saw all that the update does.
@@ -130,7 +133,7 @@ pub(crate) fn refuse_what_a_recursive_move_deletes(root: &str, target: &str) -> 
 
 /// Whether git moves the submodules of `root` too, with a checkout, a reset or a pull
 /// (`submodule.recurse`). With the in-process reads off no git runs to ask where there is none.
-fn git_moves_submodules(root: &str) -> bool {
+pub(super) fn git_moves_submodules(root: &str) -> bool {
     (crate::git::inproc::enabled() || shows_submodules(Path::new(root)))
         && super::submodule_fetch::updates_submodules(root)
 }
@@ -1234,7 +1237,11 @@ pub fn sync_submodules(root: &str, paths: Option<&[String]>, recursive: bool) ->
 /// Checks the submodule at `path` out at the tip of the branch it tracks on its remote:
 /// `git submodule update --init --remote [--recursive] -- :(literal)<path>`. The parent then
 /// shows the submodule as changed, to commit when wanted.
-pub fn update_submodule_from_remote(root: &str, path: &str, recursive: bool) -> AppResult<()> {
+pub fn update_submodule_from_remote(
+    root: &str,
+    path: &str,
+    recursive: bool,
+) -> AppResult<Option<String>> {
     not_an_option(path, "submodule path")?;
     super::working_tree_guard::update_submodules(
         root,
@@ -1245,8 +1252,7 @@ pub fn update_submodule_from_remote(root: &str, path: &str, recursive: bool) -> 
             recursive,
             ..Default::default()
         },
-    )?;
-    Ok(())
+    )
 }
 
 /// Points the submodule `name` at `path` to another URL: `git config --file .gitmodules
@@ -2073,14 +2079,24 @@ pub struct SubmoduleWorkLost {
     /// dialogs name them, as *Discard Submodule Changes…* does (Windows verification of
     /// 2026-12-02: they only counted them).
     pub named: Vec<String>,
-    /// Its ignored files and folders (a folder counted once), which no list shows.
-    pub ignored: usize,
+    /// Its ignored files and folders (a folder named once, ending in `/`), which no list shows: the files
+    /// first, as a `.env` is the user's and a build's folder is not.
+    pub ignored: Vec<String>,
+    /// The repositories of their own in those folders, ending in `/`: with their history and what was
+    /// sent nowhere (SUBMODULE-9 of the search for lost work).
+    pub ignored_repositories: Vec<String>,
+    /// Not all of those folders was looked at for repositories: they hold too much ([`MOST_LOOKED_AT`]), or
+    /// one can't be listed.
+    pub not_all_looked_at: bool,
     /// Its files marked *Assume Unchanged* or *Skip Worktree* with local changes, which no list
     /// shows either.
-    pub assumed: usize,
+    pub assumed: Vec<String>,
     /// What the folders of the submodules nested in it that are not checked out hold (each
-    /// entry), which `deinit` deletes with its folder (code review 2026-12-01b, M2).
-    pub nested_not_checked_out: usize,
+    /// entry, paths from its top), which `deinit` deletes with its folder (code review 2026-12-01b,
+    /// M2): also of a gitlink `.gitmodules` does not declare.
+    pub nested_not_checked_out: Vec<String>,
+    /// Its untracked folders that can't be looked into: anything may be there.
+    pub unread: Vec<String>,
     /// When it is not checked out: what its folder holds all the same (files the user put
     /// there, a build's output), which no list shows and the deletion takes with the folder
     /// ([`not_checked_out_contents`]; code review 2026-12-01, C4).
@@ -2090,10 +2106,64 @@ pub struct SubmoduleWorkLost {
 impl SubmoduleWorkLost {
     /// Whether anything at all is lost.
     pub fn any(&self) -> bool {
-        self.changed + self.untracked + self.ignored + self.assumed + self.nested_not_checked_out
-            > 0
+        self.changed + self.untracked > 0
+            || !self.nested_not_checked_out.is_empty()
+            || !self.unread.is_empty()
+            || !self.ignored.is_empty()
+            || !self.assumed.is_empty()
             || !self.not_checked_out.is_empty()
     }
+}
+
+/// Whether the repository at `root` has a submodule checked out: git then removes its worktree only with
+/// `--force`.
+pub(super) fn has_submodules_checked_out(root: &str) -> bool {
+    (index_gitlinks_with_ids(root).iter())
+        .any(|(path, _)| Path::new(root).join(path).join(".git").exists())
+}
+
+/// How many files and folders are looked at for the repositories in the ignored folders of a working
+/// tree: a `node_modules` has 50 000, and a look costs a second or two on a slow disk.
+const MOST_LOOKED_AT: usize = 100_000;
+
+/// The repositories at or under `folders` (paths from `top`), each ending in `/`, and whether all was
+/// looked at: what a `looked` of [`MOST_LOOKED_AT`] allows. No link is followed, nor a repository gone
+/// into.
+fn repositories_under(top: &Path, folders: &[String], looked: &mut usize) -> (Vec<String>, bool) {
+    let mut found = Vec::new();
+    let mut all = true;
+    let mut pending: Vec<String> = folders
+        .iter()
+        .filter(|folder| folder.ends_with('/'))
+        .cloned()
+        .collect();
+    while let Some(folder) = pending.pop() {
+        if *looked >= MOST_LOOKED_AT || crate::git::exec::cancel_asked() {
+            return (found, false);
+        }
+        let here = top.join(&folder);
+        let Ok(entries) = std::fs::read_dir(&here) else {
+            all = false;
+            continue;
+        };
+        let mut inside = Vec::new();
+        let mut repository = false;
+        for entry in entries.flatten() {
+            *looked += 1;
+            let name = entry.file_name();
+            repository |= name == ".git";
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                inside.push(format!("{folder}{}/", name.to_string_lossy()));
+            }
+        }
+        if repository || is_git_directory(&here) {
+            found.push(folder);
+        } else {
+            pending.extend(inside);
+        }
+    }
+    found.sort();
+    (found, all)
 }
 
 /// What the folder of the submodule at `path` holds when it is not checked out (no `.git` in
@@ -2113,9 +2183,10 @@ fn not_checked_out_contents(root: &str, path: &str) -> Vec<String> {
     if !meta.is_dir() {
         return vec![path.to_string()];
     }
-    let mut found: Vec<String> = std::fs::read_dir(&sub)
-        .into_iter()
-        .flatten()
+    let Ok(entries) = std::fs::read_dir(&sub) else {
+        return vec![format!("{path}/")];
+    };
+    let mut found: Vec<String> = entries
         .flatten()
         .map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -2125,6 +2196,27 @@ fn not_checked_out_contents(root: &str, path: &str) -> Vec<String> {
         .collect();
     found.sort();
     found
+}
+
+/// What the folders of the gitlinks of the index at `root` that are not checked out hold
+/// ([`not_checked_out_contents`]), declared in `.gitmodules` or not: no list shows either.
+fn in_gitlinks_not_checked_out(root: &str) -> impl Iterator<Item = String> {
+    index_gitlinks_in_conflict_too(root)
+        .into_iter()
+        .filter(|(path, _)| crate::git::parse::is_path_inside(path))
+        .flat_map(move |(path, _)| not_checked_out_contents(root, &path))
+}
+
+/// The submodules checked out in the repository at `repo`, which is `depth` levels down.
+fn submodules_checked_out(repo: &Path, depth: usize) -> Vec<String> {
+    if depth >= crate::git::parse::NESTED_SUBMODULE_DEPTH || !repo.join(".gitmodules").exists() {
+        return Vec::new();
+    }
+    let declared = crate::git::parse::declared_submodules(&repo.to_string_lossy(), false);
+    (declared.unwrap_or_default().into_iter())
+        .map(|(path, _)| path)
+        .filter(|path| repo.join(path).join(".git").exists())
+        .collect()
 }
 
 /// Refuses, before anything is done, to hand the bin a name read with `\u{FFFD}` for bytes that
@@ -2230,23 +2322,12 @@ pub(super) fn work_deinit_deletes(
                     .into_iter()
                     .map(|repository| format!("{prefix}{}", repository.to_bin())),
             );
-            if depth < crate::git::parse::NESTED_SUBMODULE_DEPTH
-                && repo.join(".gitmodules").exists()
-            {
-                for (nested, _) in
-                    crate::git::parse::declared_submodules(&repo_root, false).unwrap_or_default()
-                {
-                    let folder = repo.join(&nested);
-                    if folder.join(".git").exists() {
-                        pending.push((folder, format!("{prefix}{nested}/"), depth + 1));
-                    } else {
-                        work.extend(
-                            not_checked_out_contents(&repo_root, &nested)
-                                .into_iter()
-                                .map(|entry| format!("{prefix}{entry}")),
-                        );
-                    }
-                }
+            work.extend(
+                in_gitlinks_not_checked_out(&repo_root).map(|entry| format!("{prefix}{entry}")),
+            );
+            for nested in submodules_checked_out(&repo, depth) {
+                let prefix = format!("{prefix}{nested}/");
+                pending.push((repo.join(nested), prefix, depth + 1));
             }
         }
         let mut work: Vec<String> = work
@@ -2371,30 +2452,32 @@ fn read_submodule_uncommitted(root: &str, path: &str) -> AppResult<SubmoduleWork
     // no list shows is in any of them.
     let mut pending = vec![(sub, String::new(), 0)];
     let mut unlisted_repositories = Vec::new();
+    let mut looked = 0;
     while let Some((repo, prefix, depth)) = pending.pop() {
         let repo_root = repo.to_string_lossy().into_owned();
-        let (ignored, assumed) = super::working_tree_guard::deleted_unlisted(&repo_root)?;
-        lost.ignored += ignored;
-        lost.assumed += assumed;
+        let (ignored, assumed, unread) = super::working_tree_guard::deleted_unlisted(&repo_root)?;
+        let (repositories, all) = repositories_under(&repo, &ignored, &mut looked);
+        lost.not_all_looked_at |= !all;
+        let here = |name: String| format!("{prefix}{name}");
+        lost.ignored.extend(ignored.into_iter().map(here));
+        lost.ignored_repositories
+            .extend(repositories.into_iter().map(here));
+        lost.assumed.extend(assumed.into_iter().map(here));
+        lost.unread.extend(unread.into_iter().map(here));
         unlisted_repositories.extend(
             repositories_no_list_shows(&repo_root)?
                 .into_iter()
                 .map(|folder| format!("{prefix}{folder}")),
         );
-        if depth < crate::git::parse::NESTED_SUBMODULE_DEPTH && repo.join(".gitmodules").exists() {
-            for (path, _) in
-                crate::git::parse::declared_submodules(&repo_root, false).unwrap_or_default()
-            {
-                let nested = repo.join(&path);
-                if nested.join(".git").exists() {
-                    pending.push((nested, format!("{prefix}{path}/"), depth + 1));
-                } else {
-                    lost.nested_not_checked_out +=
-                        not_checked_out_contents(&repo_root, &path).len();
-                }
-            }
+        lost.nested_not_checked_out
+            .extend(in_gitlinks_not_checked_out(&repo_root).map(here));
+        for nested in submodules_checked_out(&repo, depth) {
+            let prefix = format!("{prefix}{nested}/");
+            pending.push((repo.join(nested), prefix, depth + 1));
         }
     }
+    lost.ignored
+        .sort_by(|a, b| (a.ends_with('/'), a).cmp(&(b.ends_with('/'), b)));
     // A repository git does not open goes whole, named as its folder: its files git lists (those
     // of a bare one) are named and counted with it, not one by one.
     if !unlisted_repositories.is_empty() {
@@ -3533,19 +3616,32 @@ pub fn submodule_clone_to_delete(
     let Some(location) = clone_location(root, name, &settings)? else {
         return Ok(None);
     };
-    if !git_folder_inside(&Path::new(root).join(path)) {
-        return Ok(
-            existing_clone(name, &settings, &location)?.map(|dir| SubmoduleClone {
-                dir,
-                moved_there: false,
-            }),
-        );
-    }
     let refused = |why: String| {
         Err(AppError::Refused(format!(
             "the history of submodule '{name}' is not deleted: {why}"
         )))
     };
+    let sub = Path::new(root).join(path);
+    if !git_folder_inside(&sub) {
+        let Some(dir) = existing_clone(name, &settings, &location)? else {
+            return Ok(None);
+        };
+        // Found by its name: a section of `.gitmodules` renamed since finds the clone another
+        // submodule left (SUBMODULE-10 of the search for lost work).
+        let its_own = crate::git::gitdir::resolve_git_dirs(&sub).map(|dirs| dirs.git_dir);
+        let real = |dir: &Path| dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        if let Some(its_own) = its_own.filter(|its_own| real(its_own) != real(&dir)) {
+            return refused(format!(
+                "the clone of that name, '{}', is another submodule's; its own is '{}'",
+                dir.display(),
+                its_own.display()
+            ));
+        }
+        return Ok(Some(SubmoduleClone {
+            dir,
+            moved_there: false,
+        }));
+    }
     // git 2.56's `deinit` dies then ("the 'submodule.<name>.gitdir' config does not exist"),
     // before anything is done: nothing moves anywhere.
     if settings.paths_configured && !settings.gitdirs.contains_key(name) {
@@ -3981,6 +4077,22 @@ pub fn delete_submodule(root: &str, path: &str, name: &str, remove_clone: bool) 
     } else {
         None
     };
+    // They would lose their repository: their index, their commits and their branches.
+    if let Some(clone) = &clone {
+        let its_own = Path::new(root).join(path).join(".git");
+        let dir = if clone.moved_there {
+            &its_own
+        } else {
+            &clone.dir
+        };
+        if let Some(worktree) = super::worktree_loss::linked_worktrees_of(dir).first() {
+            return Err(AppError::Refused(format!(
+                "Submodule '{path}' was not deleted: the worktree at {} is linked to its clone, and \
+                 would lose its repository. Remove that worktree first, or keep the clone.",
+                worktree.display()
+            )));
+        }
+    }
     let sub = Path::new(root).join(path);
     let initialized = sub.join(".git").exists();
     // `git rm` refuses a submodule while `.gitmodules` has changes not staged, after `deinit -f`

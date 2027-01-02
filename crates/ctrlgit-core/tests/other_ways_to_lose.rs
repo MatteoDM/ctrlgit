@@ -7,6 +7,11 @@
 //! folder only; what writes a file is in `whole_files.rs`. A command put together from other pieces, or an
 //! option not in [`LOOKED_FOR`], is not seen: a net for the next one written, no proof.
 //!
+//! What takes a name from commits (`branch -d`, `tag -d`, `remote remove`, `worktree remove` and `prune`, the
+//! end of a bisect) or `HEAD` from them (every checkout, a bisect's step, `submodule update`) loses no
+//! content, and leaves commits nobody finds again: each place is counted too, with who says what it leaves
+//! (phase 6 of the plan by roots).
+//!
 //! Merges, rebases, cherry-picks, reverts, bisects, `git am` and stashes put back are looked at in one
 //! place, for every git CtrlGit starts (`git/exec.rs`): that it still looks is checked too.
 //!
@@ -220,13 +225,14 @@ const COMMANDS: &[(&str, &str, usize, &str)] = &[
         "ctrlgit-core/ops/worktree.rs",
         "\"--force\"",
         1,
-        "Remove Worktree, asked, and refused over commits of a submodule sent nowhere",
+        "Remove Worktree: its question names all that goes, read again before it runs",
     ),
     (
         "ctrlgit-core/ops/worktree.rs",
         "\"prune\"",
-        1,
-        "Prune Worktrees: those with a submodule's commits sent nowhere are locked first",
+        3,
+        "Prune Worktrees: every record git would forget that was not chosen is locked first, which a \
+         `--dry-run` tells; and a word of a refusal",
     ),
     (
         "ctrlgit-core/over_repositories.rs",
@@ -393,6 +399,206 @@ const DELETIONS: &[(&str, usize, &str)] = &[
     ),
 ];
 
+/// The commands that take a name, or `HEAD`, from commits, as they are written on one line of code; and the
+/// functions every checkout and every submodule update go through.
+const TAKES_A_NAME: &[&str] = &[
+    "\"branch\", flag",
+    "\"branch\", \"-d\"",
+    "\"branch\", \"-D\"",
+    "\"branch\", \"--delete\"",
+    "\"tag\", \"-d\"",
+    "\"tag\", \"--delete\"",
+    "\"update-ref\", \"-d\"",
+    "\"remote\", \"remove\"",
+    "\"remote\", \"rm\"",
+    "\"worktree\", \"remove\"",
+    "\"worktree\", \"prune\"",
+    "\"bisect\", ",
+    "\"stash\", \"branch\"",
+    "\"submodule\", \"update\"",
+    "\"switch\", ",
+    "\"checkout\", \"-",
+    "\"checkout\", &id_str",
+    "[\"checkout\", ",
+    "checkout_step(",
+    "checkout_name_step(",
+    "submodule_update_step(",
+];
+
+/// `(crate/file, what is written there, how many times, who says the commits it leaves)`.
+const NAMES: &[(&str, &str, usize, &str)] = &[
+    (
+        "ctrlgit-core/bisect.rs",
+        "\"bisect\", ",
+        3,
+        "start, the answers and the end: `by_the_bisect`, as git is silent",
+    ),
+    (
+        "ctrlgit-core/bisect.rs",
+        "checkout_step(",
+        2,
+        "the same: what it left is added to git's line, and returned at the end",
+    ),
+    (
+        "ctrlgit-core/types.rs",
+        "\"bisect\", ",
+        1,
+        "a word: what holds a branch in another worktree",
+    ),
+    (
+        "ctrlgit-core/forge.rs",
+        "\"checkout\", &id_str",
+        2,
+        "gh and glab run git's checkout: its warning is read",
+    ),
+    (
+        "ctrlgit-core/forge.rs",
+        "\"checkout\", \"-",
+        1,
+        "az, as the two above",
+    ),
+    (
+        "ctrlgit-core/interactive_rebase.rs",
+        "checkout_step(",
+        1,
+        "a drop of the last commits, which its question names",
+    ),
+    (
+        "ctrlgit-core/ops/branch.rs",
+        "\"branch\", flag",
+        2,
+        "one branch: where it was, and the one other branch with its commits; several: the forced ones are \
+         those not merged, which the question says. With no branch checked out `only_head_has_them` looks first",
+    ),
+    (
+        "ctrlgit-core/ops/branch.rs",
+        "\"checkout\", \"-",
+        3,
+        "arguments of a `checkout_step`",
+    ),
+    (
+        "ctrlgit-core/ops/branch.rs",
+        "[\"checkout\", ",
+        4,
+        "arguments of a `checkout_step`",
+    ),
+    (
+        "ctrlgit-core/ops/operation.rs",
+        "\"update-ref\", \"-d\"",
+        1,
+        "`CHERRY_PICK_HEAD`: a commit of the branch it came from",
+    ),
+    (
+        "ctrlgit-core/ops/partial.rs",
+        "[\"checkout\", ",
+        5,
+        "`checkout_name_step`, and the arguments `moved_to` reads",
+    ),
+    (
+        "ctrlgit-core/ops/working_tree_guard.rs",
+        "[\"checkout\", ",
+        5,
+        "files of a conflict, and files put back: `HEAD` stays",
+    ),
+    (
+        "ctrlgit-core/ops/branch.rs",
+        "checkout_name_step(",
+        3,
+        "a checkout and Reset Local to Here: added to the status line",
+    ),
+    (
+        "ctrlgit-core/ops/branch.rs",
+        "checkout_step(",
+        3,
+        "a checkout and a new branch: added to the status line",
+    ),
+    (
+        "ctrlgit-core/ops/partial.rs",
+        "\"checkout\", \"-",
+        3,
+        "`checkout_name_step`, and the arguments `moved_to` reads",
+    ),
+    (
+        "ctrlgit-core/ops/partial.rs",
+        "checkout_name_step(",
+        1,
+        "the function itself",
+    ),
+    (
+        "ctrlgit-core/ops/partial.rs",
+        "checkout_step(",
+        2,
+        "the function itself, which reads git's warning, and `checkout_name_step`",
+    ),
+    (
+        "ctrlgit-core/ops/partial.rs",
+        "submodule_update_step(",
+        1,
+        "the function itself",
+    ),
+    (
+        "ctrlgit-core/ops/remote.rs",
+        "\"remote\", \"remove\"",
+        1,
+        "its question: `commits_only_in`",
+    ),
+    (
+        "ctrlgit-core/ops/stash.rs",
+        "\"stash\", \"branch\"",
+        1,
+        "git's warning is read",
+    ),
+    (
+        "ctrlgit-core/ops/tag.rs",
+        "\"tag\", \"-d\"",
+        1,
+        "its question (`commits_only_in`), and the command that brings the tag back",
+    ),
+    (
+        "ctrlgit-core/ops/undo.rs",
+        "checkout_name_step(",
+        1,
+        "Undo and Redo of a checkout: added to the status line",
+    ),
+    (
+        "ctrlgit-core/ops/undo.rs",
+        "checkout_step(",
+        1,
+        "`reset --keep` of Undo, which Redo does again",
+    ),
+    (
+        "ctrlgit-core/ops/working_tree_guard.rs",
+        "\"checkout\", \"-",
+        4,
+        "files of a conflict: `HEAD` stays",
+    ),
+    (
+        "ctrlgit-core/ops/working_tree_guard.rs",
+        "\"submodule\", \"update\"",
+        2,
+        "a discard, refused with commits on no branch (`why_a_submodule_stays`) or naming them; every other \
+         update: `HeadsAt`",
+    ),
+    (
+        "ctrlgit-core/ops/working_tree_guard.rs",
+        "submodule_update_step(",
+        2,
+        "the two above",
+    ),
+    (
+        "ctrlgit-core/ops/worktree.rs",
+        "\"worktree\", \"prune\"",
+        2,
+        "its question: `forgotten_worktrees`, read again before it runs; and a `--dry-run`",
+    ),
+    (
+        "ctrlgit-core/ops/worktree.rs",
+        "\"worktree\", \"remove\"",
+        1,
+        "its question: `worktree_loss`, read again before it runs",
+    ),
+];
+
 /// Every source under `dir` that is not test code, by its name from `dir`.
 fn sources(dir: &Path) -> Vec<(String, String)> {
     let mut folders = vec![dir.to_path_buf()];
@@ -519,6 +725,38 @@ fn every_file_ctrlgit_deletes_by_itself_is_known() {
         problems.is_empty(),
         "CtrlGit deletes files itself in a new place, or in one less. A file of the user goes through \
          ops/working_tree_guard.rs; one of CtrlGit's own is listed here with what it is:\n{}",
+        problems.join("\n")
+    );
+}
+
+#[test]
+fn every_command_that_takes_a_name_from_commits_says_what_it_leaves() {
+    let mut found = Vec::new();
+    for name in ["ctrlgit-core", "ctrlgit-ui", "ctrlgit"] {
+        for (file, code) in sources(&crate_sources(name)) {
+            // The words of the settings' search are none.
+            if name == "ctrlgit-ui" && file.starts_with("settings/") {
+                continue;
+            }
+            // On one line, as rustfmt may break a call anywhere.
+            let code = code.split_whitespace().collect::<Vec<_>>().join(" ");
+            for word in TAKES_A_NAME {
+                let count = code.matches(word).count();
+                if count > 0 {
+                    found.push((format!("{name}/{file} {word}"), count));
+                }
+            }
+        }
+    }
+    let listed: Vec<(String, usize)> = NAMES
+        .iter()
+        .map(|(file, word, count, _)| (format!("{file} {word}"), *count))
+        .collect();
+    let problems = against(&listed, &found);
+    assert!(
+        problems.is_empty(),
+        "a git command that takes a branch, a tag, a worktree or HEAD away from commits is new or gone. Say \
+         the commits it leaves that nothing names (ops/left_behind.rs), then list it with who says it:\n{}",
         problems.join("\n")
     );
 }

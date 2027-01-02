@@ -40,6 +40,8 @@ const READS: &[&str] = &[
     "list_locally_ignored_files",
     "local_branches",
     "operation_or_unread",
+    "read_ids_in",
+    "read_in",
     "read_or",
     "read_or_git",
     "read_worktrees",
@@ -217,8 +219,19 @@ const ELSEWHERE: &[(&str, usize, &str)] = &[
     ("ops/init.rs", 1, "a setting"),
     (
         "ops/leaving.rs",
-        6,
+        5,
         "what leaves with an *Abort*: unread is listed",
+    ),
+    (
+        "ops/head_moves.rs",
+        3,
+        "the user's address, none set: the reflog has those it was; what a branch had, and a commit is named; how \
+         far back to look",
+    ),
+    (
+        "ops/left_behind.rs",
+        3,
+        "unread, a commit counts as the user's, and is said; and what a pull adds to its message",
     ),
     ("ops/letter_case.rs", 1, "a setting"),
     ("ops/lfs.rs", 5, "what Git LFS says of itself"),
@@ -236,7 +249,7 @@ const ELSEWHERE: &[(&str, usize, &str)] = &[
     ("ops/refused_merge.rs", 2, "unread counts as at risk"),
     (
         "ops/remote.rs",
-        16,
+        17,
         "settings of a pull and a push, and words of a refusal",
     ),
     (
@@ -282,7 +295,16 @@ const ELSEWHERE: &[(&str, usize, &str)] = &[
         8,
         "notes of the questions, and what follows a git that failed",
     ),
-    ("ops/worktree.rs", 3, "what a worktree's removal leaves"),
+    (
+        "ops/worktree.rs",
+        1,
+        "a remote branch gone: it is then kept",
+    ),
+    (
+        "ops/worktree_loss.rs",
+        3,
+        "where a submodule's work is sent from, and how: its clone is named instead",
+    ),
     ("over_repositories.rs", 10, "unread, git is left to refuse"),
     ("perf_report.rs", 1, "a number of the report"),
     ("remote_tags.rs", 1, "a setting of a remote"),

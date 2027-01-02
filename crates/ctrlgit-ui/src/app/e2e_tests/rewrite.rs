@@ -1093,7 +1093,9 @@ fn bisect_mark__e2e_off_with_the_reason_while_a_cherry_pick_is_stopped() {
                     jobs_and_their_refresh_done(app)
                         && app.repo_state.as_ref().is_some_and(|r| r.bisect.is_none())
                 });
-                assert_eq!(status_text(&d.app), "Bisect finished");
+                // The commit picked during the bisect, when it was continued, is on no branch.
+                let status = status_text(&d.app);
+                assert!(status.starts_with("Bisect finished"), "{status}");
                 assert_eq!(
                     git_stdout(&repo, &["branch", "--show-current"]).trim(),
                     "main"

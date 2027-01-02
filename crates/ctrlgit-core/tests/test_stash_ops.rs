@@ -315,7 +315,7 @@ fn a_checkout_refused_for_uncommitted_changes_carries_them_through_a_stash() {
         "{refused}"
     );
 
-    let ((), note) =
+    let (_, note) =
         checkout_with_autostash(root, "topic", || create_branch(root, "topic", "old", true))
             .expect("created through a stash");
     let note = note.expect("a note");

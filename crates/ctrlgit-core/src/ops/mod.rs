@@ -20,6 +20,7 @@ mod ended;
 mod git_view;
 mod gitignore;
 mod grep;
+mod head_moves;
 mod held_files;
 mod hidden_autostash;
 mod history;
@@ -27,6 +28,7 @@ mod in_progress;
 mod index;
 mod init;
 mod leaving;
+mod left_behind;
 mod letter_case;
 mod lfs;
 mod line_history;
@@ -61,6 +63,7 @@ mod undo;
 mod working_tree_guard;
 mod working_tree_preview;
 mod worktree;
+mod worktree_loss;
 
 pub use branch::*;
 pub use clone::*;
@@ -78,6 +81,11 @@ pub use history::*;
 pub use in_progress::*;
 pub use index::*;
 pub use init::*;
+pub use left_behind::{
+    CommitsLeft, NO_LONGER_IN_THE_BRANCH, ON_NO_BRANCH, and_left, commits_only_in,
+    with_what_head_leaves, with_what_submodules_leave,
+};
+pub(crate) use left_behind::{by_a_checkout, by_the_bisect, detached_at};
 pub(crate) use letter_case::refs_ignore_case;
 pub use letter_case::{git_refuses_the_name, taken_in_another_case, twin_sentence};
 pub use lfs::*;
@@ -112,6 +120,10 @@ pub(crate) use working_tree_guard::{
 };
 pub use working_tree_preview::*;
 pub use worktree::*;
+pub use worktree_loss::{
+    ForgottenWorktree, UnsentCommit, UnsentSubmodule, WorktreeLoss, forgotten_worktrees,
+    submodule_clone_loss, worktree_loss,
+};
 
 #[cfg(test)]
 mod editor_name_tests;

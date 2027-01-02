@@ -163,7 +163,7 @@ commit dei sottomoduli non inviati, e il dialogo che li elenca prima viene con l
 
 | Fase | Che cosa | Radice | Taglia | Stato |
 | :--- | :--- | :--- | :--- | :--- |
-| 6 | *Remove Worktree* e i commit che restano senza nome | R5 | L | da fare |
+| 6 | *Remove Worktree* e i commit che restano senza nome | R5 | L | fatta: 01/01/2027, vedi sotto e [`STUDIO_FASE6_0.38.md`](STUDIO_FASE6_0.38.md) |
 | 7 | I messaggi scritti non spariscono | R4 | M | da fare, dopo la domanda 5 |
 | 8 | Il merge tool: scelte tenute, lati letti da git | R4 | M–L | da fare |
 | 9 | File ignorati: chiedere e mettere nel Cestino | R5 | L | da fare |
@@ -173,6 +173,22 @@ commit dei sottomoduli non inviati, e il dialogo che li elenca prima viene con l
 staccato, file ignorati o nascosti. `--force` resta spento finché non ha letto. *Prune Worktrees* chiede ed elenca. Una rimozione a metà
 dice che cosa non c'è più. Fine del bisect, checkout, *Update Submodule* ed eliminazione di un ramo dicono i commit che lasciano senza
 nome.
+- *Fatta il 01/01/2027*: chiusi i 21 difetti della riga 6 dell'appendice, nessuno dei quali era già chiuso dalle fasi 1–5 e 11, più V5C-2 (con un
+  caso stretto che resta) e il minore 15 della revisione mirata della 0.35. Decisioni prese lavorando:
+  - **dire non è chiedere**: un checkout, un bisect, *Update Submodule*, un pull e l'eliminazione di un ramo **dicono** nella barra i commit che lasciano,
+    con il modo di riaverli, e non si fermano, come git. **Chiede** solo ciò che cancella: il worktree, il *prune*, il clone di un sottomodulo;
+  - è nominato solo ciò che è **fatto qui** (lo dice il reflog di `HEAD`): non un commit di altri, non uno rifatto con *amend*;
+  - la rimozione rilegge e fa ciò che la domanda ha mostrato, o niente; i commit dei sottomoduli, rifiutati dalla 0.35, si lasciano andare dopo
+    averli visti. Ciò che non si è potuto leggere è una riga della domanda e vuole *Force*;
+  - *Prune Worktrees* elenca con una casella per worktree, e spunta solo quelli che non perdono niente: tenerne uno c'era già, ma lo decideva CtrlGit;
+  - i file ignorati sono elencati, non messi nel Cestino: è della fase 9, e il dialogo lo dice;
+  - **riaperta e richiusa il 02/01/2027**: una rilettura indipendente ha trovato perdite che restavano (un rebase fermo senza ramo, un comando che teneva
+    un commit solo, il *prune* di una registrazione non mostrata). L'inventario ora parte da tutto ciò che il worktree è il solo a tenere, e un test
+    generato lo confronta con `git fsck`;
+  - dopo una rimozione a metà il ramo chiesto insieme resta, ed è detto: ogni passo parte solo se il precedente è riuscito;
+  - per un tag o un remoto la domanda non aspetta la lettura: in una storia lunga può durare secondi, e quei commit restano fino alla pulizia di git.
+  Il guardiano è in `crates/ctrlgit-core/tests/other_ways_to_lose.rs`: ogni comando che toglie un nome o sposta `HEAD` è contato, con chi dice ciò
+  che lascia. I resti sono in roadmap.
 
 **Fase 7.** Un solo punto svuota la casella del commit. Uscita, chiusura di una scheda, risposta dell'AI e comando rifiutato mettono il
 testo nella cronologia dei messaggi, senza una domanda in più. Un campo di testo nuovo fa fallire il guardiano finché non dice che cosa ne

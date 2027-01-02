@@ -143,6 +143,8 @@ pub enum GuardRead {
     /// Not a discard: nothing to read.
     #[default]
     NotAsked,
+    /// Not a discard: the commits only the tags that go have, which the question does not wait for.
+    Names(super::question_read::LeftRead),
     /// Read on a thread; the answer comes through egui's memory under [`guard_read_id`].
     Reading(u64),
     /// What the discard would do, or why it could not be read.
@@ -482,7 +484,7 @@ impl GuardRead {
     fn say_what_goes(&self, ui: &mut egui::Ui, room: f32, may_go_on: bool) {
         ui.add_space(8.0);
         match self {
-            GuardRead::NotAsked => {}
+            GuardRead::NotAsked | GuardRead::Names(_) => {}
             GuardRead::Reading(_) => {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -609,60 +611,6 @@ fn said_sent(ui: &mut egui::Ui, sent: Option<&str>) {
     }
 }
 
-/// Where the commits of a branch about to be force-deleted are besides it, read on a thread
-/// from the moment the dialog is made; its git stops when the dialog goes.
-#[derive(Clone)]
-pub struct BranchCommitsRead {
-    answer: crossbeam_channel::Receiver<Result<ctrlgit_core::ops::BranchCommits, String>>,
-    read: Option<Result<ctrlgit_core::ops::BranchCommits, String>>,
-    _stop: std::sync::Arc<crate::branch_menu::StopRead>,
-}
-
-/// The same for every read: the same question asked twice is one (`offer_modal`).
-impl std::fmt::Debug for BranchCommitsRead {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("BranchCommitsRead")
-    }
-}
-
-impl BranchCommitsRead {
-    pub(super) fn start(ctx: &egui::Context, root: &str, name: &str) -> Self {
-        let stop = crate::branch_menu::StopRead::default();
-        let (cancel, root, name) = (stop.0.clone(), root.to_string(), name.to_string());
-        let answer = crate::worker::on_thread(ctx, "ctrlgit-branch-commits", move || {
-            ctrlgit_core::git::exec::cancellable(cancel, || {
-                ctrlgit_core::ops::commits_of_a_branch(&root, &name).map_err(|e| e.to_string())
-            })
-        });
-        Self {
-            answer,
-            read: None,
-            _stop: std::sync::Arc::new(stop),
-        }
-    }
-
-    /// A read a test answers when it wants.
-    #[cfg(test)]
-    pub(super) fn answered_by(
-        answer: crossbeam_channel::Receiver<Result<ctrlgit_core::ops::BranchCommits, String>>,
-    ) -> Self {
-        Self {
-            answer,
-            read: None,
-            _stop: std::sync::Arc::default(),
-        }
-    }
-
-    /// The answer, `None` while it is read.
-    pub(super) fn poll(&mut self) -> Option<&Result<ctrlgit_core::ops::BranchCommits, String>> {
-        if self.read.is_none() {
-            self.read =
-                crate::worker::answer_or(&self.answer, || Err(crate::worker::LOST.to_string()));
-        }
-        self.read.as_ref()
-    }
-}
-
 #[derive(Debug, Clone)]
 pub enum PromptModal {
     DestructiveConfirm {
@@ -742,7 +690,8 @@ pub enum PromptModal {
     DeleteSubmodule(Box<super::submodules::SubmoduleDeleteForm>),
     /// A checkout stopped halfway by Cancel: put back what git wrote, or finish it.
     CheckoutCancelled(Box<super::half_done::CancelledCheckout>),
-    RemoveWorktree(Box<super::submodules::WorktreeRemoveForm>),
+    RemoveWorktree(Box<super::worktree_dialogs::WorktreeRemoveForm>),
+    PruneWorktrees(Box<super::worktree_dialogs::PruneForm>),
     AddRemote {
         name: String,
         url: String,
@@ -759,6 +708,8 @@ pub enum PromptModal {
     },
     RemoveRemoteConfirm {
         name: String,
+        /// The commits only its remote branches have.
+        left: super::question_read::LeftRead,
     },
     RenameBranch {
         old: String,
@@ -1006,7 +957,7 @@ pub enum PromptModal {
     /// **Force Delete (-D)** of a local branch: `commits` says what nothing else would name.
     DeleteBranchConfirm {
         name: String,
-        commits: BranchCommitsRead,
+        commits: super::question_read::BranchCommitsRead,
     },
     DeleteRemoteTagConfirm {
         tag: String,
@@ -1017,12 +968,16 @@ pub enum PromptModal {
         commit_hash: String,
         branches: Vec<String>,
         force: bool,
+        /// The commits only they have: git keeps the branches with some, but with `-D`.
+        left: super::question_read::LeftRead,
     },
     DeleteAllTagsConfirm {
         /// What the remotes' tag lists say of them ([`tags_on_remotes_said`]).
         remotes_said: String,
         commit_hash: String,
         tags: Vec<String>,
+        /// The commits only they have.
+        left: super::question_read::LeftRead,
     },
     /// Local branches merged or whose remote branch is gone, to tick and delete together.
     CleanUpBranches(Box<super::branch_tools::BranchCleanupForm>),
@@ -2636,22 +2591,26 @@ pub(super) fn run_destructive(
         }
         // Run as its own job, which offers `-D` when git refuses (`queue_destructive_in`).
         DestructiveAction::DeleteBranch { name } => match delete_branch(repo_root, name, false) {
-            Ok(_) => format!("Deleted branch '{name}'"),
+            Ok(done) => done,
             Err(e) => format!("Failed to delete branch: {e}"),
         },
         DestructiveAction::DeleteBranches { names } => {
             run_each(names, "Deleted branches:", |name| {
-                delete_branch(repo_root, name, false).map_err(|e| e.to_string())
+                delete_branch(repo_root, name, false)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
             })
         }
         DestructiveAction::DeleteTags { names, .. } if names.len() == 1 => {
             match delete_tag(repo_root, &names[0]) {
-                Ok(()) => format!("Deleted tag '{}'", names[0]),
+                Ok(done) => done,
                 Err(e) => format!("Failed to delete tag '{}': {e}", names[0]),
             }
         }
         DestructiveAction::DeleteTags { names, .. } => run_each(names, "Deleted tags:", |name| {
-            delete_tag(repo_root, name).map_err(|e| e.to_string())
+            delete_tag(repo_root, name)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
         }),
         DestructiveAction::DeleteRemoteBranches { names } if names.len() == 1 => {
             match delete_remote_branch(repo_root, &names[0]) {
@@ -3005,6 +2964,7 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
         PromptModal::CheckoutCancelled(form) if form.failed.is_some() => "Checkout Not Finished",
         PromptModal::CheckoutCancelled(_) => "Checkout Cancelled",
         PromptModal::RemoveWorktree(_) => "Remove Worktree",
+        PromptModal::PruneWorktrees(_) => "Prune Worktrees",
         PromptModal::CreateBranch { .. } => "Create Branch",
         PromptModal::CreateTag { .. } => "Create Tag",
         PromptModal::TagDetail(_) => "Tag Details",
@@ -3121,6 +3081,8 @@ fn waiting_for_its_read(m: &PromptModal) -> bool {
         PromptModal::DiscardSubmodule(form) => form.preview.is_none(),
         PromptModal::DeleteSubmodule(form) => form.lost.is_none(),
         PromptModal::DeinitSubmodule(form) => form.lost.is_none(),
+        PromptModal::RemoveWorktree(form) => form.loss.waits(),
+        PromptModal::PruneWorktrees(form) => form.read.waits(),
         _ => matches!(guard_read_of(m), Some(GuardRead::Reading(_))),
     }
 }
@@ -3187,6 +3149,8 @@ pub(super) fn render_prompt_modal(
             || matches!(m, PromptModal::ConflictPreview(_))
             || matches!(m, PromptModal::EditSubmodule(_))
             || matches!(m, PromptModal::DiscardSubmodule(_))
+            || matches!(m, PromptModal::RemoveWorktree(_))
+            || matches!(m, PromptModal::PruneWorktrees(_))
             // A Hard Reset's question names the files it throws away, one per line.
             || matches!(
                 m,
@@ -3275,6 +3239,7 @@ pub(super) fn render_prompt_modal(
                                             .color(danger()),
                                         );
                                     }
+                                    GuardRead::Names(left) => left.show(ui),
                                     _ => {}
                                 }
                             });
@@ -3282,7 +3247,7 @@ pub(super) fn render_prompt_modal(
                         // Until the read is here, or when it found the discard refused, the
                         // destructive button stays off: the question would not be all it does.
                         let ready = match &*read {
-                            GuardRead::NotAsked => true,
+                            GuardRead::NotAsked | GuardRead::Names(_) => true,
                             other => other.ready().is_some(),
                         };
                         ui.horizontal(|ui| {
@@ -4721,7 +4686,7 @@ pub(super) fn render_prompt_modal(
                             });
                         });
                     }
-                    PromptModal::RemoveRemoteConfirm { name } => {
+                    PromptModal::RemoveRemoteConfirm { name, left } => {
                         ui.label(
                             egui::RichText::new(format!("Remove remote '{name}'?"))
                                 .font(font_heading())
@@ -4737,6 +4702,7 @@ Commits on your local branches will not be affected."
                             .font(font_small())
                             .color(text_secondary()),
                         );
+                        left.show(ui);
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
                             if safe_choice(ui, "Cancel", focus_now) {
@@ -5595,8 +5561,8 @@ Commits on your local branches will not be affected."
                         let question = match read {
                             None => format!("Looking for the commits of '{name}' in the other branches and tags…"),
                             Some(Ok(read)) if read.alone == 0 => match &read.also_in {
-                                Some(other) => format!("The commits of '{name}' are also in '{other}': only the branch's name goes."),
-                                None => format!("The commits of '{name}' are also in other branches or tags: only the branch's name goes."),
+                                Some(other) => format!("The commits of '{name}' are also in '{other}': the branch's name goes, with its upstream, its description and its reflog."),
+                                None => format!("The commits of '{name}' are also in other branches or tags: the branch's name goes, with its upstream, its description and its reflog."),
                             },
                             Some(Ok(read)) => format!(
                                 "'{name}' has {} in no other branch or tag.",
@@ -5618,8 +5584,8 @@ Commits on your local branches will not be affected."
                         });
                         let then = match read {
                             Some(Ok(read)) if loses => format!(
-                                "Deleting it leaves them with no name. Until git cleans them up, this brings the branch back:\ngit branch {} {}",
-                                shell_word(name),
+                                "Deleting it leaves them with no name. Until git cleans them up, this brings the branch back, without its upstream, its description and its reflog:\ngit branch {} {}",
+                                ctrlgit_core::ops::shell_word(name),
                                 &read.tip[..read.tip.len().min(10)]
                             ),
                             Some(Err(error)) => format!("Could not look for them in the other branches and tags: {error}"),
@@ -5653,13 +5619,9 @@ Commits on your local branches will not be affected."
                                     .clicked()
                                 {
                                     let name = name.clone();
-                                    let was = match read {
-                                        Some(Ok(read)) => format!(" (it was at {})", &read.tip[..read.tip.len().min(10)]),
-                                        _ => String::new(),
-                                    };
                                     *run = DialogRun::job(queue(format!("Deleting '{name}'"), None, move |root| {
                                         delete_branch(root, &name, true)
-                                            .map(|_| format!("Force-deleted branch '{name}'{was}"))
+                                            .map(|said| said.replacen("Deleted", "Force-deleted", 1))
                                             .map_err(|e| format!("Failed to force-delete branch: {e}"))
                                     }));
                                     close = true;
@@ -6570,7 +6532,7 @@ Commits on your local branches will not be affected."
                             });
                         });
                     }
-                    PromptModal::DeleteAllBranchesConfirm { commit_hash, branches, force } => {
+                    PromptModal::DeleteAllBranchesConfirm { commit_hash, branches, force, left } => {
                         let short_h = commit_hash.char_indices().nth(7).map(|(i, _)| &commit_hash[..i]).unwrap_or(commit_hash);
                         ui.horizontal(|ui| {
                             let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
@@ -6595,6 +6557,7 @@ Commits on your local branches will not be affected."
                         });
                         ui.add_space(6.0);
                         ui.add(crate::toggles::CheckBox::new(force, "Force delete (-D) unmerged branches"));
+                        left.show(ui);
 
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
@@ -6609,7 +6572,7 @@ Commits on your local branches will not be affected."
                                     // Told like the sidebar's: a branch refused is a failure, not news.
                                     *run = DialogRun::job(queue("Deleting branches", None, move |root| {
                                         Ok(run_each(&branches, "Deleted branches:", |b| {
-                                            delete_branch(root, b, force).map_err(|e| e.to_string())
+                                            delete_branch(root, b, force).map(|_| ()).map_err(|e| e.to_string())
                                         }))
                                     }));
                                     close = true;
@@ -6617,7 +6580,7 @@ Commits on your local branches will not be affected."
                             });
                         });
                     }
-                    PromptModal::DeleteAllTagsConfirm { commit_hash, tags, remotes_said } => {
+                    PromptModal::DeleteAllTagsConfirm { commit_hash, tags, remotes_said, left } => {
                         let short_h = commit_hash.char_indices().nth(7).map(|(i, _)| &commit_hash[..i]).unwrap_or(commit_hash);
                         ui.horizontal(|ui| {
                             let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
@@ -6644,6 +6607,7 @@ Commits on your local branches will not be affected."
                             ui.add_space(6.0);
                             ui.label(egui::RichText::new(remotes_said.as_str()).font(font_small()).color(text_secondary()));
                         }
+                        left.show(ui);
 
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
@@ -6657,7 +6621,7 @@ Commits on your local branches will not be affected."
                                     let tags = tags.clone();
                                     *run = DialogRun::job(queue("Deleting tags", None, move |root| {
                                         Ok(run_each(&tags, "Deleted tags:", |t| {
-                                            delete_tag(root, t).map_err(|e| e.to_string())
+                                            delete_tag(root, t).map(|_| ()).map_err(|e| e.to_string())
                                         }))
                                     }));
                                     close = true;
@@ -6678,7 +6642,10 @@ Commits on your local branches will not be affected."
                         super::half_done::render_cancelled_checkout(ui, form, focus_now, run, &mut close);
                     }
                     PromptModal::RemoveWorktree(form) => {
-                        super::submodules::render_remove_worktree(ui, form, focus_now, run, &mut close);
+                        super::worktree_dialogs::render_remove_worktree(ui, form, focus_now, run, &mut close);
+                    }
+                    PromptModal::PruneWorktrees(form) => {
+                        super::worktree_dialogs::render_prune_worktrees(ui, form, focus_now, run, &mut close);
                     }
                     PromptModal::CleanUpBranches(form) => {
                         match super::branch_tools::render_branch_cleanup(ui, form, focus_now) {
@@ -7285,17 +7252,6 @@ mod patch_name_tests {
     }
 }
 
-/// `word` as a shell reads it whole: in single quotes when it has a character that means
-/// something there (`#12-fix` starts a comment, `fix(ui)` is a syntax error; git takes both).
-fn shell_word(word: &str) -> String {
-    let plain = |c: char| c.is_alphanumeric() || "/._-+@%=,:".contains(c);
-    if word.chars().all(plain) {
-        word.to_string()
-    } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::tags_on_remotes_said;
@@ -7310,7 +7266,7 @@ mod tests {
             ("fix(ui)", "'fix(ui)'"),
             ("it's", "'it'\\''s'"),
         ] {
-            assert_eq!(super::shell_word(name), word);
+            assert_eq!(ctrlgit_core::ops::shell_word(name), word);
         }
     }
 

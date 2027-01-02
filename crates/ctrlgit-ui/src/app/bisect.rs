@@ -57,7 +57,7 @@ impl CtrlGitApp {
         self.bisect_open = false;
         self.queue_local_job("Finishing bisect", None, |root| {
             ctrlgit_core::bisect::bisect_reset(root)
-                .map(|_| "Bisect finished".to_string())
+                .map(|left| ctrlgit_core::ops::and_left("Bisect finished", left.as_deref()))
                 .map_err(|e| failed("Could not finish the bisect", e))
         });
         if let Some(hash) = show {

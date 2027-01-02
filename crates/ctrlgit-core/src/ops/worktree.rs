@@ -249,30 +249,129 @@ pub fn worktree_update_submodules(worktree: &str) -> AppResult<bool> {
     Ok(true)
 }
 
-/// `git worktree remove [--force] <path>`. git deletes the worktree's Git directory too, where the
-/// clones of its submodules live: refused while one of them has commits or stashes nothing else
-/// has ([`unsent_submodule_work`]). Looked at where git would go on: with `force`, or with
-/// the folder already gone; otherwise git refuses a worktree with submodules itself.
+/// `git worktree remove [--force] <path>` with no question: [`worktree_remove_asked`] of nothing shown.
+/// git deletes the worktree's Git directory too, where the clones of its submodules live: refused while
+/// one of them has commits or stashes nothing else has. Looked at where git would go on: with `force`,
+/// or with the folder already gone; otherwise git refuses a worktree with submodules itself.
 pub fn worktree_remove(root: &str, path: &str, force: bool) -> AppResult<()> {
-    let mut args = vec!["worktree", "remove"];
-    if force {
-        args.push("--force");
-    }
-    args.push(path);
     let worktree = Path::new(root).join(path);
     super::removing_worktree(root, &worktree, || {
         if (force || !worktree.exists())
             && let Some(admin) = super::set_aside::linked_git_dir(root, &worktree)
         {
-            unsent_submodule_work(&admin).map_err(|why| {
-                AppError::Refused(format!(
-                    "Nothing was removed: {why} Then remove the worktree again."
-                ))
-            })?;
+            super::worktree_loss::unsent_submodule_work(&admin, Some(&worktree)).map_err(
+                |why| {
+                    AppError::Refused(format!(
+                        "Nothing was removed: {why} Then remove the worktree again."
+                    ))
+                },
+            )?;
         }
-        git_exec(root, &args)?;
-        Ok(())
+        remove(root, path, force)
     })
+}
+
+/// *Remove Worktree*, as its question showed it: what goes is read again ([`worktree_loss`]), and when
+/// something is there that `shown` did not name nothing is removed.
+///
+/// [`worktree_loss`]: super::worktree_loss()
+pub fn worktree_remove_asked(
+    root: &str,
+    path: &str,
+    force: bool,
+    shown: &WorktreeLoss,
+) -> AppResult<()> {
+    let worktree = Path::new(root).join(path);
+    super::removing_worktree(root, &worktree, || {
+        let now = super::worktree_loss(root, path);
+        refuse_beyond(&now.beyond(shown), "Nothing was removed", "remove")?;
+        if now.needs_force && !force {
+            return Err(AppError::Refused(format!(
+                "Nothing was removed: {NEEDS_FORCE}"
+            )));
+        }
+        remove(root, path, force)
+    })
+}
+
+/// Why git keeps a worktree that holds work, and the way on.
+const NEEDS_FORCE: &str = "git refuses to remove a worktree with uncommitted or untracked files, or with \
+     submodules, without --force. Remove it again and tick Force.";
+
+fn refuse_beyond(beyond: &[String], nothing_done: &str, again: &str) -> AppResult<()> {
+    if beyond.is_empty() {
+        return Ok(());
+    }
+    let shown: Vec<&str> = beyond.iter().take(3).map(String::as_str).collect();
+    let more = match beyond.len() - shown.len() {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    Err(AppError::Refused(format!(
+        "{nothing_done}: it has changed since the question, which did not name {}{more}. Look at what \
+         goes, then {again} again.",
+        shown.join(", ")
+    )))
+}
+
+/// `git worktree remove`, which trusts neither setting that hides an untracked file from the look git takes
+/// before it deletes without `--force`: `status.showUntrackedFiles=no`, and a cache of the untracked files
+/// that missed one (WORKTREE-4 and BIGREPO-3 of the search for lost work).
+///
+/// git deletes the files first, then its record of the worktree, and with one it could not delete (open
+/// in another program, or the folder of a terminal on Windows) it exits with an error all the same:
+/// then it is said as removed, with what is left on the disk (WORKTREE-5).
+fn remove(root: &str, path: &str, force: bool) -> AppResult<()> {
+    let worktree = Path::new(root).join(path);
+    let admin = super::set_aside::linked_git_dir(root, &worktree);
+    let mut args = vec![
+        "-c",
+        "status.showUntrackedFiles=normal",
+        "-c",
+        "core.untrackedCache=false",
+        "worktree",
+        "remove",
+    ];
+    if force {
+        args.push("--force");
+    }
+    args.push(path);
+    let Err(error) = git_exec(root, &args) else {
+        return Ok(());
+    };
+    if admin.is_none_or(|admin| admin.exists()) {
+        let said = super::git_message(&error);
+        let of_work = ["use --force", "containing submodules"];
+        return Err(
+            if !force && of_work.iter().any(|words| said.contains(words)) {
+                AppError::Refused(format!("Nothing was removed: {NEEDS_FORCE}"))
+            } else {
+                error
+            },
+        );
+    }
+    let mut left: Vec<String> = std::fs::read_dir(&worktree)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| format!("'{}'", entry.file_name().to_string_lossy()))
+        .collect();
+    left.sort();
+    // git stops at the first it can't delete: what it had not come to is there too.
+    let what = match left.as_slice() {
+        [] => "its empty folder is still there".to_string(),
+        [a, b, c, d, rest @ ..] if !rest.is_empty() => format!(
+            "its folder still holds {a}, {b}, {c}, {d} and {} more",
+            rest.len()
+        ),
+        few => format!("its folder still holds {}", few.join(", ")),
+    };
+    Err(AppError::PartlyDone(format!(
+        "{}'{path}', but {what}: another program may have a file there open, or be in that folder. \
+         Close it, then delete the folder by hand. ({})",
+        super::partial::REMOVED_THE_WORKTREE,
+        super::git_message(&error).trim()
+    )))
 }
 
 pub fn worktree_lock(root: &str, path: &str, reason: Option<&str>) -> AppResult<()> {
@@ -294,47 +393,107 @@ pub fn worktree_unlock(root: &str, path: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// `git worktree prune`: the Git directories of the worktrees whose folder is gone. Refused, with
-/// nothing pruned, while one of them holds files set aside for a rebase. One whose submodules have
-/// commits or stashes nothing else has ([`unsent_submodule_work`]) is kept and named, and the
-/// others are pruned: they hold their branches.
+/// `git worktree prune` with no question: the Git directories of the worktrees whose folder is gone. One
+/// whose submodules have commits or stashes nothing else has is kept and named, and the others are pruned.
 pub fn worktree_prune(root: &str) -> AppResult<()> {
-    super::keep_set_aside_of_pruned_worktrees(root)?;
     let gone = super::set_aside::pruned_worktrees(root);
-    let kept: Vec<(&PathBuf, String)> = gone
-        .iter()
-        .filter_map(|admin| Some((admin, unsent_submodule_work(admin).err()?)))
-        .collect();
-    let why = || {
-        let each: Vec<String> = kept
-            .iter()
-            .map(|(admin, why)| {
-                let worktree = super::set_aside::worktree_named_by(admin);
-                let folder = worktree.as_deref().and_then(Path::parent).unwrap_or(admin);
-                format!("the worktree {} is kept: {why}", folder.display())
-            })
-            .collect();
-        format!("{} Then prune again.", each.join(" Also, "))
-    };
-    if !kept.is_empty() && kept.len() == gone.len() {
-        return Err(AppError::Refused(format!("Nothing was pruned: {}", why())));
+    super::set_aside::keep_files_set_aside(&gone)?;
+    let (mut chosen, mut kept) = (Vec::new(), Vec::new());
+    for admin in gone {
+        match super::worktree_loss::unsent_submodule_work(&admin, None) {
+            Ok(()) => chosen.push(admin),
+            Err(why) => {
+                let worktree = super::set_aside::worktree_named_by(&admin);
+                let folder = worktree.as_deref().and_then(Path::parent).unwrap_or(&admin);
+                kept.push(format!("the worktree {} is kept: {why}", folder.display()));
+            }
+        }
     }
-    // git prunes them all but the locked ones.
-    let locks = kept
-        .iter()
-        .map(|(admin, _)| KeptFromPrune::new(admin))
-        .collect::<std::io::Result<Vec<_>>>()
-        .map_err(|error| AppError::Refused(format!("Nothing was pruned: {} ({error})", why())))?;
-    git_exec(root, &["worktree", "prune"])?;
-    drop(locks);
+    let why = format!("{} Then prune again.", kept.join(" Also, "));
+    if chosen.is_empty() && !kept.is_empty() {
+        return Err(AppError::Refused(format!("Nothing was pruned: {why}")));
+    }
+    prune_only(root, &chosen)?;
     if kept.is_empty() {
         return Ok(());
     }
     Err(AppError::PartlyDone(format!(
-        "{}{}",
-        super::partial::PRUNED_THE_OTHERS,
-        why()
+        "{}{why}",
+        super::partial::PRUNED_THE_OTHERS
     )))
+}
+
+/// *Prune Worktrees*, as its question showed them ([`super::forgotten_worktrees`]): those of `shown` whose
+/// Git directories are in `prune` are forgotten, the others stay. Each is read again, and with something
+/// there the question did not name, or a worktree gone since, nothing is pruned. Returns how many were: one
+/// whose folder is back is no worktree to forget.
+pub fn worktree_prune_asked(
+    root: &str,
+    shown: &[ForgottenWorktree],
+    prune: &[PathBuf],
+) -> AppResult<usize> {
+    let mut chosen = Vec::new();
+    for now in super::forgotten_worktrees(root) {
+        let beyond = match shown.iter().find(|one| one.admin == now.admin) {
+            Some(shown) if prune.contains(&now.admin) => now.loss.beyond(&shown.loss),
+            Some(_) => continue,
+            None => vec![format!("the worktree {}", now.folder.display())],
+        };
+        refuse_beyond(&beyond, "Nothing was pruned", "prune")?;
+        chosen.push(now.admin);
+    }
+    super::set_aside::keep_files_set_aside(&chosen)?;
+    prune_only(root, &chosen)
+}
+
+/// `git worktree prune` of the Git directories `chosen` and no other: git prunes more than the worktrees
+/// whose folder is gone (of two that name one folder, which `git worktree repair` can make, it takes either
+/// for a duplicate), so it is asked first what it would, and the others are locked meanwhile. Returns how
+/// many went.
+fn prune_only(root: &str, chosen: &[PathBuf]) -> AppResult<usize> {
+    if chosen.is_empty() {
+        return Ok(0);
+    }
+    let all = || -> Vec<PathBuf> {
+        let dirs = crate::git::gitdir::resolve_git_dirs(Path::new(root));
+        let list = dirs.and_then(|dirs| std::fs::read_dir(dirs.common_dir.join("worktrees")).ok());
+        (list.into_iter().flatten().flatten())
+            .map(|entry| entry.path())
+            .filter(|admin| admin.is_dir())
+            .collect()
+    };
+    let would_go = || -> AppResult<Vec<PathBuf>> {
+        let args = ["worktree", "prune", "--dry-run", "--verbose"];
+        let (out, err) = crate::git::exec::git_exec_with_stderr(root, &args)?;
+        // `Removing worktrees/<name>: <why>`.
+        let named = |admin: &PathBuf| {
+            let name = admin.file_name().unwrap_or_default().to_string_lossy();
+            let start = format!("worktrees/{name}: ");
+            (out.lines().chain(err.lines())).any(|line| line.contains(&start))
+        };
+        Ok(all().into_iter().filter(named).collect())
+    };
+    let refused = |why: String| AppError::Refused(format!("Nothing was pruned: {why}"));
+    let mut locks = Vec::new();
+    // A record locked is no longer another's duplicate: git may then take one it had left.
+    for _ in 0..=all().len() {
+        let others: Vec<PathBuf> = (would_go()?.into_iter())
+            .filter(|admin| !chosen.contains(admin))
+            .collect();
+        if others.is_empty() {
+            git_exec(root, &["worktree", "prune"])?;
+            drop(locks);
+            return Ok(chosen.iter().filter(|admin| !admin.exists()).count());
+        }
+        for admin in others {
+            locks.push(KeptFromPrune::new(&admin).map_err(|error| {
+                refused(format!("{} could not be locked: {error}", admin.display()))
+            })?);
+        }
+    }
+    Err(refused(
+        "git would forget a worktree that was not chosen.".to_string(),
+    ))
 }
 
 /// A worktree's Git directory locked as `git worktree lock` does while git prunes the others.
@@ -347,7 +506,7 @@ impl KeptFromPrune {
         let mut file = std::fs::File::create_new(&lock)?;
         let lock = Self(lock);
         // Read only if CtrlGit is stopped before it takes the lock away.
-        file.write_all(b"Its submodules have commits sent nowhere (CtrlGit, pruning the others)")?;
+        file.write_all(b"Kept while CtrlGit prunes the others")?;
         Ok(lock)
     }
 }
@@ -360,343 +519,12 @@ impl Drop for KeptFromPrune {
     }
 }
 
-/// How many levels of `modules/` below one another, and of folders in a submodule's name, are
-/// looked at: far beyond any real tree of submodules.
-const DEEPEST_MODULES: usize = 32;
-
-/// The clones of submodules under `modules` (the folder of that name in a Git directory), each with
-/// the name git keeps it under (`deps/lib`; one nested in it `deps/lib/inner`): a submodule's name
-/// may have folders, and its own submodules are in its own `modules`. No link is followed, as the
-/// deletion follows none. A folder that can't be listed is an error: what it holds is not known.
-fn submodule_clones(
-    modules: &Path,
-    name: &str,
-    depth: usize,
-    found: &mut Vec<(String, PathBuf)>,
-) -> std::io::Result<()> {
-    if depth > DEEPEST_MODULES || !std::fs::symlink_metadata(modules).is_ok_and(|m| m.is_dir()) {
-        return Ok(());
-    }
-    for entry in std::fs::read_dir(modules)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() {
-            continue;
-        }
-        let here = entry.path();
-        let part = entry.file_name().to_string_lossy().into_owned();
-        let name = if name.is_empty() {
-            part
-        } else {
-            format!("{name}/{part}")
-        };
-        let has = |what: &str| std::fs::symlink_metadata(here.join(what)).is_ok();
-        if has("HEAD") || (has("objects") && has("config")) {
-            submodule_clones(&here.join("modules"), &name, depth + 1, found)?;
-            found.push((name, here));
-        } else {
-            submodule_clones(&here, &name, depth + 1, found)?;
-        }
-    }
-    Ok(())
-}
-
-/// The environment of a git that reads what a clone has here and downloads nothing.
-const OFFLINE: &[(&str, &str)] = &[("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "none")];
-
-/// What the clone of a submodule at `clone` has that no remote of it has: the commits made here,
-/// each with its id and `abc1234 subject`, newest first, and how many stashes.
-///
-/// `git rev-list --all --not --remotes` is what no remote-tracking branch has: it also gives what
-/// was fetched and is on no branch there (a tag of a release off the main line, a commit a
-/// submodule records by its id), which is not this clone's to lose. The commits made here are
-/// those a reflog has as new by something else than going to a commit that was there
-/// ([`goes_to_a_commit`]). With no reflog at all nothing tells them apart, and all count.
-/// Two git commands, the second only when the first finds something, and two more when a commit is
-/// in no reflog; the working tree is not
-/// read, which may be gone (`--work-tree`: the clone's `core.worktree` names it, and git would
-/// stop there).
-fn unsent_work(clone: &Path) -> AppResult<(Vec<UnsentCommit>, Vec<String>)> {
-    let read = |args: &[&str]| {
-        let mut all = vec!["--git-dir=.", "--work-tree=."];
-        all.extend(args);
-        // Reads only what is here, with every git supported.
-        git_exec_env(clone, &all, OFFLINE)
-    };
-    let unsent = read(&["rev-list", "--all", "--not", "--remotes"])?;
-    let stashes = unsent_stashes(clone, &read)?;
-    if unsent.trim().is_empty() {
-        return Ok((Vec::new(), stashes));
-    }
-    let log = read(&[
-        "log",
-        "--walk-reflogs",
-        "--all",
-        "--format=%H%x00%gD%x00%gs%x00%h %s",
-    ])?;
-    let mut logged = std::collections::HashSet::new();
-    let mut stashed = std::collections::HashSet::new();
-    let mut made = std::collections::HashMap::new();
-    for line in log.lines() {
-        let mut parts = line.splitn(4, '\0');
-        let (Some(commit), Some(of), Some(how), Some(shown)) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        logged.insert(commit);
-        if of.starts_with("refs/stash@") {
-            stashed.insert(commit);
-        } else if !of.starts_with("refs/remotes/") && !goes_to_a_commit(how) {
-            made.entry(commit).or_insert(shown);
-        }
-    }
-    let commits = if log.trim().is_empty() {
-        read(&["log", "--all", "--format=%H%x00%h %s", "--not", "--remotes"])?
-            .lines()
-            .filter_map(|line| line.split_once('\0'))
-            .map(|(id, shown)| (id.to_string(), shown.to_string()))
-            .collect()
-    } else {
-        let mut commits: Vec<UnsentCommit> = unsent
-            .lines()
-            .filter(|commit| !stashed.contains(commit))
-            .filter_map(|commit| Some((commit.to_string(), made.get(commit)?.to_string())))
-            .collect();
-        if unsent.lines().any(|commit| !logged.contains(commit)) {
-            commits.extend(made_before_the_reflog(&read, &logged)?);
-        }
-        commits
-    };
-    Ok((commits, stashes))
-}
-
-/// The ids of the stashes of `clone` no remote has, newest first. `--all` reaches only the newest: the
-/// older ones are in its reflog alone, so each is asked about. Nothing is run without a stash.
-fn unsent_stashes(
-    clone: &Path,
-    read: &dyn Fn(&[&str]) -> AppResult<String>,
-) -> AppResult<Vec<String>> {
-    if !clone.join("logs/refs/stash").exists() && !clone.join("reftable").exists() {
-        return Ok(Vec::new());
-    }
-    let list = read(&["stash", "list", "--format=%H"])?;
-    let mut args = vec!["rev-list"];
-    args.extend(list.lines());
-    if args.len() == 1 {
-        return Ok(Vec::new());
-    }
-    args.extend(["--not", "--remotes"]);
-    let missing = read(&args)?;
-    let missing: std::collections::HashSet<&str> = missing.lines().collect();
-    let stashes = list.lines().filter(|id| missing.contains(id));
-    Ok(stashes.map(str::to_string).collect())
-}
-
-/// The commits of the local branches no remote has that no entry of the reflog has (`logged`) and
-/// the user of the clone made: git forgets an entry after 90 days, not the commit. One of somebody
-/// else's came with what was fetched. `read` runs git in the clone.
-fn made_before_the_reflog(
-    read: &dyn Fn(&[&str]) -> AppResult<String>,
-    logged: &std::collections::HashSet<&str>,
-) -> AppResult<Vec<UnsentCommit>> {
-    let Ok(user) = read(&["config", "user.email"]) else {
-        return Ok(Vec::new());
-    };
-    let format = "--format=%H%x00%ce%x00%h %s";
-    let of_branches = ["log", "--branches", format, "--not", "--remotes", "--tags"];
-    Ok(read(&of_branches)?
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.splitn(3, '\0');
-            let (id, by, shown) = (parts.next()?, parts.next()?, parts.next()?);
-            (!logged.contains(id) && by == user.trim()).then(|| (id.to_string(), shown.to_string()))
-        })
-        .collect())
-}
-
-/// A commit's id, and `abc1234 subject`.
-type UnsentCommit = (String, String);
-
-/// Those of `commits` that the main worktree's clone of the same submodule, at `clone`, does not
-/// have on any of its branches, remotes or stashes: the others are there when this clone goes.
-fn not_in_the_main_clone(clone: &Path, commits: Vec<UnsentCommit>) -> AppResult<Vec<UnsentCommit>> {
-    if commits.is_empty() || !clone.join("objects").is_dir() {
-        return Ok(commits);
-    }
-    let ask = |args: &[&str], ids: &[&str]| {
-        let mut all = vec!["--git-dir=.", "--work-tree=."];
-        all.extend(args);
-        crate::git::exec::git_exec_stdin_env(clone, &all, &(ids.join("\n") + "\n"), OFFLINE)
-    };
-    let ids: Vec<&str> = commits.iter().map(|(id, _)| id.as_str()).collect();
-    let known = ask(&["cat-file", "--batch-check"], &ids)?;
-    let known: Vec<&str> = known
-        .lines()
-        .filter_map(|line| line.split_once(" commit "))
-        .map(|(id, _)| id)
-        .collect();
-    if known.is_empty() {
-        return Ok(commits);
-    }
-    let on_none = ask(&["rev-list", "--stdin", "--not", "--all"], &known)?;
-    let on_none: std::collections::HashSet<&str> = on_none.lines().collect();
-    let there: std::collections::HashSet<&str> = known
-        .into_iter()
-        .filter(|id| !on_none.contains(id))
-        .collect();
-    let missing = commits
-        .iter()
-        .filter(|(id, _)| !there.contains(id.as_str()));
-    Ok(missing.cloned().collect())
-}
-
-/// The submodule's folder in the worktree (`core.worktree` of its clone), where what the clone has
-/// is sent from; `None` once it is gone.
-fn folder_of_the_clone(clone: &Path) -> Option<PathBuf> {
-    let args = ["--git-dir=.", "--work-tree=.", "config", "core.worktree"];
-    git_exec(clone, &args)
-        .ok()
-        .and_then(|to| crate::git::discover::canonical_path(&clone.join(to.trim())).ok())
-        .filter(|folder| folder.is_dir())
-}
-
-/// The command that sends `what`, a commit or a stash, from the clone at `clone` whose folder in
-/// the worktree is gone: `core.worktree` names that folder, and every other git stops there.
-fn send_from_the_clone(clone: &Path, what: &str) -> String {
-    let remotes = git_exec(clone, &["--git-dir=.", "--work-tree=.", "remote"]).unwrap_or_default();
-    // A plain word for any shell, whatever the clone's settings name.
-    let plain = |name: &&str| {
-        let word = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c);
-        !name.starts_with('-') && name.chars().all(word)
-    };
-    let mut names = remotes.lines().filter(|name| !name.is_empty());
-    let remote = match names.clone().find(|name| *name == "origin") {
-        Some(origin) => origin,
-        None => names.next().filter(plain).unwrap_or("<remote>"),
-    };
-    format!("git --git-dir=. --work-tree=. push {remote} {what}:refs/heads/<a new name>")
-}
-
-/// Whether the reflog message `how` is of a move to a commit that was there already, not of a
-/// commit made: a checkout, a clone, a new branch, a reset, a fast-forward, a rebase's start.
-fn goes_to_a_commit(how: &str) -> bool {
-    [
-        "checkout:",
-        "clone:",
-        "branch:",
-        "reset:",
-        "fetch",
-        "update by push",
-        "push",
-        "initial pull",
-        "rebase (start)",
-        "rebase (finish)",
-        "rebase -i (start)",
-        "rebase -i (finish)",
-        "rebase finished",
-    ]
-    .iter()
-    .any(|start| how.starts_with(start))
-        || how.to_ascii_lowercase().ends_with(": fast-forward")
-}
-
-/// Whether `admin`, the Git directory of a linked worktree, may be deleted: an error, in whole
-/// sentences, while a submodule's clone in it has commits or stashes nothing else has. They would go
-/// with it, and no list, bin or undo has them. It names them and how to send them. An error too
-/// when a clone can't be read. A commit that the main worktree's clone of the submodule has too is
-/// not lost. Nothing is read for a worktree with no submodule checked out.
-fn unsent_submodule_work(admin: &Path) -> Result<(), String> {
-    let modules = admin.join("modules");
-    let mut clones = Vec::new();
-    submodule_clones(&modules, "", 0, &mut clones).map_err(|error| {
-        format!(
-            "the submodules in {} could not be read, and commits never sent may be there: {error}.",
-            modules.display()
-        )
-    })?;
-    clones.sort();
-    let mut lost = Vec::new();
-    let mut send = None;
-    for (name, clone) in &clones {
-        let unread = |error: AppError| {
-            format!(
-                "the repository of submodule '{name}' in {} could not be read, and commits never sent may be there: {}.",
-                clone.display(),
-                super::git_message(&error).trim().trim_end_matches('.')
-            )
-        };
-        let (commits, stashes) = unsent_work(clone).map_err(unread)?;
-        let commits = match (admin.ancestors().nth(2), clone.strip_prefix(&modules)) {
-            (Some(common), Ok(name)) => {
-                not_in_the_main_clone(&common.join("modules").join(name), commits)
-                    .map_err(unread)?
-            }
-            _ => commits,
-        };
-        let mut what = Vec::new();
-        if !commits.is_empty() {
-            let shown: Vec<&str> = commits
-                .iter()
-                .take(3)
-                .map(|(_, shown)| shown.as_str())
-                .collect();
-            let more = match commits.len() - shown.len() {
-                0 => String::new(),
-                more => format!(" and {more} more"),
-            };
-            what.push(format!(
-                "{} on none of its remotes ({}{more})",
-                counted(commits.len(), "commit", "commits"),
-                shown.join(", ")
-            ));
-        }
-        if !stashes.is_empty() {
-            what.push(counted(stashes.len(), "stash", "stashes"));
-        }
-        if !what.is_empty() {
-            let folder = folder_of_the_clone(clone);
-            if folder.is_none() && send.is_none() {
-                // A stash by its id: PowerShell reads the braces of `stash@{0}` itself.
-                let first = commits.first().map(|(id, _)| id).or(stashes.first());
-                if let Some(id) = first {
-                    send = Some((send_from_the_clone(clone, &id[..id.len().min(12)]), name));
-                }
-            }
-            lost.push(format!(
-                "submodule '{name}' has {}, in {}",
-                what.join(" and "),
-                folder.as_deref().unwrap_or(clone).display()
-            ));
-        }
-    }
-    if lost.is_empty() {
-        return Ok(());
-    }
-    let how = match send {
-        None => {
-            "Push them from there (or delete the branches and stashes you don't need).".to_string()
-        }
-        Some((command, name)) => format!(
-            "The submodule's folder is gone: send them with a terminal opened in that of '{name}', as \
-             in \"{command}\". If you don't need them, \"git worktree remove --force <the worktree>\" in \
-             a terminal of this repository deletes them."
-        ),
-    };
-    Err(format!(
-        "{}. The worktree's clones of its submodules would be deleted with it, and those with them. {how}",
-        lost.join("; ")
-    ))
-}
-
-fn counted(count: usize, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
-}
-
 /// Removes the linked worktree at `path` (`git worktree remove [--force]`), then the branch it
 /// had checked out with `git branch -d`, which keeps a branch not merged, and then that
 /// branch on its remote, `upstream` = `(remote, branch)`, once the local one is gone. Each step
 /// runs only after the one before it succeeded, and the error says what was done already.
-/// Returns the sentence of what was done.
+/// Returns the sentence of what was done. `shown`: what the question named of what goes with it
+/// ([`worktree_remove_asked`]); none without one.
 ///
 /// The remote branch is kept when its commits are on no other branch: those of the local
 /// branch, and those of the remote branch as last fetched (a colleague's, pushed there). It is
@@ -709,6 +537,7 @@ pub fn remove_worktree_and_branch(
     force: bool,
     branch: Option<&str>,
     upstream: Option<(&str, &str)>,
+    shown: Option<&WorktreeLoss>,
 ) -> AppResult<String> {
     if let Some((remote, remote_branch)) = upstream {
         not_an_option(remote, "remote")?;
@@ -735,8 +564,21 @@ pub fn remove_worktree_and_branch(
         }
         _ => false,
     };
-    worktree_remove(root, path, force)
-        .map_err(|e| AppError::General(format!("Could not remove worktree '{path}': {e}")))?;
+    let removed = match shown {
+        Some(shown) => worktree_remove_asked(root, path, force, shown),
+        None => worktree_remove(root, path, force),
+    };
+    removed.map_err(|error| match error {
+        AppError::PartlyDone(message) => AppError::PartlyDone(match branch {
+            Some(branch) => format!("{message} Branch '{branch}' was not deleted."),
+            None => message,
+        }),
+        // Why first: the status bar has room for little, and a path is long.
+        AppError::Refused(message) => {
+            AppError::General(format!("Could not remove the worktree. {message} ({path})"))
+        }
+        error => AppError::General(format!("Could not remove worktree '{path}': {error}")),
+    })?;
     let Some(branch) = branch else {
         return Ok(format!("Removed worktree '{path}'"));
     };

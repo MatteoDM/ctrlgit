@@ -347,12 +347,12 @@ fn branch_create__a_name_of_another_case_is_refused_where_the_disk_ignores_it() 
     let upper = "FEAT/\u{dc}BER";
     refused(
         "create",
-        ops::create_branch(root, upper, "HEAD", false),
+        ops::create_branch(root, upper, "HEAD", false).map(drop),
         "feat/\u{fc}ber",
     );
     refused(
         "create and check out",
-        ops::create_branch(root, "Old", "HEAD", true),
+        ops::create_branch(root, "Old", "HEAD", true).map(drop),
         "old",
     );
     refused("rename", ops::rename_branch(root, "main", "oLd"), "old");

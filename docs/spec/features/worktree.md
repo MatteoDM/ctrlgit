@@ -152,49 +152,119 @@ Deletes a linked worktree's folder and forgets it, optionally with its branch an
 
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::ops::remove_worktree_and_branch(root, path, force, branch: Option<&str>, upstream:
-  Option<(&str, &str)>) -> AppResult<String>`
+  Option<(&str, &str)>, shown: Option<&WorktreeLoss>) -> AppResult<String>`; what goes, for its question:
+  `ctrlgit_core::ops::worktree_loss(root, path) -> WorktreeLoss`
 - **Implemented in**: `CtrlGitApp::open_remove_worktree`, `CtrlGitApp::open_worktree_pick`, `render_remove_worktree`
-  (`crates/ctrlgit-ui/src/app/submodules.rs`).
+  (`crates/ctrlgit-ui/src/app/worktree_dialogs.rs`); `crates/ctrlgit-core/src/ops/worktree.rs`,
+  `crates/ctrlgit-core/src/ops/worktree_loss.rs`.
 - **Entry points**: a worktree row's menu **Remove This Worktree…**, **Remove Worktree and Delete '<branch>'…**,
-  **Remove Worktree and Delete '<branch>' (Local & Remote)…** (only when the branch has an upstream); the command
-  palette (asks which worktree).
+  **Remove Worktree and Delete '<branch>' (Local & Remote)…** (only when the branch has an upstream of its own name:
+  one made from `origin/develop` follows everyone's branch); the command palette (asks which worktree).
 - **Commands**: `PaletteCommand::RemoveWorktree`
 - **Offered when**: a linked worktree exists that is not the one open and whose folder is there (palette: *Can't read
   the worktree list: see the WORKTREES section of the sidebar*, *No linked worktree other than the one open*).
 - **Asks**: *Remove Worktree*: *Remove the worktree at <folder>? Its folder is deleted.*; when locked, *It is locked:
   git refuses to remove it until it is unlocked (its menu, Unlock This Worktree).*; when files set aside for a rebase
-  there wait, where; **Remove it even with uncommitted or untracked files (--force): they are lost**, **Also delete
-  branch '<b>' (only if merged, as git branch -d)**, **Also delete '<upstream>' on the remote, for everyone who fetches
-  it**; **Cancel** / **Remove Worktree** (**Remove Worktree and Branch**, **Remove Worktree and Branches**).
-- **Reads**: whether files set aside for a rebase wait in that worktree (once, when the dialog opens); before the
-  remote deletion, whether the branch's commits or the remote branch's are on another branch or tag.
-- **Plan**: `git worktree remove [--force] <folder>`; then `git branch -d <branch>`; then `git push
-  --force-with-lease=refs/heads/<remote branch>:<last fetched tip> <remote> :refs/heads/<remote branch>`.
+  there wait, where. Then what goes with it, once read (*Reading what goes with it…*), and nothing more when nothing
+  does: the operation stopped in it (a bisect too), with the commits made at a rebase's stops; *The uncommitted changes
+  it set aside go too, 2 file(s). To keep them in the stashes: git stash store <hash>* (`--autostash`), with the files;
+  *2 commits are on no branch:*, their subjects, *To keep them, in a terminal of this repository:* and a `git branch
+  kept-<hash> <hash>` for each line of work, so that all of them stay; *Submodule '<name>' has 2 commits on none of its
+  remotes (<hash>, …) and 1 stash, in <folder>. To keep them, in a terminal there:* and the `git push <remote>
+  <hash>:refs/heads/kept-<hash> …` that sends each branch's commits, each stash and what an operation set aside (a
+  second command past fifty); the worktrees linked to its clone, which would lose their repository; *3 more commits are
+  only in its reflog, which goes too: an earlier version, one undone or left out there, or somebody else's that was looked at.*, no
+  reason to stop, and only where no branch's reflog has them; *What no commit holds is deleted with its folder,
+  and nothing goes to the Trash:* the changed, untracked and ignored files, those marked *Assume Unchanged* or *Skip
+  Worktree* with changes, what the folder of a submodule not checked out holds (of a gitlink `.gitmodules` does not
+  declare too), the untracked folders that can't be looked into, and the Git repositories in it, the first six by name (a folder
+  named goes whole, with what is put in it since); what could not be
+  read, and why. **Force (--force): delete uncommitted and untracked files and submodules too**, **Also delete branch
+  '<b>' (only if merged, as git branch -d)**, **Also delete '<upstream>' on the remote, for everyone who fetches it**
+  (never ticked when it has another name than the branch); **Cancel** / **Remove Worktree** (**Remove Worktree and
+  Branch**, **Remove Worktree and Branches**). *Force* and the button are off until what goes is read, and the button
+  stays off without *Force* where git asks for it or something could not be read.
+- **Reads**: whether files set aside for a rebase wait in that worktree (once, when the dialog opens); on a thread,
+  stopped with the dialog, and again by the job: the worktree's status, its ignored and marked files, the folders of
+  the ignored ones for repositories (the first 100 000 entries: past them the dialog says there may be more), the
+  reflog of its `HEAD`, one `git log` for the commits of it no reference has (a few more after a rebase of no branch),
+  and one or two git commands for each submodule checked out there; before the remote deletion, whether the branch's commits or the remote branch's are on another
+  branch or tag. A commit is work left on no branch when `HEAD` is on it, a stopped rebase began from it, or the last
+  move off it was a checkout (`git checkout --orphan` too), a rebase of another branch or commit, aborted or not, or one
+  the reflog does not explain: not one its author then amended or reset away, nor one a branch's own reflog has, nor one
+  a rebase made again (told by author and date), melded in such a one, or found where it put them. Where nothing
+  tells it from work one replaced is warned of too, in a rebase of no branch: dropped on purpose, made again by hand with
+  `git commit` at a conflict, melded by a fixup that stopped on one. One case the reflog hides is only counted: work made
+  after `git switch --detach <branch>`, once that branch is rebased from there with a fixup of its own, and deleted. Somebody else's commits
+  (by their committer) count only under one of the user's.
+- **Plan**: `git -c status.showUntrackedFiles=normal -c core.untrackedCache=false worktree remove [--force] <folder>`
+  (neither a setting nor git's cache hides an untracked file from its look); then `git branch -d <branch>`; then `git
+  push --force-with-lease=refs/heads/<remote branch>:<last fetched tip> <remote> :refs/heads/<remote branch>`.
 - **Thread**: background (the repository's job queue).
-- **Danger**: Destructive, because the folder is deleted, with its uncommitted and untracked files when *--force* is
-  ticked, and the remote branch goes for everyone: the dialog says so and asks.
+- **Danger**: Destructive, because the folder is deleted, with its ignored files, and with its uncommitted and
+  untracked ones when *Force* is ticked; the clones of its submodules go with it, and the name of the commits made on
+  no branch; and the remote branch goes for everyone: the dialog names them and asks. What the job finds that the
+  dialog did not show stops it.
 - **Undo**: not by Undo; the branch goes only when merged (`git branch -d`), and the remote branch only when its
-  commits are on another branch. The clones of the worktree's submodules go with it, and their commits and stashes
-  sent nowhere are looked for first (**Refuses**).
+  commits are on another branch. Commits that were on no branch are in `reflog.lost-commits` until git cleans up; those
+  of the submodules' clones are gone.
 - **After**: *Removed worktree '<folder>'*, *Removed worktree '<folder>' and deleted branch '<b>'*, *Removed worktree
-  '<folder>' and deleted branch '<b>' and '<remote>/<b>'*.
-- **Refuses**: with *--force*, or with the folder gone, a submodule checked out in the worktree with commits made
-  there on none of its remotes, or with stashes: *Nothing was removed: submodule '<name>' has 2 commits on none of its
-  remotes (<hash>, …) and 1 stash, in <folder>. The worktree's clones of its submodules would be deleted with it, and
-  those with them. Push them from there (or delete the branches and stashes you don't need). Then remove the worktree
-  again.*, with the folder gone the clone's own folder and the command to push from there (`worktree.prune`); a clone
-  that can't be read: refused too, naming it. A commit made on no branch that the submodule has since left (another
-  one checked out there) is only in its reflog, and is not found. Commits fetched, on a remote's branch, or on a
-  branch of the main worktree's clone of the submodule never refuse it; those of a branch squashed into the main one
-  on the server and deleted there do, as no ref has them; without *--force* git itself refuses a worktree with
-  submodules. *The main worktree can't be removed*; *This worktree is the one open: open another one to remove it*;
-  git's refusal of a worktree with changes without *--force*, or of a locked one, as *Could not remove worktree
-  '<folder>': <error>*; *Could not delete branch '<b>' (worktree '<folder>' was removed): <error>*; *Could not delete
-  '<remote>/<b>' on the remote: its commits are on no other branch, and deleting it would lose them (worktree
-  '<folder>' and branch '<b>' were removed)*; a lease refused: *… it changed on the server since it was last fetched
-  here (commits pushed since it was last fetched, or the branch deleted there): fetch, and look at it first*.
+  '<folder>' and deleted branch '<b>' and '<remote>/<b>'*. When git deleted the files but for some: *Removed the
+  worktree at '<folder>', but its folder still holds '<file>', …: another program may have a file there open, or be in
+  that folder. Close it, then delete the folder by hand. (<git's error>) Branch '<b>' was not deleted.*: git has
+  forgotten the worktree by then.
+- **Refuses**: something there that the dialog did not name: *Could not remove the worktree. Nothing was removed: it
+  has changed since the question, which did not name '<file>', commit <hash> <subject>, …. Look at what goes, then
+  remove again. (<folder>)*; without *Force* where git asks for it: *Nothing was removed: git refuses to remove a
+  worktree with uncommitted or untracked files, or with submodules, without --force. Remove it again and tick Force.*;
+  called with nothing shown, a submodule with commits on none of its remotes or with stashes. Of a submodule, one with
+  its `.git` in its folder too, count the commits made there, those a checkout, an update or a rebase left on no branch
+  too, the changes a stopped rebase set aside, not one rewritten by an amend (and not told), nor one fetched, on a remote's branch, or on a
+  branch of the main worktree's clone; those of a branch squashed into the main one on the server and deleted there do,
+  and go once seen. *The main worktree can't be removed*; *This worktree is the one open: open another one to remove
+  it*; git's refusal of a locked one, as *Could not remove worktree '<folder>': <error>*; *Could not delete branch
+  '<b>' (worktree '<folder>' was removed): <error>*; *Could not delete '<remote>/<b>' on the remote: its commits are on
+  no other branch, and deleting it would lose them (worktree '<folder>' and branch '<b>' were removed)*; a lease
+  refused: *… it changed on the server since it was last fetched here (commits pushed since it was last fetched, or the
+  branch deleted there): fetch, and look at it first*.
 - **Uses**: `branch.delete`, `worktree.lock`.
-- **Tested by**: `crates/ctrlgit-core/tests/worktree_submodules.rs::worktree_remove__commits_of_its_submodules_never_sent_refuse_it_and_are_named`,
+- **Tested by**: `crates/ctrlgit-core/tests/worktree_loss.rs::worktree_remove__asks_nothing_more_when_nothing_goes`,
+  `worktree_loss.rs::worktree_remove__names_the_commits_on_no_branch`,
+  `worktree_loss.rs::worktree_remove__names_the_rebase_in_progress_and_what_was_made_at_its_stop`,
+  `worktree_loss.rs::worktree_remove__names_ignored_and_marked_files_and_the_repositories_in_them`,
+  `worktree_loss.rs::worktree_remove__a_setting_that_hides_new_files_never_deletes_one_without_force`,
+  `worktree_loss.rs::worktree_remove__a_stale_untracked_cache_never_deletes_a_file_without_force`,
+  `worktree_loss.rs::worktree_remove__says_it_is_gone_when_a_file_could_not_be_deleted`,
+  `worktree_loss.rs::worktree_remove__what_could_not_be_read_is_never_nothing`,
+  `worktree_loss.rs::worktree_remove__names_the_changes_a_stopped_rebase_or_merge_set_aside`,
+  `worktree_loss.rs::worktree_remove__says_nothing_of_a_version_its_branch_replaced`,
+  `worktree_loss.rs::worktree_remove__names_the_commits_on_no_branch_of_a_reftable_repository`,
+  `worktree_loss.rs::worktree_remove__names_what_a_stopped_rebase_of_no_branch_began_from`,
+  `worktree_loss.rs::worktree_remove__names_the_commits_a_rebase_of_a_branch_left`,
+  `worktree_loss.rs::worktree_remove__names_the_commits_an_orphan_branch_left`,
+  `worktree_loss.rs::worktree_remove__its_commands_keep_every_commit_it_names`,
+  `worktree_loss.rs::worktree_remove__counts_apart_what_only_its_reflog_has`,
+  `worktree_loss.rs::worktree_remove__commits_of_others_looked_at_are_no_work_lost`,
+  `worktree_loss.rs::worktree_remove__names_the_files_in_a_gitlink_not_declared`,
+  `worktree_loss.rs::worktree_remove__an_untracked_folder_that_cannot_be_read_is_named`,
+  `worktree_loss.rs::worktree_remove__folders_no_longer_looked_at_whole_are_asked_about_again`,
+  `crates/ctrlgit-core/tests/worktree_loss_generated.rs::worktree_remove__names_all_that_git_finds_unreachable_after_it`,
+  `crates/ctrlgit-core/tests/worktree_loss_stories.rs::worktree_remove__warns_of_work_however_it_was_left`,
+  `worktree_loss_stories.rs::worktree_remove__says_nothing_of_what_was_replaced_or_only_looked_at`,
+  `worktree_loss_stories.rs::worktree_remove__a_rebase_sent_from_a_submodule_does_not_refuse_it`,
+  `worktree_loss_stories.rs::worktree_remove__a_commit_of_a_submodule_is_known_whatever_its_subject`,
+  `worktree_loss_stories.rs::worktree_remove__what_a_stop_holds_since_the_question_is_asked_about_again`,
+  `worktree_submodules.rs::worktree_remove__names_what_a_rebase_stopped_in_a_submodule_began_from`,
+  `worktree_submodules.rs::worktree_remove__its_commands_send_everything_a_submodule_has`,
+  `worktree_submodules.rs::worktree_remove__a_commit_the_main_clone_has_on_no_branch_is_named`,
+  `worktree_submodules.rs::worktree_remove__names_the_work_of_a_submodule_with_its_git_folder_inside`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/names_left.rs::worktree_remove__e2e_names_what_goes_with_it`,
+  `names_left.rs::worktree_remove__e2e_says_nothing_more_when_nothing_goes`,
+  `names_left.rs::worktree_remove__e2e_force_is_off_until_what_goes_is_read`,
+  `names_left.rs::worktree_remove__e2e_never_ticks_a_remote_branch_of_another_name`,
+  `crates/ctrlgit-core/tests/worktree_submodules.rs::worktree_remove__names_the_unpushed_commits_of_its_submodules`,
+  `worktree_submodules.rs::worktree_remove__a_commit_a_submodule_left_on_no_branch_is_named`,
+  `crates/ctrlgit-core/tests/worktree_submodules.rs::worktree_remove__commits_of_its_submodules_never_sent_refuse_it_and_are_named`,
   `worktree_submodules.rs::worktree_remove__what_came_from_the_remote_of_a_submodule_does_not_refuse_it`,
   `worktree_submodules.rs::worktree_remove__what_the_main_worktrees_submodule_has_does_not_refuse_it`,
   `worktree_submodules.rs::worktree_remove__a_commit_the_reflog_forgot_refuses_it`,
@@ -209,8 +279,13 @@ Deletes a linked worktree's folder and forgets it, optionally with its branch an
 
 Acceptance:
 
-- [ ] A worktree whose submodule has a commit on no remote is not removed with *--force*: the commit is named and the
-      clone is there; pushed, the worktree goes.
+- [ ] A worktree whose submodule has a commit on no remote: the dialog names it, and with *Force* the worktree goes;
+      a commit made there since the dialog read it stops the removal.
+- [ ] A worktree with everything on its branch: the dialog says nothing beyond the folder, and *Force* is not needed.
+- [ ] A worktree at a tag with a commit made there and a `.env` git ignores: both are named before the click.
+- [ ] Two lines of work on no branch: the dialog gives two `git branch` commands, and with both typed it names no
+      commit any more.
+- [ ] A rebase of a worktree on no branch, stopped at a conflict: the commits it began from are named.
 - [ ] **Remove This Worktree…** asks *Remove the worktree at <folder>? Its folder is deleted.* and **Cancel** changes
       nothing.
 - [ ] A worktree with a changed file is not removed without *--force*; with it ticked, `git worktree remove --force
@@ -261,31 +336,44 @@ Acceptance:
 Forgets the linked worktrees whose folder was deleted outside git.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::worktree_prune(root) -> AppResult<()>`
-- **Implemented in**: the palette arm (`crates/ctrlgit-ui/src/app/actions.rs:1776`) and `SidebarAction::PruneWorktrees`
-  (`actions.rs:468`).
-- **Entry points**: the command palette; **Prune Worktrees** in the right-click menu of the **WORKTREES** section's
+- **Function**: `ctrlgit_core::ops::worktree_prune_asked(root, shown: &[ForgottenWorktree], prune: &[PathBuf]) ->
+  AppResult<usize>`, by the Git directory of each; for its question `ctrlgit_core::ops::forgotten_worktrees(root) -> Vec<ForgottenWorktree>`
+- **Implemented in**: `CtrlGitApp::open_prune_worktrees`, `render_prune_worktrees`
+  (`crates/ctrlgit-ui/src/app/worktree_dialogs.rs`); `crates/ctrlgit-core/src/ops/worktree.rs`,
+  `crates/ctrlgit-core/src/ops/worktree_loss.rs`.
+- **Entry points**: the command palette; **Prune Worktrees…** in the right-click menu of the **WORKTREES** section's
   header, greyed with *No worktree has lost its folder: there is nothing to prune* when none has (it acts on every
   worktree, so it is on the header: interface review 0.33, B6); and still in the menu of a worktree whose folder is
   gone.
 - **Commands**: `PaletteCommand::PruneWorktrees`
 - **Offered when**: a repository is open (no other rule).
-- **Plan**: `git worktree prune`.
+- **Asks**: *Prune Worktrees*: *Looking for the worktrees whose folder is gone…*, then *Forget the worktrees whose
+  folder is gone? If a folder was only moved or renamed, or is on a disk not connected, its files stay, but it is no
+  repository any more.*, *To keep one that was moved, in a terminal of this repository: git worktree repair <its new
+  folder>*; each worktree with a box (ticked when nothing goes with it), *Branch '<b>' stays.* and what goes, as
+  `worktree.remove` names it; **Cancel** / **Prune 2 Worktrees**. With none: *No worktree has lost its folder: there is
+  nothing to prune.*
+- **Reads**: when the dialog opens, on a thread, and again by the job: the Git directories of the worktrees whose
+  folder is gone, as `worktree.remove` reads them, and `git diff --cached --name-only` of each.
+- **Plan**: `git worktree prune --dry-run --verbose`, for what git would forget: also one of two records that name one
+  folder, which `git worktree repair` makes of a worktree moved where a deleted one was. Each not ticked is locked, as
+  `git worktree lock` does, and git asked again, until only those ticked are left; then `git worktree prune`.
 - **Thread**: background (the repository's job queue).
-- **Danger**: None: only git's records of worktrees whose folder is gone go; a locked one is kept. The clones of their
-  submodules are in those records: a worktree with commits or stashes sent nowhere is kept, and named; the others are
-  pruned (it is locked, as `git worktree lock` does, while git prunes).
+- **Danger**: Destructive, because git's record of the worktree goes: its `HEAD` (the commits made there on no branch
+  lose their name), its index (the versions staged), an operation stopped in it, and the clones of its submodules with
+  their commits. A folder that was only moved, or is on a disk not connected, keeps its files and is no repository any
+  more. The dialog names them, and ticks only the worktrees that lose nothing; a locked one is not listed.
 - **Undo**: not by Undo.
-- **After**: from the palette *Pruned stale worktrees*; from the menu *Pruned the worktrees whose folder is gone*.
-- **Refuses**: a worktree whose submodules have commits or stashes sent nowhere, or can't be read, as
-  `worktree.remove`: *Nothing was pruned: the worktree <folder> is kept: submodule '<name>' has 1 commit on none of its
-  remotes (…), in <the clone>. … The submodule's folder is gone: send them with a terminal opened in that of
-  '<name>', as in "git --git-dir=. --work-tree=. push origin <id>:refs/heads/<a new name>". If you don't need them, "git
-  worktree remove --force <the worktree>" in a terminal of this repository deletes them. Then prune again.*, or, when others were pruned, *Pruned the other worktrees whose folder
-  is gone, but the worktree <folder> is kept: …*. Files set aside for a rebase in one of them refuse the whole prune.
-  *Error pruning worktrees: <error>* (palette), *Prune failed: <error>* (menu).
+- **After**: *Pruned 1 worktree whose folder is gone*, *Pruned 3 worktrees whose folder is gone*.
+- **Refuses**: a worktree the question did not show, or something in one that it did not name: *Nothing was pruned: it
+  has changed since the question, which did not name …*; files set aside for a rebase in one of those ticked (named in the list, where it is not ticked
+  by itself); git's own refusal: *Prune failed: <error>*. Called with nothing shown, a worktree whose submodules have commits or stashes sent
+  nowhere, or can't be read, is kept and named, with the command that sends them from their clone.
 - **Uses**: `worktree.list`.
-- **Tested by**: `crates/ctrlgit-core/tests/worktree_submodules.rs::worktree_prune__commits_of_submodules_never_sent_refuse_it_and_are_named`,
+- **Tested by**: `crates/ctrlgit-core/tests/worktree_loss.rs::worktree_prune__asks_and_lists_what_it_forgets`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/names_left.rs::worktree_prune__e2e_asks_and_keeps_what_loses_something`,
+  `crates/ctrlgit-core/tests/worktree_submodules.rs::worktree_prune__names_the_commits_of_submodules_and_forgets_them_once_seen`,
+  `crates/ctrlgit-core/tests/worktree_submodules.rs::worktree_prune__commits_of_submodules_never_sent_refuse_it_and_are_named`,
   `worktree_submodules.rs::worktree_prune__a_submodule_that_cannot_be_read_refuses_it`,
   `worktree_submodules.rs::worktree_prune__a_worktree_with_commits_to_send_does_not_keep_the_others`,
   `worktree_submodules.rs::worktree_prune__an_older_stash_refuses_it_once_the_newest_is_sent`,
@@ -303,6 +391,8 @@ Acceptance:
 - [ ] Two worktrees whose folder is gone, one with a submodule commit on no remote: the other goes, the first stays
       listed and unlocked, and the message has the command that sends the commit.
 - [ ] Right-clicking the **WORKTREES** header offers *Prune Worktrees*, greyed while every worktree has its folder.
+- [ ] A worktree whose folder was renamed, with a commit made on no branch: it is listed with the commit, not ticked,
+      and *Cancel* leaves it for `git worktree repair`.
 
 ### `worktree.graph-badge` — Worktree badge on a commit
 

@@ -102,9 +102,11 @@ l'ha lasciato alla regia. Più persone usano CtrlGit ogni giorno per lavoro dall
 velocità, e un aggiornamento dalla 0.34 deve tenere le impostazioni. Ogni fase è su `main` prima che cominci la seguente. Dove questo documento o
 un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la voce ha qui.
 
-1. **La 0.37**: il codice è finito e riletto (01/01/2027, [rilettura mirata](reviews/REVISIONE_MIRATA_0.37.md)); l'aggiornamento dalla 0.34 è provato su Linux (stessa
-   rilettura); resta la release. Il passo 6 della storia lunga non si fa (il motivo è nella sua voce).
-2. **Ciò che si può ancora perdere**: le fasi 6–10 del [piano per radici](reviews/PIANO_PER_RADICI.md). In parallelo, in un ramo che si
+1. ✅ **La 0.37**: **uscita il 01/01/2027** ([rilettura mirata](reviews/REVISIONE_MIRATA_0.37.md)); i pacchetti sono scaricati e le somme
+   controllate. Non provati: l'installer di Windows sopra una 0.34 e i token nel portachiavi dopo l'aggiornamento. Il passo 6 della storia
+   lunga non si fa (il motivo è nella sua voce).
+2. **Ciò che si può ancora perdere**: le fasi 6–10 del [piano per radici](reviews/PIANO_PER_RADICI.md); ✅ la 6 è fatta il
+   01/01/2027 ([studio](reviews/STUDIO_FASE6_0.38.md)), la prossima è la 7. In parallelo, in un ramo che si
    butta: la prova che un solo elenco leggero regga tutte le viste del grafo, e una prova automatica contro l'azione sul commit sbagliato.
 3. **Il grafo rifatto con il modello a indice** (*Media priorità*), una versione sua, se la prova del punto 2 dice che regge.
 4. **La finestra dice il vero**: le fasi 12–16 del piano per radici.
@@ -356,8 +358,8 @@ un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la
      - un merge che git interrompe per una causa che non si può sapere prima (un file bloccato da un altro programma, il disco
        pieno) perde ancora le modifiche di un file *Assume Unchanged*. **Fatto quando** quelle modifiche sono da qualche
        parte dopo l'errore, e il messaggio lo dice. **S**;
-     - *Remove Worktree* rifiuta anche i commit di un ramo di un sottomodulo unito con uno squash e cancellato sul server: nessun
-       ramo li ha più, e bisogna cancellare quello locale. Viene con il dialogo della fase 6;
+     - ✅ *Remove Worktree* rifiutava anche i commit di un ramo di un sottomodulo unito con uno squash e cancellato sul server: con la
+       fase 6 il dialogo li nomina e, visti, si procede (01/01/2027);
      - *Cancel* durante un hook `post-commit` lento dice *Cancelled* anche se il commit è fatto. **Fatto quando** il messaggio dice
        che il commit c'è. **S**.
 
@@ -396,9 +398,10 @@ un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la
 
 - [ ] **I resti del passo 5c, dopo la 0.35** (verifica indipendente del 24/12/2026; V5C-3 e V5C-5 chiusi con la
   fase 1 della 0.36, V5C-4 con la fase 2):
-  - *Remove Worktree* e *Prune Worktrees* non vedono un commit di un sottomodulo fatto fuori da un ramo e poi lasciato
-    (V5C-2). **Fatto quando** un commit che un ramo del progetto registra ancora, e che non è altrove, ferma la rimozione ed è
-    nominato, e un commit rifatto con *amend* non la ferma. **M**;
+  - ✅ *Remove Worktree* e *Prune Worktrees* non vedevano un commit di un sottomodulo fatto fuori da un ramo e poi lasciato
+    (V5C-2): con la fase 6 (01/01/2027) è nominato, e uno rifatto con *amend* no. **Resta** il caso stretto di un commit registrato dal
+    progetto e poi rifatto con *amend* nel sottomodulo: un ramo del progetto lo registra ancora e il dialogo non lo nomina. **Fatto
+    quando** è nominato. **S–M**;
   - `Esc` in un campo di testo accanto al merge tool lo chiude e butta le scelte non salvate (V5C-7). **Fatto quando** lì `Esc`
     lascia solo il campo, e con il merge tool a fuoco chiude come oggi. **S**;
   - una pull request aperta da `gh`, `glab` o `az` in uno sparse checkout non è guardata prima, e può scrivere sopra un file non
@@ -418,9 +421,9 @@ un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la
 - [ ] **I minori della revisione mirata della 0.35** (25/12/2026; numeri e prove in
   [`reviews/REVISIONE_MIRATA_0.35.md`](reviews/REVISIONE_MIRATA_0.35.md), *Minori*; i numeri 1–6 e il 13 sono chiusi nella 0.35, il 25 con la fase 1 della 0.36;
   23–26 vengono dalle correzioni). Nessuno perde lavoro, tranne i tre detti:
-  - 7. *Remove Worktree* e *Prune Worktrees* rifiutano commit già inviati quando il sottomodulo è un clone *shallow* di un solo
-    ramo, o dopo un push verso un riferimento che non è un ramo. **Fatto quando** quei commit non fermano la rimozione, o il
-    messaggio dice il motivo vero. **S–M**;
+  - 7. *Remove Worktree* e *Prune Worktrees* nominano come mai inviati commit già inviati quando il sottomodulo è un clone *shallow* di un
+    solo ramo, o dopo un push verso un riferimento che non è un ramo; con la fase 6 (01/01/2027) non fermano più la rimozione. **Fatto
+    quando** non sono nominati, o il dialogo dice il motivo vero. **S–M**;
   - 8. *Abort* e *Skip* in uno sparse checkout rifiutano per un file tolto dall'indice e rimasto su disco, dove git riesce.
     **Fatto quando** riescono e il file resta. **S**;
   - 9. nel merge tool un `<<<<<<<` dimenticato accanto a un conflitto ancora intero fa sparire il testo scritto a mano quando
@@ -437,8 +440,8 @@ un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la
     spente (**perde lavoro**, contato ma non nominato). **Fatto quando** li nomina anche lì. **S**;
   - 14. *Resolve Conflicts (1)* non apre il merge tool dopo un clic su *Graph*, e dalla vista *Bisect* non lo apre nemmeno il
     clic sul file. **Fatto quando** lo aprono tutti e due. **S**;
-  - 15. *Remove Worktree* senza *--force* su un worktree con sottomoduli riporta solo l'errore di git. **Fatto quando** il
-    messaggio dice di spuntare *--force*. **S**;
+  - 15. ✅ *Remove Worktree* senza *--force* su un worktree con sottomoduli riportava solo l'errore di git: con la fase 6 (01/01/2027) il
+    pulsante è spento e dice di spuntare *Force*;
   - 16. un `.git/info/exclude` o un file di esclusioni globale del tipo «tutto tranne» (`/*` e `!/src`) nasconde ogni file
     nuovo, dove git lo elenca. **Fatto quando** la lista è uguale a quella di git, con un test per `/*`, `*` e `*/`. **S–M**;
   - 17. con lo *sparse index*, il diff di un file modificato fuori dalle cartelle scelte è vuoto. **Fatto quando** è quello di
@@ -676,6 +679,23 @@ un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la
   è fatta il 29/12/2026, nella 0.37 ([studio](reviews/STUDIO_NON_LETTO_0.37.md)), prima dei passi 2–6 della storia lunga. Restano fuori dal piano
   quindici difetti, elencati lì, da correggere o accettare per iscritto (punto 5). **Fatto quando** ogni fase è unita o
   ha qui il motivo per cui non si fa. **L**.
+- [ ] **I resti della fase 6 del piano per radici** (01/01/2027, [studio](reviews/STUDIO_FASE6_0.38.md)). Nessuno perde lavoro in silenzio:
+  - un pull con rebase che si ferma su un conflitto non dice i commit già pubblicati che il ramo remoto non ha più: lo dice solo quando finisce.
+    **Fatto quando** li nomina anche il messaggio del conflitto, o quello di *Continue*. **S**;
+  - ✅ un commit tolto con un *Reset* dentro un worktree è contato a parte nel dialogo di *Remove Worktree* (02/01/2027);
+  - dopo un pull con rebase, un commit pubblicato che il remoto ha cambiato tenendone data e titolo non è detto: se ne ha tolto un file, il file sparisce
+    senza una parola (il Reflog ha il commit). **Fatto quando** il messaggio dice che la versione del remoto ha sostituito la propria. **S**;
+  - un pull con rebase da un ramo che nessun `remote.<nome>.fetch` porta qui non dice i commit che ha lasciato fuori: git non ne tiene il reflog. **Fatto
+    quando** è detto, o la scheda resta a dirlo. **S**;
+  - in un rebase su nessun ramo sono ancora avvisati come lavoro un commit tolto di proposito, uno rifatto a mano con `git commit` a un conflitto, e uno fuso
+    da un *fixup* che si è fermato su un conflitto: il reflog non li distingue. **Fatto quando** non lo sono, o si decide di lasciarli. **S–M**;
+  - il lavoro fatto dopo `git switch --detach <ramo>`, se poi quel ramo è rebasato da lì con un suo *fixup*, unito e cancellato, è solo contato, non avvisato: il
+    reflog lo scrive come lo *squash* dell'utente. **Fatto quando** è avvisato. **S–M**;
+  - in un sottomodulo di un worktree, o in un clone che si cancella, le versioni sostituite con *amend* o tolte con un reset non sono contate, come lo sono
+    quelle del worktree. **Fatto quando** lo sono. **S**;
+  - un commit portato con un cherry-pick su un altro ramo è ancora nominato con il suo vecchio id. **Fatto quando** chi ha lo stesso contenuto altrove non è
+    nominato. **S–M**;
+  - il reflog di un ramo remoto non è nella vista *Reflog*: la frase di *Find Lost Commits* dà il comando. **Fatto quando** si sceglie dall'elenco. **S**;
 - [ ] **I resti della fase 11 del piano per radici** (0.37, trovati lavorando il 29/12/2026, nessuno corretto):
   - la domanda *Trust This Repository?* può dire solo «settings (could not be read)», senza il perché: è una lettura a parte, prima
     che il repository si apra. Così anche con `.git/HEAD` vuoto: si ferma a quella domanda, senza la nota sopra il grafo. **Fatto quando**

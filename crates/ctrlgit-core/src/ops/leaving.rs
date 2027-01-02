@@ -623,9 +623,18 @@ pub(super) fn commits_made_at_the_stops(root: &str) -> AppResult<Vec<String>> {
     let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
         return Ok(Vec::new());
     };
+    commits_made_at_the_stops_of(&dirs.git_dir, &|args| git_exec(root, args))
+}
+
+/// [`commits_made_at_the_stops`] of the rebase in the Git directory `git_dir`, where `read` runs git: a
+/// worktree's whose folder may be gone.
+pub(super) fn commits_made_at_the_stops_of(
+    git_dir: &Path,
+    read: &dyn Fn(&[&str]) -> AppResult<String>,
+) -> AppResult<Vec<String>> {
     let folder = ["rebase-merge", "rebase-apply"]
         .iter()
-        .map(|folder| dirs.git_dir.join(folder))
+        .map(|folder| git_dir.join(folder))
         .find(|folder| folder.join("onto").is_file());
     let Some(folder) = folder else {
         return Ok(Vec::new());
@@ -638,7 +647,8 @@ pub(super) fn commits_made_at_the_stops(root: &str) -> AppResult<Vec<String>> {
             .map(|id| format!("^{id}")),
     );
     args.push("--".to_string());
-    let on_the_way: HashSet<String> = git_exec(root, &args)?.lines().map(str::to_string).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let on_the_way: HashSet<String> = read(&args)?.lines().map(str::to_string).collect();
     if on_the_way.is_empty() {
         return Ok(Vec::new());
     }
@@ -648,18 +658,15 @@ pub(super) fn commits_made_at_the_stops(root: &str) -> AppResult<Vec<String>> {
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |time| time.as_secs());
     // No reflog (`core.logAllRefUpdates` off): nothing tells them apart, nor brings them back.
-    let reflog = git_exec(
-        root,
-        &[
-            "log",
-            "-g",
-            "--encoding=UTF-8",
-            "--date=unix",
-            "--format=%H%x00%h%x00%gd%x00%gs%x00%s",
-            "HEAD",
-            "--",
-        ],
-    )
+    let reflog = read(&[
+        "log",
+        "-g",
+        "--encoding=UTF-8",
+        "--date=unix",
+        "--format=%H%x00%h%x00%gd%x00%gs%x00%s",
+        "HEAD",
+        "--",
+    ])
     .unwrap_or_default();
     let mut seen = HashSet::new();
     let mut made = Vec::new();

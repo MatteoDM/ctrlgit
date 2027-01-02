@@ -106,8 +106,10 @@ impl CheckingOut {
             How::Switch => through_a_stash(target, &|| checkout(root, target))
                 .map_err(|e| failed("Checkout failed", e)),
             How::Create { at } => through_a_stash(target, &|| {
-                create_branch(root, target, at, true)
-                    .map(|()| format!("Created and checked out '{target}'"))
+                create_branch(root, target, at, true).map(|left| {
+                    let done = format!("Created and checked out '{target}'");
+                    ctrlgit_core::ops::and_left(&done, left.as_deref())
+                })
             })
             .map_err(|e| failed(&format!("Creating '{target}' failed"), e)),
             How::ResetTo { remote } => {
@@ -115,7 +117,10 @@ impl CheckingOut {
                     .map_err(|e| failed("Reset failed", e))
             }
             How::Stash(stash) => branch_from_picked_stash(root, target, stash)
-                .map(|()| format!("Created and checked out '{target}' from {}", stash.named()))
+                .map(|left| {
+                    let done = format!("Created and checked out '{target}' from {}", stash.named());
+                    ctrlgit_core::ops::and_left(&done, left.as_deref())
+                })
                 .map_err(|e| failed(&format!("Creating '{target}' failed"), e)),
         }
     }

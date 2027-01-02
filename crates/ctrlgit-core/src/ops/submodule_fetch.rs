@@ -23,6 +23,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 pub struct NotEntered {
     /// Their paths, from the top.
     pub submodules: Vec<String>,
+    /// What the pull with that fetch left on no branch, to say ([`super::CommitsLeft::said`]).
+    pub left: Option<String>,
 }
 
 impl NotEntered {
@@ -47,6 +49,14 @@ impl NotEntered {
         match self.said() {
             Some(said) => format!("{message}. {said}"),
             None => message,
+        }
+    }
+
+    /// What was left out, then what was left behind: what the status bar adds to a pull's own words.
+    pub fn all_said(&self) -> Option<String> {
+        match (self.said(), &self.left) {
+            (Some(out), Some(left)) => Some(super::and_left(&out, Some(left))),
+            (out, left) => out.or_else(|| left.clone()),
         }
     }
 }

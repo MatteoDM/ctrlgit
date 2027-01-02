@@ -129,7 +129,7 @@ fn run(repo: &Path, action: &str) -> Result<(), String> {
         "cherry-pick several" => ops::cherry_pick_multiple(root, &theirs()),
         "revert" => ops::revert_multiple(root, &[git(repo, &["rev-parse", "undone"])]),
         "stash apply" => ops::stash_apply(root, "stash@{0}"),
-        "branch from stash" => ops::stash_branch(root, "from-stash", "stash@{0}"),
+        "branch from stash" => ops::stash_branch(root, "from-stash", "stash@{0}").map(drop),
         "reset local" => ops::reset_branch_to_remote(root, "origin/main").map(drop),
         "pull merge" => ops::pull(root, PullMode::Merge, options).map(drop),
         "pull rebase" => ops::pull(root, PullMode::Rebase, options).map(drop),

@@ -83,7 +83,8 @@ checks out the next commit to test, until the first bad commit is found.
 - **Danger**: None. The next commit to test is looked at as `bisect.start` does; refused, the mark is not made.
 - **Undo**: none in CtrlGit; `git bisect` has its own log (`BISECT_LOG`), and `bisect.stop` ends the search.
 - **After**: git's line (*Bisecting: …* or *<hash> is the first bad commit*) or **Bisect updated**; the next commit to
-  test is selected in the view, or **FIRST BAD COMMIT** shows the result.
+  test is selected in the view, or **FIRST BAD COMMIT** shows the result. A commit made on the commit under test and
+  left by the step: *… 1 commit is on no branch now, <hash> <subject>: the Reflog has it, to create a branch there.*
 - **Refuses**: palette: *No bisect is running*, *Finish or abort the operation in progress first*. While a merge, a
   rebase, a cherry-pick, a revert or a `git am` begun during the bisect is stopped (`bisect::step_off`, a few probes),
   as the step is a checkout: *A cherry-pick is in progress: Continue or Abort it first, then go on with the bisect*,
@@ -92,7 +93,8 @@ checks out the next commit to test, until the first bad commit is found.
   empty `rebase-merge/` or `sequencer/todo` git left behind. Handler: **Bisect failed: <error>**; a file git could not
   check out is named.
 - **Uses**: `bisect.view`.
-- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::bisect_start__and_bisect_mark_refuse_the_commit_git_would_test`,
+- **Tested by**: `crates/ctrlgit-core/tests/left_behind.rs::bisect_stop__says_the_commits_made_during_it`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::bisect_start__and_bisect_mark_refuse_the_commit_git_would_test`,
   `app/e2e_tests/rewrite.rs::e2e_bisect_finds_the_commit_that_broke_it`,
   `tests/ops_workflows_e2e.rs::bisect_finds_the_first_bad_commit_step_by_step`,
   `tests/fsmonitor_missed_change.rs::bisect_never_overwrites_a_change_the_monitor_missed`,
@@ -119,7 +121,8 @@ Acceptance:
 Ends the bisect and checks out the branch it started from, at any time or once the first bad commit is found.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::bisect::bisect_reset(root) -> AppResult<()>` (`crates/ctrlgit-core/src/bisect.rs`).
+- **Function**: `ctrlgit_core::bisect::bisect_reset(root) -> AppResult<Option<String>>`
+  (`crates/ctrlgit-core/src/bisect.rs`).
 - **Implemented in**: `crates/ctrlgit-ui/src/app/bisect.rs` (`finish_bisect`), the view
   `crates/ctrlgit-ui/src/bisect_panel.rs`, the banner in `crates/ctrlgit-ui/src/app/bisect.rs`
   (`render_bisect_banner`).
@@ -135,14 +138,18 @@ Ends the bisect and checks out the branch it started from, at any time or once t
   file refuses it, as `merge.into-current`.
 - **Undo**: none; a new bisect starts again.
 - **After**: **Bisect finished**; the view closes; **Finish and Show in Graph** selects the first bad commit in the
-  graph and goes to it (`graph.load-more`).
+  graph and goes to it (`graph.load-more`). With commits made during the bisect that nothing names, at any of its
+  steps: *Bisect finished. 1 commit is on no branch now, <hash> <subject>: the Reflog has it, to create a branch
+  there.*
 - **Refuses**: palette: *No bisect is running*; an operation begun during the bisect and stopped, as `bisect.mark`:
   aborted after the end of the bisect, a cherry-pick of the graph would take the branch back to the commit under test.
   Handler: **Could not finish the bisect: <error>**; when the checkout failed and the bisect still runs: *the bisect
   is still running: git checked the branch out again, but its post-checkout hook failed and git stopped before ending
   the bisect. Fix the hook, then finish the bisect again.* (or *the bisect is still running: <git's message>*).
 - **Uses**: `bisect.view`.
-- **Tested by**: `app/e2e_tests/rewrite.rs::e2e_bisect_finds_the_commit_that_broke_it`,
+- **Tested by**: `crates/ctrlgit-core/tests/left_behind.rs::bisect_stop__says_the_commits_made_during_it`,
+  `left_behind.rs::bisect_stop__says_nothing_when_no_commit_is_left`,
+  `app/e2e_tests/rewrite.rs::e2e_bisect_finds_the_commit_that_broke_it`,
   `tests/test_hooks.rs::a_bisect_reset_whose_post_checkout_hook_failed_says_the_bisect_still_runs`,
   `tests/checkout_refusals.rs::bisect_stop__after_a_cherry_pick_begun_in_the_bisect_leaves_the_branch_where_it_was`,
   `tests/checkout_refusals.rs::bisect_stop__runs_with_a_rebase_that_was_stopped_before_the_bisect`,

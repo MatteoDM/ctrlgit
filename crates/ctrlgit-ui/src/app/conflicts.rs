@@ -1083,21 +1083,26 @@ impl CtrlGitApp {
             // before: *Cancel* does not stop it halfway.
             ctrlgit_core::git::exec::past_cancelling_unless_cancelled()
                 .map_err(|error| error.to_string())?;
-            let kept_it = ctrlgit_core::trash::with_the_bin_as_asked(asked_the_bin, || {
-                if let Some(opened) = &opened {
-                    ctrlgit_core::ops::check_same_conflict(root, &path, opened)?;
-                }
-                match kept {
-                    KeptVersion::Current => resolve_conflict_with_side(root, &path, true),
-                    KeptVersion::Incoming => resolve_conflict_with_side(root, &path, false),
-                    KeptVersion::Base => resolve_conflict_with_base(root, &path),
-                    KeptVersion::Deletion { use_current }
-                    | KeptVersion::Modified { use_current }
-                    | KeptVersion::Added { use_current } => {
-                        resolve_conflict_with_side(root, &path, use_current)
+            // A submodule's side checks its commit out there.
+            let paths = std::slice::from_ref(&path);
+            let keep = || {
+                ctrlgit_core::trash::with_the_bin_as_asked(asked_the_bin, || {
+                    if let Some(opened) = &opened {
+                        ctrlgit_core::ops::check_same_conflict(root, &path, opened)?;
                     }
-                }
-            });
+                    match kept {
+                        KeptVersion::Current => resolve_conflict_with_side(root, &path, true),
+                        KeptVersion::Incoming => resolve_conflict_with_side(root, &path, false),
+                        KeptVersion::Base => resolve_conflict_with_base(root, &path),
+                        KeptVersion::Deletion { use_current }
+                        | KeptVersion::Modified { use_current }
+                        | KeptVersion::Added { use_current } => {
+                            resolve_conflict_with_side(root, &path, use_current)
+                        }
+                    }
+                })
+            };
+            let (kept_it, left) = ctrlgit_core::ops::with_what_submodules_leave(root, paths, keep);
             let binned = kept_it.map_err(|error| match kept {
                 KeptVersion::Deletion { .. } => failed("Could not delete the file", error),
                 KeptVersion::Modified { .. } => {
@@ -1107,14 +1112,15 @@ impl CtrlGitApp {
                 _ => failed("Could not use selected conflict version", error),
             })?;
             let note = ctrlgit_core::ops::conflict_bin_note(&binned);
-            Ok(match kept {
+            let done = match kept {
                 KeptVersion::Deletion { .. } => format!("Deleted '{path}'{note}"),
                 KeptVersion::Modified { .. } => {
                     format!("Kept the modified version of '{path}'{note}")
                 }
                 KeptVersion::Added { .. } => format!("Kept '{path}'{note}"),
                 _ => format!("Used {} version for '{path}'{note}", kept.name()),
-            })
+            };
+            Ok(ctrlgit_core::ops::and_left(&done, left.as_deref()))
         });
         if queued {
             let paths = Some(written);

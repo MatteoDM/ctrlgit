@@ -4280,7 +4280,7 @@ Right-click for options",
                     crate::popup::context_menu(&title, "worktrees-header", |ui| {
                         let why = (!repo.worktrees.iter().any(|wt| wt.prunable))
                             .then_some("No worktree has lost its folder: there is nothing to prune");
-                        if crate::buttons::add_or_why(ui, why, egui::Button::new("\u{E4A6} Prune Worktrees"))
+                        if crate::buttons::add_or_why(ui, why, egui::Button::new("\u{E4A6} Prune Worktrees\u{2026}"))
                             .on_hover_text("Forget the worktrees whose folder is gone (git worktree prune)")
                             .clicked()
                         {
@@ -4338,7 +4338,9 @@ Right-click for options",
                                 .iter()
                                 .find(|b| &b.name == name)
                                 .and_then(|b| b.upstream.as_ref())
-                                .is_some_and(|u| !u.gone && !u.remote.is_empty() && !u.branch.is_empty())
+                                // One of another name is everyone's (`origin/develop`): the dialog
+                                // offers it, not ticked.
+                                .is_some_and(|u| !u.gone && !u.remote.is_empty() && &u.branch == name)
                         })
                     };
                     let menu_id = menu_btn.id.with("worktree_menu");
@@ -5151,7 +5153,7 @@ fn worktree_menu(
     if wt.prunable {
         entry_as(
             ui,
-            "\u{E4A6} Prune Worktrees",
+            "\u{E4A6} Prune Worktrees\u{2026}",
             false,
             SidebarAction::PruneWorktrees,
         );

@@ -111,6 +111,30 @@ pub fn references_reach(root: &str, commits: &[String]) -> InprocResult<bool> {
     })
 }
 
+/// The commits of the history of `was` that `now` does not reach in the repository at `root`, each with its
+/// parents: `git rev-list --parents <was> --not <now>`.
+pub(crate) fn no_longer_reached(
+    root: &str,
+    was: &str,
+    now: &str,
+) -> InprocResult<Vec<(String, Vec<String>)>> {
+    super::inproc::require_enabled()?;
+    let repo = open(root)?;
+    walk_supported(&repo)?;
+    let now = repo.rev_parse_single(now).map_err(err)?.detach();
+    let was = gix::ObjectId::from_hex(was.as_bytes()).map_err(err)?;
+    let Walked::Commits(gone) = rev_list(&repo, &[was], &[now], Some(MAX_WALKED))? else {
+        return Err("too many commits".into());
+    };
+    (gone.into_iter())
+        .map(|id| {
+            let commit = repo.find_commit(id).map_err(err)?;
+            let parents = commit.parent_ids().map(|id| id.to_string()).collect();
+            Ok((id.to_string(), parents))
+        })
+        .collect()
+}
+
 /// The last value git reads of `fetch.recurseSubmodules` and `submodule.recurse`, whichever comes
 /// last, with the key it has (in lower case); a key without a value is `true`.
 pub fn fetch_recursion(root: &str) -> InprocResult<Option<(String, String)>> {

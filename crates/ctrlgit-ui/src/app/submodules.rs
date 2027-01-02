@@ -1,7 +1,7 @@
 //! Submodules and worktrees managed from their rows: *Edit Submodule* (its URL,
 //! the branch it follows, its path, and the actions on it), *Discard Submodule Changes* (what goes
-//! is read first and said), *Delete Submodule*, and *Remove Worktree* with its branch, here and on
-//! its remote. Every dialog only gathers the answer: git runs on the repository's worker.
+//! is read first and said), *Delete Submodule* (the worktrees' dialogs are in `worktree_dialogs.rs`).
+//! Every dialog only gathers the answer: git runs on the repository's worker.
 
 use super::*;
 use ctrlgit_core::ops::SubmoduleDiscardPreview;
@@ -334,9 +334,17 @@ type LostAnswer = Option<Result<ctrlgit_core::ops::SubmoduleWorkLost, String>>;
 /// an error when it cannot be deleted safely.
 type CloneAnswer = Option<Result<Option<(String, bool)>, String>>;
 
-/// What *Delete Submodule* reads when it opens: what is lost, its clone, and what the bin would
-/// make of what the deletion gives it ([`SubmoduleDeleteForm::bin`]).
-type DeleteAnswer = (LostAnswer, CloneAnswer, [ctrlgit_core::ops::BinRead; 2]);
+/// What only that clone has, and the worktrees linked to it (`ops::submodule_clone_loss`).
+type CloneLoss = Result<(ctrlgit_core::ops::UnsentSubmodule, Vec<PathBuf>), String>;
+
+/// What *Delete Submodule* reads when it opens: what is lost, its clone and what goes with that, and
+/// what the bin would make of what the deletion gives it ([`SubmoduleDeleteForm::bin`]).
+type DeleteAnswer = (
+    LostAnswer,
+    CloneAnswer,
+    Option<CloneLoss>,
+    [ctrlgit_core::ops::BinRead; 2],
+);
 
 /// Where what deleting a submodule loses, read number `reading`, waits for its dialog.
 fn lost_id(reading: u64) -> egui::Id {
@@ -354,6 +362,8 @@ pub struct SubmoduleDeleteForm {
     pub lost: LostAnswer,
     /// The folder of its clone, read with `lost`: `None` while it is read.
     pub clone: CloneAnswer,
+    /// What goes with the clone, read with it: none without one.
+    pub clone_loss: Option<CloneLoss>,
     /// What the bin would make of what the deletion gives it, read with `lost`: without and with
     /// its clone (`remove_clone` picks one).
     pub bin: [ctrlgit_core::ops::BinRead; 2],
@@ -392,21 +402,6 @@ type DeinitAnswer = (LostAnswer, bool, ctrlgit_core::ops::BinRead);
 /// Where what deinitializing a submodule loses, read number `reading`, waits for its dialog.
 fn deinit_lost_id(reading: u64) -> egui::Id {
     egui::Id::unique(("ctrlgit-submodule-deinit-lost", reading))
-}
-
-/// *Remove Worktree*, with its branch and that branch on its remote.
-#[derive(Debug, Clone)]
-pub struct WorktreeRemoveForm {
-    pub path: String,
-    pub branch: Option<String>,
-    /// The branch's upstream, `(remote, branch)`, when it has one that is not gone.
-    pub upstream: Option<(String, String)>,
-    pub locked: bool,
-    pub delete_branch: bool,
-    pub delete_remote: bool,
-    pub force: bool,
-    /// Where files set aside for a rebase there wait, read when the dialog opened.
-    pub set_aside: Option<String>,
 }
 
 impl CtrlGitApp {
@@ -562,6 +557,7 @@ impl CtrlGitApp {
                 name: name.clone(),
                 lost: None,
                 clone: None,
+                clone_loss: None,
                 bin: Default::default(),
                 remove_clone: false,
                 reading,
@@ -591,14 +587,23 @@ impl CtrlGitApp {
                     Ok(Some(clone)) => work.with_also(std::slice::from_ref(&clone.dir)),
                     _ => work.clone(),
                 };
+                let clone_loss = match &found {
+                    Ok(Some(clone)) => {
+                        let inside = std::path::Path::new(root).join(&path).join(".git");
+                        let dir = if clone.moved_there { &inside } else { &clone.dir };
+                        let loss = ctrlgit_core::ops::submodule_clone_loss(dir, &name);
+                        Some(loss.map_err(|e| e.to_string()))
+                    }
+                    _ => None,
+                };
                 let clone = found
                     .map(|clone| {
                         clone.map(|clone| (shown_clone_dir(root, &clone.dir), clone.moved_there))
                     })
                     .map_err(|e| e.to_string());
-                (lost, clone, [work, with_clone])
+                (lost, clone, clone_loss, [work, with_clone])
             },
-            move |app, (lost, clone, bin)| {
+            move |app, (lost, clone, clone_loss, bin)| {
                 let waits = |modal: &PromptModal| {
                     matches!(modal, PromptModal::DeleteSubmodule(form) if form.reading == reading)
                 };
@@ -606,7 +611,7 @@ impl CtrlGitApp {
                     return;
                 }
                 app.repaint.data_mut(|d| {
-                    d.insert_temp::<DeleteAnswer>(id, (Some(lost), Some(clone), bin))
+                    d.insert_temp::<DeleteAnswer>(id, (Some(lost), Some(clone), clone_loss, bin))
                 });
                 app.repaint.request_repaint();
             },
@@ -699,87 +704,33 @@ impl CtrlGitApp {
             .collect();
         self.command_palette.open_pick(kind, title, items);
     }
-
-    /// The linked worktrees that can be removed, for the palette's second step.
-    pub(crate) fn open_worktree_pick(&mut self) {
-        let Some(repo) = self.repo_state.as_ref() else {
-            return;
-        };
-        let items: Vec<PickItem> = repo
-            .worktrees
-            .iter()
-            .filter(|w| !w.main && !w.current && !w.prunable)
-            .map(|w| PickItem {
-                label: w
-                    .branch
-                    .clone()
-                    .unwrap_or_else(|| format!("detached at {}", short_hash(&w.hash))),
-                detail: w.path.clone(),
-                value: w.path.clone(),
-            })
-            .collect();
-        self.command_palette
-            .open_pick(PickKind::RemoveWorktree, "Remove worktree", items);
-    }
-
-    /// *Remove Worktree…* of the worktree at `path`, its branch (and its remote branch) ticked
-    /// as asked.
-    pub(crate) fn open_remove_worktree(
-        &mut self,
-        path: &str,
-        delete_branch: bool,
-        delete_remote: bool,
-    ) {
-        let Some(repo) = self.repo_state.as_ref() else {
-            return;
-        };
-        let Some(wt) = repo.worktrees.iter().find(|w| w.path == path) else {
-            self.set_status(format!("No worktree at '{path}'"));
-            return;
-        };
-        if wt.main || wt.current {
-            self.set_status(if wt.main {
-                "The main worktree can't be removed".to_string()
-            } else {
-                "This worktree is the one open: open another one to remove it".to_string()
-            });
-            return;
-        }
-        let upstream = wt.branch.as_ref().and_then(|name| {
-            repo.branches
-                .iter()
-                .find(|b| &b.name == name)
-                .and_then(|b| b.upstream.as_ref())
-                .filter(|u| !u.gone && !u.remote.is_empty() && !u.branch.is_empty())
-                .map(|u| (u.remote.clone(), u.branch.clone()))
-        });
-        let form = WorktreeRemoveForm {
-            path: wt.path.clone(),
-            delete_branch: delete_branch && wt.branch.is_some(),
-            delete_remote: delete_remote && wt.branch.is_some() && upstream.is_some(),
-            branch: wt.branch.clone(),
-            upstream,
-            locked: wt.locked.is_some(),
-            force: false,
-            set_aside: ctrlgit_core::ops::set_aside_waiting(&wt.path)
-                .map(|folder| folder.display().to_string()),
-        };
-        self.open_dialog(
-            self.repo_root.clone(),
-            PromptModal::RemoveWorktree(Box::new(form)),
-        );
-    }
 }
 
 /// One line of the dialog: a wrapped sentence.
-fn sentence(ui: &mut egui::Ui, text: impl Into<String>, color: egui::Color32) {
+pub(super) fn sentence(ui: &mut egui::Ui, text: impl Into<String>, color: egui::Color32) {
     ui.add(egui::Label::new(egui::RichText::new(text.into()).color(color)).wrap());
 }
 
 /// A few of `names`, one per line (a long path shortened with "…", so the dialog keeps its
 /// buttons in the smallest window), with how many more.
-fn listed(ui: &mut egui::Ui, names: &[String]) {
-    for name in names.iter().take(6) {
+pub(super) fn listed(ui: &mut egui::Ui, names: &[String]) {
+    listed_of(ui, names, names.len());
+}
+
+/// Commands to type in a terminal, a line each: all of them, whole, to be copied.
+pub(super) fn commands(ui: &mut egui::Ui, lines: &[String]) {
+    let text = egui::RichText::new(lines.join("\n"))
+        .monospace()
+        .color(text_bright());
+    ui.add(egui::Label::new(text).wrap().selectable(true));
+}
+
+/// How many names [`listed`] shows.
+const SHOWN: usize = 6;
+
+/// [`listed`] of the first of `count` names.
+fn listed_of(ui: &mut egui::Ui, names: &[String], count: usize) {
+    for name in names.iter().take(SHOWN) {
         ui.add(
             egui::Label::new(
                 egui::RichText::new(format!("    {name}"))
@@ -789,9 +740,9 @@ fn listed(ui: &mut egui::Ui, names: &[String]) {
             .truncate(),
         );
     }
-    if names.len() > 6 {
+    if count > SHOWN {
         ui.label(
-            egui::RichText::new(format!("    \u{2026} and {} more", names.len() - 6))
+            egui::RichText::new(format!("    \u{2026} and {} more", count - SHOWN))
                 .font(font_small())
                 .color(text_muted()),
         );
@@ -1056,7 +1007,7 @@ fn url_drift_note(ui: &mut egui::Ui, sub: &Submodule, typed: bool) -> Option<Sub
     action
 }
 
-fn short_hash(hash: &str) -> &str {
+pub(super) fn short_hash(hash: &str) -> &str {
     &hash[..7.min(hash.len())]
 }
 
@@ -1584,7 +1535,7 @@ fn in_the_bin_words(binned: bool, changes: bool, aside: &[String]) -> String {
 /// What deleting a submodule loses, in words: the changed and untracked files the list could
 /// show, then the ignored files and those marked *Assume Unchanged* with changes, which no list
 /// shows and `git submodule deinit -f` deletes too (code review 2026-11-26, merge of wave 1, U5).
-fn work_lost_words(lost: &ctrlgit_core::ops::SubmoduleWorkLost) -> String {
+pub(super) fn work_lost_words(lost: &ctrlgit_core::ops::SubmoduleWorkLost) -> String {
     let mut parts = Vec::new();
     if lost.changed > 0 || lost.untracked > 0 {
         parts.push(format!(
@@ -1592,19 +1543,36 @@ fn work_lost_words(lost: &ctrlgit_core::ops::SubmoduleWorkLost) -> String {
             lost.changed, lost.untracked
         ));
     }
-    if lost.ignored > 0 {
-        parts.push(format!("{} ignored file(s) or folder(s)", lost.ignored));
+    if !lost.ignored.is_empty() {
+        let count = lost.ignored.len();
+        parts.push(format!("{count} ignored file(s) or folder(s)"));
     }
-    if lost.assumed > 0 {
+    match lost.ignored_repositories.len() {
+        0 => {}
+        1 => parts.push("a Git repository in them, with its history".to_string()),
+        n => parts.push(format!("{n} Git repositories in them, with their history")),
+    }
+    if lost.not_all_looked_at {
+        parts.push(
+            "maybe more Git repositories there (not all of it could be looked at)".to_string(),
+        );
+    }
+    if !lost.assumed.is_empty() {
         parts.push(format!(
             "{} file(s) marked Assume Unchanged or Skip Worktree, with their changes",
-            lost.assumed
+            lost.assumed.len()
         ));
     }
-    if lost.nested_not_checked_out > 0 {
+    if !lost.nested_not_checked_out.is_empty() {
         parts.push(format!(
             "{} item(s) in the folders of submodules nested in it that are not checked out",
-            lost.nested_not_checked_out
+            lost.nested_not_checked_out.len()
+        ));
+    }
+    if !lost.unread.is_empty() {
+        parts.push(format!(
+            "{} folder(s) that could not be looked into, where anything may be",
+            lost.unread.len()
         ));
     }
     match parts.as_slice() {
@@ -1612,6 +1580,36 @@ fn work_lost_words(lost: &ctrlgit_core::ops::SubmoduleWorkLost) -> String {
         [one] => one.clone(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
+}
+
+/// What [`work_lost_words`] counts, by name, as [`listed`] shows names: the repositories first, which hold
+/// the most (an untracked one is named as the folder it is), then what the user changed or added, the ignored files, and the ignored folders. Copies only
+/// those shown.
+pub(super) fn list_lost(ui: &mut egui::Ui, lost: &ctrlgit_core::ops::SubmoduleWorkLost) {
+    let repositories = &lost.ignored_repositories;
+    let whole = |name: &&String| name.ends_with('/');
+    let others = || {
+        let named = lost.named.iter().filter(|name| !whole(name));
+        let elsewhere = lost.nested_not_checked_out.iter().chain(&lost.unread);
+        let all = (named.chain(&lost.assumed).chain(elsewhere)).chain(&lost.ignored);
+        all.filter(|name| !repositories.contains(name))
+    };
+    let named = (repositories.iter())
+        .chain(lost.named.iter().filter(whole))
+        .map(|folder| format!("{folder} (a Git repository)"))
+        .chain(others().cloned());
+    let count = lost.named.len()
+        + lost.assumed.len()
+        + lost.nested_not_checked_out.len()
+        + lost.unread.len()
+        + lost.ignored.len()
+        + repositories.len()
+        - lost
+            .ignored
+            .iter()
+            .filter(|name| repositories.contains(name))
+            .count();
+    listed_of(ui, &named.take(SHOWN).collect::<Vec<_>>(), count);
 }
 
 /// What a submodule dialog says of the bin from `bin` (`prompt_modal::bin_read_note`), `noun`
@@ -1696,11 +1694,12 @@ pub(super) fn render_delete_submodule(
         text_bright(),
     );
     if form.lost.is_none()
-        && let Some((lost, clone, bin)) =
+        && let Some((lost, clone, clone_loss, bin)) =
             ui.data_mut(|d| d.remove_temp::<DeleteAnswer>(lost_id(form.reading)))
     {
         form.lost = lost;
         form.clone = clone;
+        form.clone_loss = clone_loss;
         form.bin = bin;
     }
     // The bin would not keep what goes: no promise of it (said below, with why).
@@ -1757,7 +1756,7 @@ pub(super) fn render_delete_submodule(
                 ),
                 warning(),
             );
-            listed(ui, &lost.named);
+            list_lost(ui, lost);
         }
         Some(Ok(_)) => {}
         Some(Err(error)) => {
@@ -1773,6 +1772,14 @@ pub(super) fn render_delete_submodule(
         }
     }
     ui.add_space(6.0);
+    // Linked to the clone, a worktree would lose its repository: the deletion is refused then.
+    let linked = match &form.clone_loss {
+        Some(Ok((_, worktrees))) => worktrees.first().cloned(),
+        _ => None,
+    };
+    if linked.is_some() {
+        form.remove_clone = false;
+    }
     match &form.clone {
         Some(Ok(Some((dir, false)))) => {
             sentence(
@@ -1782,10 +1789,10 @@ pub(super) fn render_delete_submodule(
                 ),
                 text_secondary(),
             );
-            ui.add(crate::toggles::CheckBox::new(
-                &mut form.remove_clone,
-                "Also delete its clone (commits found only there are lost)",
-            ));
+            ui.add_enabled(
+                linked.is_none(),
+                crate::toggles::CheckBox::new(&mut form.remove_clone, "Also delete its clone"),
+            );
         }
         // Its `.git` is a folder inside it: `deinit -f` moves it to the Git directory first
         // (code review 2026-11-26, B6).
@@ -1797,10 +1804,10 @@ pub(super) fn render_delete_submodule(
                 ),
                 text_secondary(),
             );
-            ui.add(crate::toggles::CheckBox::new(
-                &mut form.remove_clone,
-                "Also delete its history (commits found only there are lost)",
-            ));
+            ui.add_enabled(
+                linked.is_none(),
+                crate::toggles::CheckBox::new(&mut form.remove_clone, "Also delete its history"),
+            );
         }
         None => {
             form.remove_clone = false;
@@ -1826,6 +1833,39 @@ pub(super) fn render_delete_submodule(
                 ),
                 warning(),
             );
+        }
+    }
+    let with_it = match (&linked, &form.clone_loss) {
+        (Some(worktree), _) => Some(format!(
+            "It can't be deleted: the worktree at {} is linked to it, and would lose its repository. Remove that worktree first.",
+            worktree.display()
+        )),
+        (None, Some(Ok((unsent, _)))) if !unsent.what().is_empty() => {
+            Some(format!("Only it has {}, which go with it.", unsent.what()))
+        }
+        (None, Some(Err(error))) => Some(format!(
+            "What only it has could not be read, and commits never sent may be there: {error}"
+        )),
+        _ => None,
+    };
+    if let Some(with_it) = with_it {
+        sentence(
+            ui,
+            format!("{} {with_it}", Codicon::Warning.glyph()),
+            warning(),
+        );
+        if let (None, Some(Ok((unsent, _)))) = (&linked, &form.clone_loss)
+            && !unsent.to_keep.is_empty()
+        {
+            sentence(
+                ui,
+                format!(
+                    "To keep them, in a terminal in {}:",
+                    unsent.folder.display()
+                ),
+                warning(),
+            );
+            commands(ui, &unsent.to_keep);
         }
     }
     if form.gitmodules_unstaged && gitmodules_note(ui, "git rm refuses to delete a submodule", run)
@@ -1873,14 +1913,16 @@ pub(super) fn render_delete_submodule(
                             ctrlgit_core::ops::delete_submodule(root, &path, &name, remove_clone)
                         })
                         .map(|_| {
-                            let binned = if held && asked_the_bin {
-                                format!(
-                                    "; what its folder held is in the {}",
-                                    ctrlgit_core::trash::bin_name()
-                                )
-                            } else {
-                                String::new()
+                            let binned = match (held, remove_clone) {
+                                _ if !asked_the_bin => None,
+                                (true, true) => Some("what its folder held and its clone are"),
+                                (true, false) => Some("what its folder held is"),
+                                (false, true) => Some("its clone is"),
+                                (false, false) => None,
                             };
+                            let binned = binned.map_or(String::new(), |what| {
+                                format!("; {what} in the {}", ctrlgit_core::trash::bin_name())
+                            });
                             format!(
                                 "Deleted submodule '{path}'{binned}: commit the change to share it"
                             )
@@ -2034,7 +2076,7 @@ pub(super) fn render_deinit_submodule(
                 )
             };
             sentence(ui, text, warning());
-            listed(ui, &lost.named);
+            list_lost(ui, lost);
         }
         Some(Ok(_)) => {
             sentence(
@@ -2128,123 +2170,6 @@ pub(super) fn render_deinit_submodule(
     });
 }
 
-/// *Remove Worktree*, with its branch and its remote branch when ticked.
-pub(super) fn render_remove_worktree(
-    ui: &mut egui::Ui,
-    form: &mut WorktreeRemoveForm,
-    focus_now: bool,
-    run: &mut Option<DialogRun>,
-    close: &mut bool,
-) {
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        *close = true;
-    }
-    sentence(
-        ui,
-        format!(
-            "Remove the worktree at {}? Its folder is deleted.",
-            form.path
-        ),
-        text_bright(),
-    );
-    if form.locked {
-        ui.add_space(4.0);
-        sentence(
-            ui,
-            format!(
-                "{} It is locked: git refuses to remove it until it is unlocked (its menu, Unlock This Worktree).",
-                Codicon::Lock.glyph()
-            ),
-            warning(),
-        );
-    }
-    if let Some(folder) = &form.set_aside {
-        ui.add_space(4.0);
-        sentence(
-            ui,
-            format!(
-                "{} Untracked files set aside for a rebase there wait in {folder}: they are put back first, and the removal is refused while some are still there (a rebase stopped there, or a copy kept), since it would delete them.",
-                Codicon::Warning.glyph()
-            ),
-            warning(),
-        );
-    }
-    ui.add_space(6.0);
-    ui.add(crate::toggles::CheckBox::new(
-        &mut form.force,
-        "Remove it even with uncommitted or untracked files (--force): they are lost",
-    ));
-    if let Some(branch) = form.branch.clone() {
-        ui.add(crate::toggles::CheckBox::new(
-            &mut form.delete_branch,
-            format!("Also delete branch '{branch}' (only if merged, as git branch -d)"),
-        ));
-        if !form.delete_branch {
-            form.delete_remote = false;
-        }
-        if let Some((remote, remote_branch)) = form.upstream.clone() {
-            let upstream = format!("{remote}/{remote_branch}");
-            ui.add_enabled(
-                form.delete_branch,
-                crate::toggles::CheckBox::new(
-                    &mut form.delete_remote,
-                    format!("Also delete '{upstream}' on the remote, for everyone who fetches it"),
-                ),
-            );
-            if form.delete_remote {
-                sentence(
-                    ui,
-                    format!(
-                        "'{upstream}' is kept if its commits are on no other branch, or if someone pushed to it since it was last fetched: deleting it would lose them."
-                    ),
-                    text_muted(),
-                );
-            }
-        }
-    }
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        if safe_choice(ui, "Cancel", focus_now) {
-            *close = true;
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let label = if form.delete_remote {
-                "Remove Worktree and Branches"
-            } else if form.delete_branch {
-                "Remove Worktree and Branch"
-            } else {
-                "Remove Worktree"
-            };
-            if ui
-                // Not disabled when locked: the lock is as the last refresh saw it, and git
-                // refuses a locked worktree itself, saying why.
-                .add(solid_button(label, Tone::Danger))
-                .clicked()
-            {
-                let path = form.path.clone();
-                let force = form.force;
-                let branch = form.branch.clone().filter(|_| form.delete_branch);
-                let remote = form.upstream.clone().filter(|_| form.delete_remote);
-                *run = DialogRun::job(queue(
-                    format!("Removing worktree '{path}'"),
-                    None,
-                    move |root| {
-                        ctrlgit_core::ops::remove_worktree_and_branch(
-                            root,
-                            &path,
-                            force,
-                            branch.as_deref(),
-                            remote.as_ref().map(|(r, b)| (r.as_str(), b.as_str())),
-                        )
-                        .map_err(|e| e.to_string())
-                    },
-                ));
-                *close = true;
-            }
-        });
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2253,12 +2178,13 @@ mod tests {
     /// What *Delete Submodule…* says is lost names what no list shows too (U5).
     #[test]
     fn the_work_a_deleted_submodule_loses_is_said_in_full() {
+        let names = |count: usize| (0..count).map(|n| n.to_string()).collect();
         let lost = |changed, untracked, ignored, assumed| {
             work_lost_words(&ctrlgit_core::ops::SubmoduleWorkLost {
                 changed,
                 untracked,
-                ignored,
-                assumed,
+                ignored: names(ignored),
+                assumed: names(assumed),
                 ..Default::default()
             })
         };

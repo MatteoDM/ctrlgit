@@ -17,6 +17,9 @@ pub struct LostCommit {
     /// A stash `git stash` made (its message "WIP on …" or "On …", its second parent the index
     /// commit "index on …"), which `git stash store` can put back in the list.
     pub stash: bool,
+    /// The annotated tag deleted that held it, and the tag's own id: `git tag <name> <id>` brings it
+    /// back with its message. git names the tag then, never the commit.
+    pub tag: Option<(String, String)>,
 }
 
 /// What a search for lost commits found.
@@ -58,7 +61,14 @@ pub fn lost_commits(root: &str, cancel: &AtomicBool) -> AppResult<LostSearch> {
         }
         Err(error) => return Err(error),
     };
-    let hashes = parse_dangling_commits(&String::from_utf8_lossy(&output));
+    let output = String::from_utf8_lossy(&output);
+    let mut hashes = parse_dangling_commits(&output);
+    let tags = tagged(root, &parse_dangling(&output, "dangling tag "))?;
+    for (commit, _, _) in &tags {
+        if !hashes.contains(commit) {
+            hashes.push(commit.clone());
+        }
+    }
     if hashes.is_empty() {
         return Ok(LostSearch {
             commits: Vec::new(),
@@ -66,6 +76,11 @@ pub fn lost_commits(root: &str, cancel: &AtomicBool) -> AppResult<LostSearch> {
         });
     }
     let mut commits = describe_commits(root, &hashes)?;
+    for (commit, name, id) in tags {
+        if let Some(lost) = commits.iter_mut().find(|lost| lost.hash == commit) {
+            lost.tag.get_or_insert((name, id));
+        }
+    }
     let index_commits: Vec<String> = commits
         .iter()
         .filter(|commit| looks_like_a_stash(&commit.subject) && commit.parents.len() >= 2)
@@ -116,13 +131,44 @@ fn damage_said(said: &str) -> String {
 
 /// The commits of `git fsck`'s "dangling commit <id>" lines (blobs and trees left out).
 pub fn parse_dangling_commits(output: &str) -> Vec<String> {
+    parse_dangling(output, "dangling commit ")
+}
+
+fn parse_dangling(output: &str, what: &str) -> Vec<String> {
     output
         .lines()
-        .filter_map(|line| line.trim().strip_prefix("dangling commit "))
+        .filter_map(|line| line.trim().strip_prefix(what))
         .map(str::trim)
         .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()))
         .map(str::to_string)
         .collect()
+}
+
+/// Of the tags `ids`, deleted, each that led to a commit: that commit, the tag's name and its id. A tag
+/// only another tag names is in that one. Two git commands, none without a tag.
+fn tagged(root: &str, ids: &[String]) -> AppResult<Vec<(String, String, String)>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let input = ids.join("\n") + "\n";
+    let bodies = git_exec_stdin(root, &["cat-file", "--batch"], &input)?;
+    let peeled: String = ids.iter().map(|id| format!("{id}^{{commit}}\n")).collect();
+    let commits = git_exec_stdin(root, &["cat-file", "--batch-check"], &peeled)?;
+    Ok(ids
+        .iter()
+        .zip(commits.lines())
+        .filter_map(|(id, commit)| {
+            let (commit, _) = commit.split_once(" commit ")?;
+            // `<id> tag <size>`, then the tag: `object …`, `type …`, `tag <name>`.
+            let body = bodies.split_once(&format!("{id} tag "))?.1;
+            let name = body
+                .lines()
+                .skip(1)
+                .take_while(|line| !line.is_empty())
+                .find_map(|line| line.strip_prefix("tag "))?;
+            Some((commit.to_string(), name.to_string(), id.clone()))
+        })
+        .collect())
 }
 
 /// A message `git stash` writes: "WIP on <branch>: …" or, with a message, "On <branch>: …".
@@ -167,6 +213,7 @@ fn describe_commits(root: &str, hashes: &[String]) -> AppResult<Vec<LostCommit>>
                 date,
                 subject,
                 stash: false,
+                tag: None,
             })
         })
         .collect())

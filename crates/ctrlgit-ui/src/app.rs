@@ -306,7 +306,7 @@ impl ActionSaid for () {
 
 impl ActionSaid for ctrlgit_core::ops::NotEntered {
     fn said(self) -> Option<String> {
-        ctrlgit_core::ops::NotEntered::said(&self)
+        self.all_said()
     }
 }
 
@@ -414,7 +414,7 @@ fn create_branch_job(name: &str, at: &str, checkout: bool, autostash: bool) -> O
     if !checkout {
         return queue(format!("Creating '{name}'"), None, move |root| {
             create_branch(root, &name, &at, false)
-                .map(|()| format!("Created '{name}'"))
+                .map(|_| format!("Created '{name}'"))
                 .map_err(|e| failed(&format!("Could not create '{name}'"), e))
         });
     }
@@ -494,9 +494,7 @@ fn delete_branch_job(name: &str) -> Option<QueuedJob> {
     let name = name.to_string();
     let follow_up = Some(JobFollowUp::DeleteBranch { name: name.clone() });
     queue(format!("Deleting '{name}'"), follow_up, move |root| {
-        delete_branch(root, &name, false)
-            .map(|_| format!("Deleted branch '{name}'"))
-            .map_err(|e| format!("Failed to delete branch: {e}"))
+        delete_branch(root, &name, false).map_err(|e| format!("Failed to delete branch: {e}"))
     })
 }
 
@@ -2835,8 +2833,18 @@ impl CtrlGitApp {
             self.repo_root.clone(),
             PromptModal::RemoveRemoteConfirm {
                 name: remote_name.to_string(),
+                left: self.commits_only_in([format!("refs/remotes/{remote_name}/*")]),
             },
         );
+    }
+
+    /// The commits only the references `going` have, read on a thread for the question that deletes them.
+    pub(crate) fn commits_only_in(
+        &self,
+        going: impl IntoIterator<Item = String>,
+    ) -> question_read::LeftRead {
+        let going = going.into_iter().collect();
+        question_read::commits_only_in(&self.repaint, &self.repo_root, going)
     }
 
     pub fn prune_remote_named(&mut self, remote_name: &str) {
@@ -3241,12 +3249,15 @@ impl CtrlGitApp {
     /// (the restructuring's phase 2, decided by Matteo on 2026-11-30).
     fn ask_destructive(&mut self, action: DestructiveAction) {
         let Some(guarded) = prompt_modal::guarded_action(&action) else {
+            let read = match &action {
+                DestructiveAction::DeleteTags { names, .. } => prompt_modal::GuardRead::Names(
+                    self.commits_only_in(names.iter().map(|name| format!("refs/tags/{name}"))),
+                ),
+                _ => prompt_modal::GuardRead::NotAsked,
+            };
             self.open_dialog(
                 self.repo_root.clone(),
-                PromptModal::DestructiveConfirm {
-                    action,
-                    read: prompt_modal::GuardRead::NotAsked,
-                },
+                PromptModal::DestructiveConfirm { action, read },
             );
             return;
         };
@@ -4371,6 +4382,7 @@ impl CtrlGitApp {
             nothing_done,
             true,
             move |root| {
+                let mut left = None;
                 if let Some(branch) = check_out.as_deref() {
                     // Nothing is checked out for a plan that no longer fits.
                     match ctrlgit_core::interactive_rebase::onto_plan_out_of_date(
@@ -4382,7 +4394,7 @@ impl CtrlGitApp {
                     }
                     let checked_out = ctrlgit_core::ops::checked_out(root);
                     if checked_out.branch.as_deref() != Some(branch) {
-                        actions::check_out_first(root, branch, "rebase")?;
+                        left = actions::check_out_first(root, branch, "rebase")?;
                         // The rebase acts on the branch just checked out.
                         hooks::acts_on_what_is_checked_out_now(root);
                     }
@@ -4405,7 +4417,8 @@ impl CtrlGitApp {
                             _ => None,
                         };
                         let said = made.unwrap_or_else(|| format!("{label} completed."));
-                        Ok(format!("{said}{}", branch_tools::stacked_note(&moved)))
+                        let done = format!("{said}{}", branch_tools::stacked_note(&moved));
+                        Ok(ctrlgit_core::ops::and_left(&done, left.as_deref()))
                     }
                     Ok(RebaseOutcome::StoppedToEdit(commit)) => Ok(format!(
                         "Stopped at {commit} to edit it: amend the commit (or commit more), then Continue"
@@ -7168,16 +7181,24 @@ fn is_success_status(message: &str) -> bool {
 /// status is still a failure that names the files; so does an update that left files behind.
 fn submodules_after(
     checked_out: &str,
-    updated: ctrlgit_core::error::AppResult<()>,
+    updated: ctrlgit_core::error::AppResult<Option<String>>,
 ) -> Result<String, String> {
     let partly = ctrlgit_core::ops::is_partly_done(checked_out);
     match updated {
         // Said before a post-checkout hook's words: CtrlGit's own, never the hook's.
-        Ok(()) if partly => Err(ctrlgit_core::ops::add_to_checkout_message(
+        Ok(left) if partly => Err(ctrlgit_core::ops::add_to_checkout_message(
             checked_out,
-            ctrlgit_core::ops::SUBMODULES_UPDATED,
+            &ctrlgit_core::ops::and_left(ctrlgit_core::ops::SUBMODULES_UPDATED, left.as_deref()),
         )),
-        Ok(()) => Ok(format!("{checked_out}; submodules updated")),
+        // What the checkout itself left is a sentence of its own.
+        Ok(left) if checked_out.contains(ctrlgit_core::ops::ON_NO_BRANCH) => {
+            let updated = format!("{checked_out} The submodules were updated");
+            Ok(ctrlgit_core::ops::and_left(&updated, left.as_deref()))
+        }
+        Ok(left) => Ok(ctrlgit_core::ops::and_left(
+            &format!("{checked_out}; submodules updated"),
+            left.as_deref(),
+        )),
         Err(error) if partly => Err(ctrlgit_core::ops::add_to_checkout_message(
             checked_out,
             &format!("{SUBMODULES_UPDATE_FAILED}{error}"),
@@ -7221,6 +7242,11 @@ pub(crate) fn is_warning_status(message: &str) -> bool {
 
 fn warning_line(first: &str) -> bool {
     first.starts_with(PERF_REPORT_STOPPED)
+        // Done, and commits are left that nothing names.
+        || ((first.contains(ctrlgit_core::ops::ON_NO_BRANCH)
+            || first.contains(ctrlgit_core::ops::NO_LONGER_IN_THE_BRANCH))
+            && !failure_start(first)
+            && !ctrlgit_core::ops::is_partly_done(first))
         // The merge tool's picks not saved: read whole, never taken for a passing note (review
         // of the 0.34: on the bar it was cut after its first words).
         || first.ends_with(shortcuts::PICKS_NOT_SAVED)
@@ -7272,7 +7298,7 @@ pub(crate) fn is_failure_status(message: &str) -> bool {
     told_by_a_part(message, failure_line)
 }
 
-fn failure_line(first: &str) -> bool {
+fn failure_start(first: &str) -> bool {
     [
         "Could not ",
         "Failed ",
@@ -7284,6 +7310,10 @@ fn failure_line(first: &str) -> bool {
     ]
     .iter()
     .any(|start| first.starts_with(start))
+}
+
+fn failure_line(first: &str) -> bool {
+    failure_start(first)
         || first.contains(" failed:")
         // A rebase done, but none of the files it set aside could be put back.
         || first.contains(ctrlgit_core::ops::SET_ASIDE_NOT_ALL_BACK)
@@ -7403,9 +7433,9 @@ mod action_tests {
         for warning in [
             checkout("Switched to 'other'"),
             silent.to_string(),
-            super::submodules_after(&checkout("Switched to 'other'"), Ok(()))
+            super::submodules_after(&checkout("Switched to 'other'"), Ok(None))
                 .expect_err("said whole"),
-            super::submodules_after(silent, Ok(())).expect_err("said whole"),
+            super::submodules_after(silent, Ok(None)).expect_err("said whole"),
             // A checkout with autostash: the changes back, with or without the hook's words.
             add(
                 &checkout("Switched to 'other'"),
@@ -8396,6 +8426,7 @@ mod open_dialog;
 mod panel_widths;
 mod prompt_modal;
 mod push_refusal;
+mod question_read;
 mod ref_picker;
 pub mod reflog_view;
 mod refresh;
@@ -8427,6 +8458,7 @@ pub(crate) use unread::{
 };
 mod update_check;
 mod working_changes;
+mod worktree_dialogs;
 pub use prompt_modal::*;
 use ref_picker::render_ref_picker;
 pub use reflog_view::ReflogState;

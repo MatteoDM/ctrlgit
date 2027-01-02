@@ -665,7 +665,9 @@ pub(super) fn pruned_worktrees(root: &str) -> Vec<PathBuf> {
         .flatten()
         .map(|entry| entry.path())
         .filter(|admin| {
-            !admin.join("locked").exists()
+            // A file left there by a file manager is none.
+            admin.is_dir()
+                && !admin.join("locked").exists()
                 && worktree_named_by(admin)
                     .is_none_or(|dot_git| std::fs::symlink_metadata(dot_git).is_err())
         })
@@ -674,20 +676,22 @@ pub(super) fn pruned_worktrees(root: &str) -> Vec<PathBuf> {
     pruned
 }
 
-/// Before `git worktree prune` deletes the Git directories of the worktrees git prunes
-/// ([`pruned_worktrees`]): refused while one of them holds files set aside for a rebase, the last
-/// copy of them. Not `git gc`'s own prune.
-pub fn keep_set_aside_of_pruned_worktrees(root: &str) -> AppResult<()> {
-    for admin in pruned_worktrees(root) {
-        let base = admin.join(SET_ASIDE_DIR);
-        if base.is_dir() && files_left(&base) {
-            return Err(AppError::Refused(format!(
-                "Nothing was pruned: untracked files set aside for a rebase in a worktree whose folder is gone are still in {}, which pruning would delete. Move them out of that folder (or delete it), then prune again.",
-                base.display()
-            )));
-        }
+/// Before `git worktree prune` deletes the Git directories `pruned`: refused while one of them holds files
+/// set aside for a rebase, the last copy of them. Not `git gc`'s own prune.
+pub(super) fn keep_files_set_aside(pruned: &[PathBuf]) -> AppResult<()> {
+    match pruned.iter().find_map(|admin| files_set_aside_in(admin)) {
+        None => Ok(()),
+        Some(base) => Err(AppError::Refused(format!(
+            "Nothing was pruned: untracked files set aside for a rebase in a worktree whose folder is gone are still in {}, which pruning would delete. Move them out of that folder (or delete it), then prune again.",
+            base.display()
+        ))),
     }
-    Ok(())
+}
+
+/// The folder of the files set aside for a rebase that the Git directory `admin` still holds.
+pub(super) fn files_set_aside_in(admin: &Path) -> Option<PathBuf> {
+    let base = admin.join(SET_ASIDE_DIR);
+    (base.is_dir() && runs_holding_files(&base, false)).then_some(base)
 }
 
 /// The `.git` of the worktree a linked worktree's Git directory `admin` names in its `gitdir`

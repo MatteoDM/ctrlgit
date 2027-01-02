@@ -39,8 +39,22 @@ fn lost_entries(commits: Vec<ctrlgit_core::ops::LostCommit>) -> Vec<ReflogEntry>
         .map(|commit| ReflogEntry {
             selector: commit.hash.clone(),
             short_hash: commit.hash.chars().take(7).collect(),
-            action: if commit.stash { "stash" } else { "commit" }.to_string(),
-            message: commit.subject,
+            action: match (commit.stash, &commit.tag) {
+                (true, _) => "stash",
+                (false, Some(_)) => "tag",
+                (false, None) => "commit",
+            }
+            .to_string(),
+            message: match commit.tag {
+                // The tag itself, with its message, and not only a name at its commit.
+                Some((name, id)) => format!(
+                    "{} (deleted tag '{name}': git tag {} {} brings it back)",
+                    commit.subject,
+                    ctrlgit_core::ops::shell_word(&name),
+                    &id[..id.len().min(10)]
+                ),
+                None => commit.subject,
+            },
             timestamp: commit.date,
             author_name: commit.author,
             full_hash: commit.hash,
@@ -687,7 +701,7 @@ impl CtrlGitApp {
                         } else if lost && self.reflog_state.lost_unfinished {
                             LOST_SEARCH_UNFINISHED
                         } else if lost && self.reflog_state.entries.is_empty() {
-                            "No lost commits: every commit is on a branch, a tag, a stash or a reflog. Commits only a reflog holds are listed under HEAD and the branches."
+                            "No lost commits: every commit is on a branch, a tag, a stash or a reflog. Commits only a reflog holds are listed under HEAD and the branches; those a remote branch had before a force push, in a terminal: git reflog origin/<branch>."
                         } else if self.reflog_state.entries.is_empty() {
                             "No reflog entries found for this reference."
                         } else {

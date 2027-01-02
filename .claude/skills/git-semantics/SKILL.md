@@ -643,6 +643,19 @@ and the `git branch <name> <id>` that brings it back. Never *permanently*: git k
 cleans up. Tests: `branch_delete__the_commits_nothing_else_names_are_counted`,
 `branch_delete__e2e_the_forced_question_says_which_commits_nothing_else_names`.
 
+**Commits left with no name are said.** A checkout, a bisect's step or end, a submodule's update, a rebase of another
+branch or a pull may leave commits no reference has. git warns only of a plain `checkout` (`CommitsLeft::warned_by_git`, no process
+more); elsewhere the reflog of `HEAD` tells the commits **made here** that a checkout left (`ops::left_behind`), and git runs only when
+there is one. Said in the status bar with the Reflog as the way back, never asked; nothing of somebody else's commits nor of one
+amended. What deletes for good asks: *Remove Worktree*, *Prune Worktrees* and a submodule's clone read what goes on a thread
+(`ops::worktree_loss`, `forgotten_worktrees`, `submodule_clone_loss`), a failed read being an item of the list, and the job reads again and
+refuses what the question did not show. Such an inventory starts from **all** that only it keeps (every commit of the reflog, `ops::head_moves`)
+and takes away what is known to be safe, replaced or thrown away by its author: a form nobody thought of is then named, not silent. A
+command given "to keep them" keeps every one (`CommitsLeft::to_keep`), run by its test. What git itself chooses to forget (`worktree prune`) is asked
+of git first (`--dry-run`). A new command that takes a name from commits goes in the list of `tests/other_ways_to_lose.rs`.
+GIT_SEMANTICS_AUDIT.md, 79. Tests: `tests/left_behind.rs`, `tests/worktree_loss.rs`, `app/e2e_tests/names_left.rs`, and
+`tests/worktree_loss_generated.rs`, which compares the inventory with `git fsck` on random histories (`CTRLGIT_SEED=7 CTRLGIT_ROUNDS=500`).
+
 **A stash's commit is not a commit of the history.** It is a merge with the index: its row in the
 graph offers no fast-forward, merge, rebase, reset, cherry-pick or revert, and a selection with one greys
 the last two; `git stash apply` is the way. Test:

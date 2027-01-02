@@ -270,7 +270,7 @@ fn submodule_delete__e2e_a_bin_that_would_not_keep_the_work_is_said_before_the_c
             let bin = ctrlgit_core::trash::bin_name();
             for with_clone in [false, true] {
                 if with_clone {
-                    d.click_label("Also delete its clone (commits found only there are lost)");
+                    d.click_label("Also delete its clone");
                     d.settle();
                 }
                 let drawn = d.visible_labels().join("\n");

@@ -184,8 +184,14 @@ fn branch_checkout__is_refused_while_an_operation_is_stopped_and_nothing_changes
             ("a branch", checkout(root, "other").map(|_| ())),
             ("a remote branch", checkout(root, "origin/far").map(|_| ())),
             ("a tag", checkout(root, "v1").map(|_| ())),
-            ("a new branch", create_branch(root, "new", "HEAD", true)),
-            ("a stash", stash_branch(root, "from-stash", "stash@{0}")),
+            (
+                "a new branch",
+                create_branch(root, "new", "HEAD", true).map(|_| ()),
+            ),
+            (
+                "a stash",
+                stash_branch(root, "from-stash", "stash@{0}").map(|_| ()),
+            ),
             ("a bisect", bisect_start(root, "HEAD", None).map(|_| ())),
         ] {
             let why = refused.expect_err(what).to_string();
@@ -310,7 +316,7 @@ fn bisect_mark__and_bisect_stop_are_refused_while_an_operation_begun_in_it_is_st
                 "another commit",
                 bisect_mark(root, BisectVerdict::Bad, Some("main~1")).map(drop),
             ),
-            ("stop", bisect_reset(root)),
+            ("stop", bisect_reset(root).map(drop)),
         ] {
             let why = refused.expect_err(what).to_string();
             let said = format!(

@@ -650,6 +650,7 @@ fn deleting_a_remote_branch_or_tag_never_deletes_the_other_of_its_name() {
         false,
         Some("w"),
         Some(("origin", "w")),
+        None,
     )
     .expect("remove the worktree, its branch and the remote branch");
     let there = remote_refs(&area);

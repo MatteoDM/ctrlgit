@@ -13,6 +13,40 @@ and stops if the section is missing.
 
 ## [Unreleased]
 
+### Changed
+- **Remove Worktree** names what goes with the worktree before you click: commits left there on no branch, with the commands that keep
+  every one of them, a rebase or a merge stopped
+  in it with the changes it set aside, its uncommitted, untracked and ignored files (a `.env`), a Git repository in an ignored folder, and the commits and stashes of its
+  submodules that are on none of their remotes. It said only that the folder is deleted. When nothing goes it says nothing more.
+  **Force** is off until this is read, and if something comes up after that, nothing is removed.
+- A worktree whose submodules have commits sent nowhere, as those of a branch squashed on the server and deleted there, can be removed once
+  you have seen them named: it was refused for good.
+- **Prune Worktrees…** asks first, lists the worktrees it forgets and what goes with each, and ticks only those that lose nothing. One
+  click forgot a worktree whose folder was only renamed, with its commits on no branch. It gives the command that keeps it. Nothing else is
+  forgotten with them: git takes one of two records of a same folder for a duplicate, and deleted that of a worktree in use.
+- **Remove Worktree and Delete '<branch>' (Local & Remote)…** is offered only when the branch on the remote has the same name: one made from
+  `origin/develop` follows it, and *Delete* was ticked for everyone's branch.
+
+### Fixed
+- **Commits left on no branch are said.** When a checkout, *Undo*, a step or the end of a bisect, *Update Submodule* or a pull leaves
+  commits that no branch, tag or stash has, the status bar says how many, which is the last, and that the Reflog has them. They were gone
+  from the graph with no word. Nothing is said of commits somebody else made.
+- *Undo* and *Redo* of a checkout on no branch write in the Reflog the whole id of the commit they leave, as git does, and not the short one that had
+  been typed.
+- *Remove Worktree* without *Force* deleted new files that `status.showUntrackedFiles=no`, or git's untracked cache when it is out of
+  date, hide from git. Git now sees them and refuses.
+- *Could not remove worktree* when git had deleted the files but one that another program had open, and had forgotten the worktree: the
+  status bar says it is removed, and what is still in the folder.
+- On a detached `HEAD`, *Delete Branch* and *Clean Up Branches* took for merged a branch whose commits only that `HEAD` had.
+- *Delete Branch* says where the branch was, and when only its branch on the remote has its commits. *Force Delete* says that the command it
+  gives brings the branch back without its upstream, its description and its reflog.
+- *Delete Tag* and *Remove Remote* say the commits that are in no other branch or tag. *Find Lost Commits* finds those of an annotated tag
+  deleted, and gives the command that brings the tag back: it said that no commit was lost.
+- *Delete Submodule* with *Also delete its clone* names the commits and stashes only the clone has, and refuses while a worktree is linked to
+  it, which would lose its repository. It no longer offers the clone another submodule of that name left. The ignored files that go are named, and
+  apart a Git repository among them.
+- The Git Console counts as a warning what git starts with *Warning:*, as the one of a checkout that leaves commits.
+
 ## [0.37.0] - 2027-01-01
 
 What you will notice most:

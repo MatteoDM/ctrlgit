@@ -2848,3 +2848,35 @@ I rami sani si vedono anche con uno rovinato. *Merge* e *Pull* rifiutano prima. 
 **Regola**: «vuoto» si dice solo quando la lettura è riuscita.
 
 Test: `tests/unread_parts.rs`, `tests/reftable.rs`, `tests/unread_reads.rs`, `app/e2e_tests/unread.rs`.
+
+### 79. I commit che nessun nome tiene più, e ciò che va via con un worktree (fase 6 del piano per radici, 01/01/2027)
+
+**git**: `git checkout` che lascia un `HEAD` staccato avvisa dei commit che nessun riferimento tiene (*Warning: you are leaving 2 commits
+behind*, con la maiuscola, sullo standard error), e prosegue. Tacciono: i passi del bisect (un checkout con `-q`), `git bisect reset` per i
+commit segnati prima di quello in prova, `git submodule update` (`checkout -q`), `git rebase <onto> <ramo>` con `HEAD` staccato, `git pull --rebase`
+quando `--fork-point` lascia fuori un commit che il ramo remoto non ha più. `git branch -d` con `HEAD` staccato vale «unito» ciò che ha solo `HEAD`; con
+il ramo unito solo a monte avvisa e cancella. `git fsck` di un tag annotato cancellato nomina il tag (`dangling tag`), non il commit.
+
+`git worktree remove` senza `--force` chiede a `git status`: non vede i file ignorati, quelli marcati, né ciò che nascondono
+`status.showUntrackedFiles=no` e la cache dei file non tracciati (le chiavi passate con `-c` arrivano fin lì). Cancella i file, poi dimentica il worktree
+anche se uno è rimasto, ed esce con un errore. Con `HEAD` staccato, un rebase fermo o dei sottomoduli non dice che cosa va via. `git worktree
+prune` tratta una cartella spostata come una cancellata; prima, `git worktree repair <cartella>` la rimette. Di due registrazioni della stessa
+cartella (un worktree spostato dove uno era stato cancellato a mano, poi `repair`) toglie l'una o l'altra come *duplicate entry*, anche quella viva, ma mai
+una bloccata; `--dry-run --verbose` dice quali, sullo standard error.
+
+Il reflog di `HEAD` dice come si è lasciato un commit: `checkout: moving from <id intero>` senza ramo; `rebase (start)` di `git rebase <onto> <ramo>`, che
+finisce, o è annullato, su `refs/heads/<ramo>`; `rebase: checkout <ramo>` quando non c'è niente da rifare; niente con `checkout --orphan`. Un rebase senza ramo
+non scrive la sua fine. Da un rebase fermo senza ramo, i commit di partenza sono solo in `rebase-merge/orig-head` e nel reflog.
+
+**CtrlGit, prima**: l'avviso del checkout stava solo nella *Git Console*; il dialogo diceva *Its folder is deleted*; *Prune* non chiedeva.
+
+**Ora**: `ops/left_behind.rs` dice i commit che restano: l'avviso di git dove c'è, altrimenti il reflog di `HEAD` (un commit **fatto qui**, e lasciato da un
+checkout) e un solo `git log … --not` sui riferimenti. `ops/worktree_loss.rs` legge ciò che va con un worktree; la rimozione e il *prune* rileggono e
+rifiutano ciò che la domanda non ha mostrato.
+
+**Regola**: un inventario parte da tutto ciò che va via e toglie ciò che si sa salvo, mai il contrario: una forma non prevista deve essere nominata, non
+taciuta. Un comando «per tenerli» li tiene tutti. Lasciare dei commit si dice, non si chiede: il reflog li tiene. Si chiede dove qualcosa è cancellato. Un commit di altri non è nominato, uno
+riscritto con *amend* nemmeno. Una lettura fallita è una riga della domanda.
+
+Test: `tests/left_behind.rs`, `tests/worktree_loss.rs`, `tests/worktree_loss_generated.rs`, `tests/worktree_submodules.rs`, `app/e2e_tests/names_left.rs`; il guardiano è
+`every_command_that_takes_a_name_from_commits_says_what_it_leaves` in `tests/other_ways_to_lose.rs`.

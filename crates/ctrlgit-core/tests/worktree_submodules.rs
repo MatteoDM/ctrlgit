@@ -7,8 +7,8 @@
 mod common;
 
 use ctrlgit_core::ops::{
-    remove_worktree_and_branch, worktree_add, worktree_prune, worktree_remove,
-    worktree_update_submodules,
+    forgotten_worktrees, remove_worktree_and_branch, worktree_add, worktree_loss, worktree_prune,
+    worktree_prune_asked, worktree_remove, worktree_remove_asked, worktree_update_submodules,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -165,7 +165,7 @@ impl Tree {
     }
 
     fn remove(&self) -> Result<String, String> {
-        remove_worktree_and_branch(s(&self.app), s(&self.wt), true, None, None)
+        remove_worktree_and_branch(s(&self.app), s(&self.wt), true, None, None, None)
             .map_err(|e| e.to_string())
     }
 
@@ -320,7 +320,6 @@ fn worktree_prune__commits_of_submodules_never_sent_refuse_it_and_are_named() {
     assert!(slashes(&why).contains(&slashes(s(&clone))), "{why}");
     // As the refusal says: its command run from there, then pruned.
     let command = why.split('"').nth(1).expect("a command");
-    let command = command.replace("<a new name>", "saved");
     let args: Vec<&str> = command.split(' ').skip(1).collect();
     git(&clone, &args);
     worktree_prune(s(&tree.app)).expect("pruned");
@@ -340,15 +339,16 @@ fn worktree_prune__an_older_stash_refuses_it_once_the_newest_is_sent() {
     }
     fs::remove_dir_all(&tree.wt).unwrap();
     let clone = tree.admin().join("modules/deps/lib");
-    for (left, name) in [("2 stashes", "one"), ("1 stash", "two")] {
+    for (left, sent) in [("2 stashes", 1), ("1 stash", 1)] {
         let why = worktree_prune(s(&tree.app))
             .expect_err("refused")
             .to_string();
         assert!(why.contains(left), "{why}");
+        // Only the newest of those its command sends.
         let command = why.split('"').nth(1).expect("a command");
-        let command = command.replace("<a new name>", name);
         let args: Vec<&str> = command.split(' ').skip(1).collect();
-        git(&clone, &args);
+        let first = args.iter().position(|word| word.contains(":refs/heads/"));
+        git(&clone, &args[..first.expect("a stash") + sent]);
     }
     worktree_prune(s(&tree.app)).expect("both are sent");
 }
@@ -396,4 +396,280 @@ fn worktree_prune__a_submodule_that_cannot_be_read_refuses_it() {
     fs::remove_dir_all(&clone).unwrap();
     fs::create_dir_all(&clone).unwrap();
     worktree_prune(s(&tree.app)).expect("pruned");
+}
+
+/// The leftover of 0.35: a branch squashed into the main line and deleted on the server leaves commits on
+/// no remote, and the removal was refused for good. Named, they go once seen; one made since does not.
+#[test]
+fn worktree_remove__names_the_unpushed_commits_of_its_submodules() {
+    let tree = Tree::new("shown");
+    git(&tree.lib, &["checkout", "-qb", "squashed"]);
+    let fix = commit(&tree.lib, "lib.txt", "Fix the parser");
+    git(&tree.lib, &["push", "-q", "origin", "squashed"]);
+    let sent = worktree_loss(s(&tree.app), s(&tree.wt));
+    assert!(sent.submodules.is_empty(), "{sent:?}");
+    assert!(sent.needs_force, "git asks for it with any submodule");
+    git(&tree.lib, &["push", "-q", "origin", ":squashed"]);
+    git(&tree.lib, &["fetch", "-q", "--prune", "origin"]);
+
+    let shown = worktree_loss(s(&tree.app), s(&tree.wt));
+    let [lib] = &shown.submodules[..] else {
+        panic!("{shown:?}");
+    };
+    assert_eq!((lib.name.as_str(), lib.commits.len()), ("deps/lib", 1));
+    assert_eq!(lib.commits[0].0, fix);
+    let remove = |force: bool| {
+        worktree_remove_asked(s(&tree.app), s(&tree.wt), force, &shown).map_err(|e| e.to_string())
+    };
+    let why = remove(false).expect_err("git's --force");
+    assert!(why.contains("tick Force"), "{why}");
+    let late = commit(&tree.lib.join("inner"), "inner.txt", "Made while it asked");
+    let why = remove(true).expect_err("not shown");
+    assert!(
+        why.contains(&late[..7]) && why.contains("deps/lib/inner"),
+        "{why}"
+    );
+    assert!(tree.wt.exists());
+    git(
+        &tree.lib.join("inner"),
+        &["reset", "-q", "--hard", "HEAD~1"],
+    );
+    git(
+        &tree.lib.join("inner"),
+        &["reflog", "expire", "--expire=all", "--all"],
+    );
+    remove(true).expect("removed once seen");
+    assert!(!tree.wt.exists() && !tree.admin().exists());
+}
+
+/// V5C-2: made on no branch, as in every submodule checked out, and left by *Update Submodule*: only the
+/// reflog of its `HEAD` has it. One amended is not work that goes.
+#[test]
+fn worktree_remove__a_commit_a_submodule_left_on_no_branch_is_named() {
+    let tree = Tree::new("left");
+    git(&tree.lib, &["checkout", "-q", "--detach"]);
+    commit(&tree.lib, "lib.txt", "written badly");
+    git(&tree.lib, &["commit", "-q", "--amend", "-m", "the fix"]);
+    let fix = git(&tree.lib, &["rev-parse", "HEAD"]);
+    git(&tree.wt, &["submodule", "update", "-q"]);
+    assert_ne!(git(&tree.lib, &["rev-parse", "HEAD"]), fix, "left");
+    let loss = worktree_loss(s(&tree.app), s(&tree.wt));
+    let commits: Vec<&str> = (loss.submodules.iter())
+        .flat_map(|one| one.commits.iter().map(|(id, _)| id.as_str()))
+        .collect();
+    assert_eq!(commits, [fix.as_str()]);
+    let why = tree.remove().expect_err("refused with no question");
+    assert!(why.contains("the fix") && !why.contains("badly"), "{why}");
+}
+
+/// With the folder gone their clones are still in git's record of the worktree.
+#[test]
+fn worktree_prune__names_the_commits_of_submodules_and_forgets_them_once_seen() {
+    let tree = Tree::new("prune_shown");
+    commit(&tree.lib, "lib.txt", "Fix the parser");
+    fs::remove_dir_all(&tree.wt).unwrap();
+    let found = forgotten_worktrees(s(&tree.app));
+    let [one] = &found[..] else {
+        panic!("{found:?}");
+    };
+    assert_eq!(one.branch.as_deref(), Some("topic"));
+    let lib = &one.loss.submodules[0];
+    assert_eq!(lib.name, "deps/lib");
+    assert!(lib.to_keep[0].contains(" push "), "{lib:?}");
+    worktree_prune_asked(s(&tree.app), &found, std::slice::from_ref(&one.admin)).expect("seen");
+    assert!(!tree.admin().exists());
+}
+
+/// A submodule added from a repository that was already there keeps its `.git` in its folder, which goes.
+#[test]
+fn worktree_remove__names_the_work_of_a_submodule_with_its_git_folder_inside() {
+    let tree = Tree::new("git_inside");
+    let library = tree.area.0.join("library");
+    let sub = tree.wt.join("own");
+    git(&tree.area.0, &["clone", "-q", s(&library), s(&sub)]);
+    git(&sub, &["config", "user.name", "CtrlGit"]);
+    git(&sub, &["config", "user.email", "ctrlgit@example.invalid"]);
+    git(&tree.wt, &["submodule", "add", "-q", s(&library), "own"]);
+    git(&tree.wt, &["commit", "-qm", "add own"]);
+    assert!(sub.join(".git").is_dir());
+    git(&sub, &["checkout", "-qb", "mywork"]);
+    let work = commit(&sub, "lib.txt", "only in that folder");
+    git(&sub, &["checkout", "-q", "main"]);
+    let loss = worktree_loss(s(&tree.app), s(&tree.wt));
+    let own = (loss.submodules.iter()).find(|one| one.name == "own");
+    assert_eq!(own.expect("named").commits[0].0, work, "{loss:?}");
+    let why = tree.remove().expect_err("refused with no question");
+    assert!(why.contains("only in that folder"), "{why}");
+
+    // In conflict in a stopped merge the index has it at no stage 0.
+    let id = git(&sub, &["rev-parse", "HEAD"]);
+    let info: String = (1..=3)
+        .map(|stage| format!("160000 {id} {stage}\town\n"))
+        .collect();
+    git(&tree.wt, &["rm", "-q", "--cached", "own"]);
+    let list = tree.area.0.join("stages");
+    fs::write(&list, info).unwrap();
+    let put = common::git()
+        .args(["update-index", "--index-info"])
+        .current_dir(&tree.wt)
+        .stdin(fs::File::open(&list).unwrap())
+        .status()
+        .unwrap();
+    assert!(put.success());
+    let loss = worktree_loss(s(&tree.app), s(&tree.wt));
+    assert!(
+        loss.submodules.iter().any(|one| one.name == "own"),
+        "{loss:?}"
+    );
+}
+
+/// A worktree linked to the submodule loses its repository with the clone.
+#[test]
+fn worktree_remove__names_a_worktree_linked_to_the_clone_of_a_submodule() {
+    let tree = Tree::new("linked");
+    let other = tree.area.0.join("linked");
+    git(&tree.lib, &["worktree", "add", "-q", "--detach", s(&other)]);
+    let loss = worktree_loss(s(&tree.app), s(&tree.wt));
+    assert_eq!(loss.submodules.len(), 1, "{loss:?}");
+    assert!(
+        loss.submodules[0]
+            .what()
+            .starts_with("the repository of the worktree at ")
+    );
+    tree.remove().expect_err("refused with no question");
+    git(&other, &["status", "--short"]);
+}
+
+/// Work sent under its last version: the version it replaced never stops the removal.
+#[test]
+fn worktree_remove__a_version_replaced_on_a_branch_of_a_submodule_does_not_refuse_it() {
+    let tree = Tree::new("replaced");
+    git(&tree.lib, &["checkout", "-qb", "dev"]);
+    commit(&tree.lib, "lib.txt", "dev v1");
+    git(&tree.lib, &["checkout", "-q", "--detach", "origin/main"]);
+    git(&tree.lib, &["checkout", "-q", "dev"]);
+    git(&tree.lib, &["commit", "-q", "--amend", "-m", "dev v2"]);
+    git(&tree.lib, &["push", "-q", "origin", "dev"]);
+    tree.remove().expect("all of it is sent");
+}
+
+/// The changes a rebase stopped in a submodule set aside are in its clone alone.
+#[test]
+fn worktree_remove__names_what_a_rebase_in_a_submodule_set_aside() {
+    let tree = Tree::new("sub_autostash");
+    git(&tree.lib, &["checkout", "-qb", "dev"]);
+    commit(&tree.lib, "new.txt", "one");
+    git(&tree.lib, &["push", "-q", "origin", "dev"]);
+    fs::write(tree.lib.join("lib.txt"), "not committed").unwrap();
+    let run = common::git()
+        .args(["rebase", "-i", "--autostash", "HEAD~1"])
+        .env("GIT_SEQUENCE_EDITOR", "sed -i.bak -e 's/^pick/edit/'")
+        .current_dir(&tree.lib)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let loss = worktree_loss(s(&tree.app), s(&tree.wt));
+    assert_eq!(loss.submodules.len(), 1, "{loss:?}");
+    assert_eq!(loss.submodules[0].set_aside.len(), 1, "{loss:?}");
+    let what = loss.submodules[0].what();
+    assert!(what.contains("uncommitted changes set aside"), "{what}");
+}
+
+// ---- found by the review of phase 6 --------------------------------------------------------------
+
+/// A rebase stopped in a submodule on no branch, as all are: where it began is in no reference.
+#[test]
+fn worktree_remove__names_what_a_rebase_stopped_in_a_submodule_began_from() {
+    let tree = Tree::new("sub_rebase");
+    let library = tree.area.0.join("library");
+    git(&tree.lib, &["checkout", "-q", "--detach"]);
+    let fix = commit(&tree.lib, "lib.txt", "never sent");
+    commit(&library, "lib.txt", "theirs");
+    git(&tree.lib, &["fetch", "-q"]);
+    let run = common::git()
+        .args(["rebase", "origin/main"])
+        .current_dir(&tree.lib)
+        .output()
+        .unwrap();
+    assert!(!run.status.success(), "stops");
+    let loss = worktree_loss(s(&tree.app), s(&tree.wt));
+    let commits = |loss: &ctrlgit_core::ops::WorktreeLoss| -> Vec<String> {
+        (loss.submodules.iter())
+            .flat_map(|one| one.commits.iter().map(|(id, _)| id.clone()))
+            .collect()
+    };
+    assert_eq!(commits(&loss), [fix.as_str()], "{loss:?}");
+    fs::remove_dir_all(&tree.wt).unwrap();
+    let found = forgotten_worktrees(s(&tree.app));
+    assert_eq!(commits(&found[0].loss), [fix.as_str()]);
+
+    // Its reflog lost or off, as git lets it be.
+    let logs = tree.admin().join("modules/deps/lib/logs");
+    fs::remove_dir_all(&logs).unwrap();
+    let found = forgotten_worktrees(s(&tree.app));
+    assert!(commits(&found[0].loss).contains(&fix), "{found:?}");
+}
+
+/// Three branches, a stash and what an operation set aside: the commands send all of it, from the folder and,
+/// with that gone, from the clone.
+#[test]
+fn worktree_remove__its_commands_send_everything_a_submodule_has() {
+    for gone in [false, true] {
+        let tree = Tree::new("send_all");
+        let library = tree.area.0.join("library");
+        let lib = &tree.lib;
+        let mut work = Vec::new();
+        for branch in ["one", "two", "three"] {
+            git(lib, &["checkout", "-q", "-b", branch, "origin/main"]);
+            commit(lib, "new.txt", branch);
+            work.push(commit(lib, "more.txt", branch));
+        }
+        fs::write(lib.join("more.txt"), "stashed").unwrap();
+        git(lib, &["stash", "push", "-q"]);
+        work.push(git(lib, &["rev-parse", "stash@{0}"]));
+        commit(&library, "new.txt", "in conflict");
+        git(lib, &["fetch", "-q"]);
+        fs::write(lib.join("more.txt"), "set aside").unwrap();
+        let run = common::git()
+            .args(["merge", "-q", "--autostash", "origin/main"])
+            .current_dir(lib)
+            .output()
+            .unwrap();
+        assert!(!run.status.success(), "stops");
+        if gone {
+            fs::remove_dir_all(lib).unwrap();
+        }
+        let loss = worktree_loss(s(&tree.app), s(&tree.wt));
+        let [one] = &loss.submodules[..] else {
+            panic!("{loss:?}");
+        };
+        work.extend(one.set_aside.iter().cloned());
+        assert_eq!(work.len(), 5, "{one:?}");
+        for command in &one.to_keep {
+            type_in(&one.folder, command);
+        }
+        for id in &work {
+            let named = git(&library, &["branch", "--contains", id]);
+            assert!(named.contains("kept-"), "gone {gone}: {id} not sent");
+        }
+    }
+}
+
+fn type_in(folder: &Path, command: &str) {
+    let args: Vec<&str> = command.split(' ').skip(1).collect();
+    git(folder, &args);
+}
+
+/// The main worktree's clone is on the same commit, on no branch: its next checkout leaves it.
+#[test]
+fn worktree_remove__a_commit_the_main_clone_has_on_no_branch_is_named() {
+    let tree = Tree::new("main_detached");
+    let fix = commit(&tree.lib, "lib.txt", "on no branch");
+    let main = tree.app.join("deps/lib");
+    git(&main, &["fetch", "-q", s(&tree.lib), "HEAD"]);
+    git(&main, &["checkout", "-q", "--detach", &fix]);
+    let why = tree.remove().expect_err("refused");
+    assert!(why.contains("on no branch"), "{why}");
+    git(&main, &["branch", "kept", &fix]);
+    tree.remove().expect("the main one has it");
 }

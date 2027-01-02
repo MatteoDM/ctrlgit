@@ -1015,7 +1015,7 @@ fn deinit_bins_a_skip_worktree_file_with_local_changes() {
     git(&sub, &["update-index", "--skip-worktree", "clean-m2s.txt"]);
     parent.write("lib/clean-m2s.txt", "skipped, edited\n");
     let lost = ctrlgit_core::ops::submodule_uncommitted(parent.root(), "lib").unwrap();
-    assert_eq!(lost.assumed, 1, "{lost:?}");
+    assert_eq!(lost.assumed.len(), 1, "{lost:?}");
     assert_eq!(preview_of(&parent, false).to_trash, ["lib/clean-m2s.txt"]);
     ctrlgit_core::ops::deinit_submodule(parent.root(), "lib", false).expect("deinit");
     assert_eq!(in_the_bin("clean-m2s.txt"), ["skipped, edited\n"]);

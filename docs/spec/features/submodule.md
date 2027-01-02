@@ -151,8 +151,9 @@ Checks a submodule out at the commit this repository records, cloning it first w
 submodule, for all of them, or after a checkout.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::update_submodules(root, paths: Option<&[String]>, recursive) -> AppResult<()>`;
-  after a checkout `ctrlgit_core::ops::update_submodules_after_checkout(root, recursive)`; both through
+- **Function**: `ctrlgit_core::ops::update_submodules(root, paths: Option<&[String]>, recursive) ->
+  AppResult<Option<String>>` (what it left on no branch, to say); after a checkout
+  `ctrlgit_core::ops::update_submodules_after_checkout(root, recursive)`; both through
   `working_tree_guard::update_submodules`, which first calls `submodule::before_an_update`.
 - **Implemented in**: `CtrlGitApp::update_submodule` and `said_files_in_submodule_folder`
   (`crates/ctrlgit-ui/src/app/actions.rs`), `SidebarAction::UpdateAllSubmodules` and the palette arm (`actions.rs`),
@@ -173,18 +174,22 @@ submodule, for all of them, or after a checkout.
   submodule that moves to a commit not fetched yet or is updated by a command of the user's (`submodule.<name>.update`
   `!…`), `--recursive` is one command for each repository that has submodules, each looked at first.
 - **Thread**: background (the repository's job queue; **Cancel** stops it).
-- **Danger**: None: git's checkout inside a checked-out submodule refuses to write over its changed or untracked
-  files, and a folder of a submodule not checked out that holds anything is refused before git runs. Where the commit a
-  submodule moves to has a file and the submodule a repository (its own submodule, or one embedded in it), git deletes
-  the repository with its uncommitted work and says only *checked out*: refused before anything moves, at any depth, as
+- **Danger**: None, and said: a commit made in the submodule on no branch, as git checks it out, is left to its reflog
+  (**After**). git's checkout inside a checked-out submodule refuses to write over its changed or untracked files, and
+  a folder of a submodule not checked out that holds anything is refused before git runs. Where the commit a submodule
+  moves to has a file and the submodule a repository (its own submodule, or one embedded in it), git deletes the
+  repository with its uncommitted work and says only *checked out*: refused before anything moves, at any depth, as
   `branch.checkout` refuses it, for every update: this card's, `submodule.update-from-remote`, the one a pull does with
   `submodule.recurse` (`sync.pull`), a submodule's side of a conflict. Not where git leaves the submodule
-  (`submodule.<name>.update` `none`, or `rebase` and `merge` with nothing to bring). With `rebase` or `merge` the commits
-  of its own are followed too (`over_repositories::before`): one may have a file where the repository is. What a `!…` command of the user's
-  own does is not looked at, only the submodules git goes into after it.
+  (`submodule.<name>.update` `none`, or `rebase` and `merge` with nothing to bring). With `rebase` or `merge` the
+  commits of its own are followed too (`over_repositories::before`): one may have a file where the repository is. What
+  a `!…` command of the user's own does is not looked at, only the submodules git goes into after it.
 - **Undo**: not by Undo; `submodule.discard` puts a submodule back at its recorded commit.
 - **After**: *Submodule '<path>' is at its recorded commit*; all: *Updated all submodules (recursive)*; the files git
-  could not update are named.
+  could not update are named. A commit made in a submodule and left on no branch: *… In submodule '<path>', 1 commit is
+  on no branch now, <hash> <subject>: open it, and its Reflog has it, to create a branch there.* The same after *Update
+  submodules after checkout*, a pull that updates them, and a side of a submodule's conflict. Nothing of a commit
+  somebody else made.
 - **Refuses**: off in the row's menu while an operation is stopped in the submodule: *A rebase is in progress in it:
   open it and Continue or Abort it first*; from the job, when git would move it: *Nothing was updated: a rebase is in
   progress in submodule 'lib'. Open it and Continue or Abort it first, then update.* (its merge would be forgotten, and
@@ -204,7 +209,10 @@ submodule, for all of them, or after a checkout.
 - **Settings**: `ctrlgit.submodules.recurse` (default on: `--recursive` for one submodule and after a checkout; **Update
   all** is always recursive), `ctrlgit.submodules.updateAfterCheckout` (default off).
 - **Uses**: `branch.checkout`, `submodule.open`.
-- **Tested by**: `crates/ctrlgit-core/tests/submodule_management.rs::a_submodule_not_checked_out_is_said_so_and_initialized_on_request`,
+- **Tested by**: `crates/ctrlgit-core/tests/left_behind.rs::submodule_update__says_the_commits_left_on_no_branch`,
+  `left_behind.rs::submodule_update__says_nothing_of_commits_made_by_others`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/names_left.rs::submodule_update__e2e_says_the_commit_it_leaves_and_the_deletion_names_it`,
+  `crates/ctrlgit-core/tests/submodule_management.rs::a_submodule_not_checked_out_is_said_so_and_initialized_on_request`,
   `submodule_management.rs::an_update_never_checks_a_submodule_out_over_files_in_its_folder`,
   `submodule_management.rs::a_recursive_update_looks_at_the_submodules_of_the_commit_it_checks_out_first`,
   `submodule_over_a_gitlink.rs::submodule_update__refuses_a_commit_with_a_file_where_the_submodule_has_a_repository`,
@@ -518,8 +526,9 @@ that *Initialize* brings it back.
   name, the first six and how many more; ignored files and folders; *Assume Unchanged* or *Skip Worktree* files with
   changes; a folder whose `.git` git cannot open; a repository in a folder the submodule tracks, sound or broken, and
   an embedded one (a gitlink with no `.gitmodules` entry), named as their folders: git deletes them with their history
-  and no status lists them; nested submodules too), where it goes (the bin or deleted), and
-  **Force (--force: delete its uncommitted work too)**, unticked.
+  and no status lists them; nested submodules too), where it goes (the bin or deleted), and **Force (--force: delete
+  its uncommitted work too)**, unticked. Its ignored files and folders are named, and apart a Git repository in an
+  ignored folder, with its history.
 - **Reads**: the submodule's work (on a thread when the dialog opens) and `git rm -q -n -- :(literal)<path>` for
   whether git refuses without `--force`.
 - **Plan**: `git submodule absorbgitdirs -- :(literal)<path>` (a `.git` folder inside), the work to the bin when on
@@ -538,7 +547,9 @@ that *Initialize* brings it back.
   deinitialized. <what went to the bin>*; else *Could not deinitialize submodule '<path>': <error>*. With the bin on, where it may refuse (Windows' Recycle Bin; the Trash of macOS and Linux never does), the question first reads what the bin would take (`ops::bin_read`; a read that fails keeps the button off too) and, when the bin would not keep it (a drive without a bin, *Remove files immediately*, *NoRecycleFiles*, or the bin's size), says why and turns **Deinitialize Submodule** off.
 - **Settings**: `ctrlgit.discard.moveToTrash`.
 - **Uses**: `submodule.update`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_deinitialize_names_the_work_and_bins_it_with_the_bin_on`,
+- **Tested by**:
+  `crates/ctrlgit-core/tests/submodule_management.rs::submodule_deinit__names_a_repository_in_an_ignored_folder`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_deinitialize_names_the_work_and_bins_it_with_the_bin_on`,
   `crates/ctrlgit-core/tests/bin_read.rs::submodule_deinit__the_bin_read_says_its_refusal_before_the_deinitialization`,
   `crates/ctrlgit-core/tests/bin_read.rs::submodule_deinit__a_bin_read_that_fails_says_so_and_promises_nothing`,
   `crates/ctrlgit-ui/src/app/e2e_tests/bin_refusals.rs::submodule_deinit__e2e_a_bin_that_would_not_keep_the_work_is_said_before_the_click`,
@@ -576,11 +587,17 @@ its clone only when asked.
 - **Commands**: `PaletteCommand::DeleteSubmodule`
 - **Offered when**: the repository has submodules (*No submodules*).
 - **Asks**: *Delete Submodule*: the work no commit holds (changed and untracked files by name, the first six and how
-  many more; ignored, *Assume Unchanged* and *Skip Worktree* files counted; files in the folder of one not checked
-  out; the repositories in it no status lists, as `submodule.deinit` names them; read from the files, whatever
-  `submodule.<name>.ignore` says), where it goes, **Also delete its clone (commits
-  found only there are lost)** or **Also delete its history (commits found only there are lost)** for a `.git` folder
-  inside, unticked; **Cancel** / **Delete Submodule**.
+  many more; ignored, *Assume Unchanged* and *Skip Worktree* files counted; files in the folder of one not checked out, nested and
+  not declared too; untracked folders that can't be looked into;
+  the repositories in it no status lists, as `submodule.deinit` names them; read from the files, whatever
+  `submodule.<name>.ignore` says), where it goes, **Also delete its clone (commits found only there are lost)** or
+  **Also delete its history (commits found only there are lost)** for a `.git` folder inside, unticked; **Cancel** /
+  **Delete Submodule**. With a clone: *Only it has 2 commits on none of its remotes (<hash>, …) and 1 stash, which go
+  with it. To keep them, in a terminal in <its clone>:* and the `git push` that sends all of them, checked out or not;
+  with a worktree linked to it, the box is off: *It can't be deleted: the
+  worktree at <folder> is linked to it, and would lose its repository. Remove that worktree first.*; a clone of that
+  name that is another submodule's is not offered. Ignored files are named, and apart a Git repository in an ignored
+  folder.
 - **Reads**: the submodule's work and its clone (`.git/modules/<name>`, the worktree's own in a linked worktree, or
   `submodule.<name>.gitdir`), on a thread when the dialog opens.
 - **Plan**: checked out: `git submodule absorbgitdirs -- :(literal)<path>`, the work to the bin when on, `git
@@ -599,7 +616,10 @@ its clone only when asked.
   its folder is emptied. Stage or discard them first.*, and the same over another git's `index.lock`; a clone that cannot be deleted safely is named and kept. With the bin on, where it may refuse (Windows' Recycle Bin; the Trash of macOS and Linux never does), the question first reads what the bin would take (`ops::bin_read`; a read that fails keeps the button off too) and, when the bin would not keep it (a drive without a bin, *Remove files immediately*, *NoRecycleFiles*, or the bin's size), says why and turns **Delete Submodule** off (its work, and its clone when deleted with it).
 - **Settings**: `ctrlgit.discard.moveToTrash`.
 - **Uses**: `submodule.deinit`.
-- **Tested by**: `crates/ctrlgit-core/tests/submodule_management.rs::delete_removes_the_submodule_and_its_clone_only_when_asked`,
+- **Tested by**:
+  `crates/ctrlgit-core/tests/submodule_management.rs::submodule_delete__refuses_the_clone_of_a_linked_worktree_and_names_what_only_it_has`,
+  `submodule_management.rs::submodule_delete__never_offers_the_clone_another_submodule_left`,
+  `crates/ctrlgit-core/tests/submodule_management.rs::delete_removes_the_submodule_and_its_clone_only_when_asked`,
   `crates/ctrlgit-core/tests/bin_read.rs::submodule_delete__the_bin_read_checks_its_clone_with_its_work`,
   `crates/ctrlgit-ui/src/app/submodules.rs::submodule_delete__a_bin_read_that_failed_is_said_as_not_checked`,
   `crates/ctrlgit-ui/src/app/e2e_tests/bin_refusals.rs::submodule_delete__e2e_a_bin_that_would_not_keep_the_work_is_said_before_the_click`,

@@ -48,7 +48,7 @@ entry that action left, and refuses anything it cannot put back exactly.
     since).
   - an entry Redo wrote → the same move back as the Undo it redid.
   Each writes its reflog entry with `GIT_REFLOG_ACTION` (`ctrlgit-undo reset <commit|soft|mixed|hard|keep>`, or the
-  checkout's *checkout: moving from B to A [ctrlgit-undo]*), which Redo reads; `reset` alone is an entry of a CtrlGit
+  checkout's *checkout: moving from B to A [ctrlgit-undo]*, B the whole id when on no branch), which Redo reads; `reset` alone is an entry of a CtrlGit
   before 0.34, redone with `--keep` only.
 - **Thread**: *background*, on the repository's serial worker (label *Undoing*); cancellable.
 - **Danger**: None: it moves `HEAD` back to a commit the reflog holds; a reset or drop undone with `--keep` refuses

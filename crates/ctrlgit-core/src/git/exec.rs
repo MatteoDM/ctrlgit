@@ -22,15 +22,17 @@ pub struct GitCommandLogEntry {
 }
 
 impl GitCommandLogEntry {
-    /// A command that worked but said `warning:` (or `error:`) on stderr. Most commands write
-    /// their news there too (`To origin`, `Switched to branch`), which is no warning.
+    /// A command that worked but said `warning:` (or `error:`) on stderr, or `Warning:`, as the one of a
+    /// checkout that leaves commits on no branch. Most commands write their news there too (`To
+    /// origin`, `Switched to branch`), which is no warning.
     pub fn has_warning(&self) -> bool {
         self.success
             && self.stderr.lines().any(|line| {
                 let line = line.trim_start();
-                ["warning:", "error:", "fatal:"]
-                    .iter()
-                    .any(|start| line.starts_with(start))
+                ["warning:", "error:", "fatal:"].iter().any(|start| {
+                    line.get(..start.len())
+                        .is_some_and(|said| said.eq_ignore_ascii_case(start))
+                })
             })
     }
 
@@ -1847,6 +1849,14 @@ pub fn cancellable<T>(cancel: std::sync::Arc<AtomicBool>, f: impl FnOnce() -> T)
     }
     let _restore = Restore(CANCEL.with(|current| current.borrow_mut().replace(cancel)));
     f()
+}
+
+/// Whether the *Cancel* of what this thread runs was asked: for a long look at the disk, between the git
+/// commands that stop by themselves.
+pub(crate) fn cancel_asked() -> bool {
+    CANCEL.with(|current| {
+        (current.borrow().as_ref()).is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+    })
 }
 
 /// Runs `f` with the git commands of this thread out of the reach of the *Cancel* that may have

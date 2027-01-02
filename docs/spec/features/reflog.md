@@ -247,28 +247,32 @@ commits of a branch deleted once its reflog expired, so they can be brought back
   (`reflog.reset`), the exports (`reflog.export`), *Copy Commit Hash*.
 - **Commands**: `PaletteCommand::FindLostCommits` (*Git: Find Lost Commits and Dropped Stashes*).
 - **Offered when**: a repository is open.
-- **Plan**: `git fsck --connectivity-only --no-progress --dangling` (only *dangling commit* lines kept); one
-  `git log --no-walk=unsorted --stdin --format=%H%x00%P%x00%an%x00%at%x00%s%x00` with the hashes on standard input;
-  for those that look like a stash (a message *WIP on …:* or *On …:* and two parents or more), the same for their
-  second parents (a stash's is *index on …*).
+- **Plan**: `git fsck --connectivity-only --no-progress --dangling` (the *dangling commit* lines, and the commits of
+  the *dangling tag* ones: an annotated tag deleted, read with two `git cat-file`); one `git log --no-walk=unsorted
+  --stdin --format=%H%x00%P%x00%an%x00%at%x00%s%x00` with the hashes on standard input; for those that look like a
+  stash (a message *WIP on …:* or *On …:* and two parents or more), the same for their second parents (a stash's is
+  *index on …*).
 - **Thread**: *background* (`ctrlgit-lost-commits`), only when asked, never again by itself; **Cancel**, and another
   repository shown, stop `git fsck` (not the `git log` after it). No cap; the list is virtualized.
-- **After**: newest first; columns *STATE* (*lost*), *KIND* (*stash* or *commit*), commit, message, time (the commit's),
-  author; *N lost*. Status *Found 1 lost commit*, *Found 3 lost commits*, or *No lost commits: every commit is on a
-  branch, a tag, a stash or a reflog*. A commit only a reflog holds is not lost: it is under `HEAD` or its branch.
-  Where git reports damage (a branch's file emptied by a power cut, an `origin/HEAD` whose branch the server renamed) it
-  still lists what git named: *Found 1 lost commit, but some may be missing: <git's first line>*, *1 lost, maybe more*, or
-  *None found, but some may be missing: …*, never that nothing is lost; for a remote's `HEAD` it gives the command that
-  repairs it (`git remote set-head <remote> --auto`).
+- **After**: newest first; columns *STATE* (*lost*), *KIND* (*stash*, *commit*, or *tag*: the message then ends with
+  *(deleted tag '<t>': git tag <t> <id> brings it back)*), commit, message, time (the commit's), author; *N lost*.
+  Status *Found 1 lost commit*, *Found 3 lost commits*, or *No lost commits: every commit is on a branch, a tag, a
+  stash or a reflog*. A commit only a reflog holds is not lost: it is under `HEAD` or its branch. Where git reports
+  damage (a branch's file emptied by a power cut, an `origin/HEAD` whose branch the server renamed) it still lists what
+  git named: *Found 1 lost commit, but some may be missing: <git's first line>*, *1 lost, maybe more*, or *None found,
+  but some may be missing: …*, never that nothing is lost; for a remote's `HEAD` it gives the command that repairs it
+  (`git remote set-head <remote> --auto`). One only the reflog of a remote branch holds, after a force push, is in no
+  list: the empty list names `git reflog origin/<branch>`.
 - **Refuses**: the palette: *Open a repository first*. *Searching the repository…* meanwhile; *Stopped looking for lost
   commits*, with *stopped* in place of the count and the list saying *The search did not finish, so nothing is
   listed. Reload to search again.*, never that nothing is lost; *Could not look for lost commits: <error>*, with the same
   *stopped* and list.
 - **Uses**: `reflog.show`, `reflog.restore-stash`.
-- **Tested by**: `crates/ctrlgit-core/tests/lost_commits.rs::a_dropped_stash_is_found_as_a_stash_and_put_back_in_the_list`,
+- **Tested by**:
+  `crates/ctrlgit-core/tests/left_behind.rs::reflog_lost_commits__finds_the_commits_of_a_deleted_annotated_tag`,
+  `crates/ctrlgit-core/tests/lost_commits.rs::a_dropped_stash_is_found_as_a_stash_and_put_back_in_the_list`,
   `lost_commits.rs::the_commit_of_a_deleted_branch_whose_reflog_expired_is_found`,
-  `lost_commits.rs::a_commit_a_reflog_still_holds_is_not_lost`,
-  `lost_commits.rs::a_cancelled_search_says_so`,
+  `lost_commits.rs::a_commit_a_reflog_still_holds_is_not_lost`, `lost_commits.rs::a_cancelled_search_says_so`,
   `lost_commits.rs::reflog_lost_commits__works_when_the_remote_head_dangles`,
   `lost_commits.rs::reflog_lost_commits__a_broken_branch_with_nothing_lost_is_said_unsure`,
   `lost_commits.rs::reflog_lost_commits__a_sound_repository_misses_nothing`,

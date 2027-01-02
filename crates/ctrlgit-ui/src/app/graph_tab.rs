@@ -1594,18 +1594,26 @@ impl CtrlGitApp {
                             self.restore_remote_tag(remote, tag);
                         }
                         GraphAction::DeleteAllBranchesPrompt { commit_hash, branches } => {
+                            let left = self.commits_only_in(
+                                branches.iter().map(|name| format!("refs/heads/{name}")),
+                            );
                             self.open_dialog(self.repo_root.clone(), PromptModal::DeleteAllBranchesConfirm {
                                 commit_hash,
                                 branches,
                                 force: false,
+                                left,
                             });
                         }
                         GraphAction::DeleteAllTagsPrompt { commit_hash, tags } => {
                             let remotes_said = tags_on_remotes_said(self.repo_state.as_ref(), &tags);
+                            let left = self.commits_only_in(
+                                tags.iter().map(|name| format!("refs/tags/{name}")),
+                            );
                             self.open_dialog(self.repo_root.clone(), PromptModal::DeleteAllTagsConfirm {
                                 commit_hash,
                                 tags,
                                 remotes_said,
+                                left,
                             });
                         }
                         GraphAction::PushTag(name) => self.push_tags(vec![name], false),
