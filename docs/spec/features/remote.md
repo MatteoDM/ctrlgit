@@ -71,14 +71,18 @@ Acceptance:
 Removes a remote and its remote branches from this repository; local branches stay.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::remove_remote(root, name) -> AppResult<()>`
+- **Function**: `ctrlgit_core::ops::remove_remote(root, name) -> AppResult<()>`; what only its branches have:
+  `ctrlgit_core::ops::commits_only_a_remote_has(root, name) -> AppResult<CommitsLeft>`, of those its
+  `remote.<name>.fetch` puts under `refs/remotes/`, which are those git deletes (but for one another
+  remote writes too, or a negative refspec leaves out: git keeps it, and it is counted)
 - **Implemented in**: `CtrlGitApp::open_remove_remote` (`crates/ctrlgit-ui/src/app.rs`),
   `PromptModal::RemoveRemoteConfirm` (`app/prompt_modal.rs`).
 - **Entry points**: **Remove Remote...** in a remote's menu in REMOTE.
 - **Asks**: *Remove remote '<name>'?*, *This will remove the remote configuration and all remote-tracking branches
   (refs/remotes/<name>/\*) from your local repository.* and *Commits on your local branches will not be affected.*;
   *Cancel* (focused) or **Remove '<name>'**. What only its remote branches have, read on a thread while the question is
-  open: *2 commits are in no other branch or tag, the last <hash> <subject>. …*
+  open: *2 commits are in no other branch or tag, the last <hash> <subject>. …*, or *No commit is left without a name.*
+  The buttons are on meanwhile, and stay where they are when the answer comes.
 - **Plan**: `git remote remove <name>`.
 - **Thread**: background, queued (*Removing remote '<name>'*).
 - **Danger**: Confirm, because its remote branches go and the branches tracking them lose their upstream.
@@ -86,6 +90,7 @@ Removes a remote and its remote branches from this repository; local branches st
 - **After**: *Removed remote '<name>'*; failure *Error removing remote: <message>*.
 - **Tested by**:
   `crates/ctrlgit-core/tests/left_behind.rs::remote_remove__the_commits_only_its_branches_have_are_counted`,
+  `left_behind.rs::remote_remove__the_branches_counted_are_those_git_deletes`,
   `crates/ctrlgit-ui/src/app/e2e_tests/names_left.rs::remote_remove__e2e_says_the_commits_only_its_branches_have`,
   `crates/ctrlgit-core/tests/test_repo.rs::test_remote_crud_operations`,
   `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_remote_management_in_sidebar_and_modals`.

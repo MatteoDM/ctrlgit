@@ -4687,22 +4687,24 @@ pub(super) fn render_prompt_modal(
                         });
                     }
                     PromptModal::RemoveRemoteConfirm { name, left } => {
-                        ui.label(
-                            egui::RichText::new(format!("Remove remote '{name}'?"))
-                                .font(font_heading())
-                                .color(danger()),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "This will remove the remote configuration and all remote-tracking branches (refs/remotes/{name}/*) from your local repository.
+                        dialog_body(ui, "remove-remote", |ui| {
+                            ui.label(
+                                egui::RichText::new(format!("Remove remote '{name}'?"))
+                                    .font(font_heading())
+                                    .color(danger()),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "This will remove the remote configuration and all remote-tracking branches (refs/remotes/{name}/*) from your local repository.
 
 Commits on your local branches will not be affected."
-                            ))
-                            .font(font_small())
-                            .color(text_secondary()),
-                        );
-                        left.show(ui);
+                                ))
+                                .font(font_small())
+                                .color(text_secondary()),
+                            );
+                            left.show(ui);
+                        });
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
                             if safe_choice(ui, "Cancel", focus_now) {
@@ -6534,30 +6536,32 @@ Commits on your local branches will not be affected."
                     }
                     PromptModal::DeleteAllBranchesConfirm { commit_hash, branches, force, left } => {
                         let short_h = commit_hash.char_indices().nth(7).map(|(i, _)| &commit_hash[..i]).unwrap_or(commit_hash);
-                        ui.horizontal(|ui| {
-                            let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                            paint_codicon(ui.painter(), ic_rect, Codicon::Warning, warning());
-                            ui.label(
-                                egui::RichText::new(format!("Delete {} Local Branches on {}", branches.len(), short_h))
-                                    .font(font_heading())
-                                    .strong()
-                                    .color(warning()),
-                            );
-                        });
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.add_space(8.0);
+                        dialog_body(ui, "delete-all-branches", |ui| {
+                            ui.horizontal(|ui| {
+                                let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                                paint_codicon(ui.painter(), ic_rect, Codicon::Warning, warning());
+                                ui.label(
+                                    egui::RichText::new(format!("Delete {} Local Branches on {}", branches.len(), short_h))
+                                        .font(font_heading())
+                                        .strong()
+                                        .color(warning()),
+                                );
+                            });
+                            ui.add_space(8.0);
+                            ui.separator();
+                            ui.add_space(8.0);
 
-                        ui.label(egui::RichText::new("The following local branches planted on this commit will be deleted:").font(font_body()));
-                        ui.add_space(4.0);
-                        egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
-                            for b in branches.iter() {
-                                ui.label(egui::RichText::new(format!("• {}", b)).font(font_code()).color(accent()));
-                            }
+                            ui.label(egui::RichText::new("The following local branches planted on this commit will be deleted:").font(font_body()));
+                            ui.add_space(4.0);
+                            egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                                for b in branches.iter() {
+                                    ui.label(egui::RichText::new(format!("• {}", b)).font(font_code()).color(accent()));
+                                }
+                            });
+                            ui.add_space(6.0);
+                            ui.add(crate::toggles::CheckBox::new(force, "Force delete (-D) unmerged branches"));
+                            left.show(ui);
                         });
-                        ui.add_space(6.0);
-                        ui.add(crate::toggles::CheckBox::new(force, "Force delete (-D) unmerged branches"));
-                        left.show(ui);
 
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
@@ -6582,32 +6586,34 @@ Commits on your local branches will not be affected."
                     }
                     PromptModal::DeleteAllTagsConfirm { commit_hash, tags, remotes_said, left } => {
                         let short_h = commit_hash.char_indices().nth(7).map(|(i, _)| &commit_hash[..i]).unwrap_or(commit_hash);
-                        ui.horizontal(|ui| {
-                            let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                            paint_codicon(ui.painter(), ic_rect, Codicon::Tag, warning());
-                            ui.label(
-                                egui::RichText::new(format!("Delete {} Tags on {}", tags.len(), short_h))
-                                    .font(font_heading())
-                                    .strong()
-                                    .color(warning()),
-                            );
-                        });
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.add_space(8.0);
+                        dialog_body(ui, "delete-all-tags", |ui| {
+                            ui.horizontal(|ui| {
+                                let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                                paint_codicon(ui.painter(), ic_rect, Codicon::Tag, warning());
+                                ui.label(
+                                    egui::RichText::new(format!("Delete {} Tags on {}", tags.len(), short_h))
+                                        .font(font_heading())
+                                        .strong()
+                                        .color(warning()),
+                                );
+                            });
+                            ui.add_space(8.0);
+                            ui.separator();
+                            ui.add_space(8.0);
 
-                        ui.label(egui::RichText::new("The following local tags pointing to this commit will be deleted:").font(font_body()));
-                        ui.add_space(4.0);
-                        egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
-                            for t in tags.iter() {
-                                ui.label(egui::RichText::new(format!("\u{E478} {}", t)).font(font_code()).color(warning()));
+                            ui.label(egui::RichText::new("The following local tags pointing to this commit will be deleted:").font(font_body()));
+                            ui.add_space(4.0);
+                            egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                                for t in tags.iter() {
+                                    ui.label(egui::RichText::new(format!("\u{E478} {}", t)).font(font_code()).color(warning()));
+                                }
+                            });
+                            if !remotes_said.is_empty() {
+                                ui.add_space(6.0);
+                                ui.label(egui::RichText::new(remotes_said.as_str()).font(font_small()).color(text_secondary()));
                             }
+                            left.show(ui);
                         });
-                        if !remotes_said.is_empty() {
-                            ui.add_space(6.0);
-                            ui.label(egui::RichText::new(remotes_said.as_str()).font(font_small()).color(text_secondary()));
-                        }
-                        left.show(ui);
 
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {

@@ -75,7 +75,8 @@ Deletes one tag, the tags picked in the sidebar, or every tag on a commit, from 
   copy is kept anywhere.*; for a commit: **Delete All Tags on Commit**, the same sentence, **Delete All (<n> tags)** or
   *Cancel (Esc)*. What only the tag has, read on a thread while the question is open: *1 commit is in no other branch
   or tag, the last <hash> <subject>. Nothing will name it: until git cleans up, the Reflog or Find Lost Commits has
-  it.*
+  it.*, or *No commit is left without a name.* The buttons are on meanwhile, and stay where they are when the answer
+  comes.
 - **Plan**: `git tag -d <name>`, one per tag.
 - **Thread**: background, queued.
 - **Danger**: Confirm, always: Undo cannot bring a tag back.
@@ -86,6 +87,7 @@ Deletes one tag, the tags picked in the sidebar, or every tag on a commit, from 
 - **Uses**: `tag.remote-tags`, `tag.restore`.
 - **Tested by**:
   `crates/ctrlgit-ui/src/app/e2e_tests/names_left.rs::tag_delete__e2e_says_the_commits_only_it_has_and_they_are_found_after`,
+  `names_left.rs::tag_delete__e2e_the_buttons_stay_where_they_are_when_the_read_comes`,
   `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_deleting_all_tags_on_a_commit_asks_first`,
   `branches.rs::e2e_sidebar_picked_branches_and_tags_are_deleted_after_confirmation`,
   `crates/ctrlgit-core/tests/test_repo.rs::test_tag_annotated_and_signed_crud`,

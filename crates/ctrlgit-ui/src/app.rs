@@ -2833,7 +2833,11 @@ impl CtrlGitApp {
             self.repo_root.clone(),
             PromptModal::RemoveRemoteConfirm {
                 name: remote_name.to_string(),
-                left: self.commits_only_in([format!("refs/remotes/{remote_name}/*")]),
+                left: question_read::commits_only_a_remote_has(
+                    &self.repaint,
+                    &self.repo_root,
+                    remote_name,
+                ),
             },
         );
     }

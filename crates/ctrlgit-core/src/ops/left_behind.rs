@@ -380,6 +380,30 @@ pub fn commits_only_in(root: &str, going: &[String]) -> AppResult<CommitsLeft> {
     log_of_those_left(&git_dir, &named, &without, &[])
 }
 
+/// The commits only the branches of remote `name` have ([`commits_only_in`]): those `git remote remove` deletes,
+/// which are where its `remote.<name>.fetch` puts them under `refs/remotes/`, not always in its own folder.
+pub fn commits_only_a_remote_has(root: &str, name: &str) -> AppResult<CommitsLeft> {
+    const REMOTES: &str = "refs/remotes/";
+    let config = super::AutostashConfig::read(root, None);
+    let mut going: Vec<String> = (config.texts(&format!("remote.{name}.fetch")).iter())
+        .filter_map(|spec| {
+            let (_, kept) = spec.split_once(':')?;
+            // A mirror's `refs/*`: of all it covers git deletes those alone.
+            let all = (kept.split_once('*')).is_some_and(|(before, _)| REMOTES.starts_with(before));
+            match all {
+                true => Some(format!("{REMOTES}*")),
+                false => kept.starts_with(REMOTES).then(|| kept.to_string()),
+            }
+        })
+        .collect();
+    if going.is_empty() {
+        return Ok(CommitsLeft::default());
+    }
+    // A fetch writes it, and it points to one of those: with a refspec of one branch git leaves it, to nothing.
+    going.push(format!("refs/remotes/{name}/HEAD"));
+    commits_only_in(root, &going)
+}
+
 /// What a pull that rebased took off the branch without a word, to say: commits the branch pulled had once
 /// and was rewritten without (a force push), which `git rebase` takes for its own to drop
 /// (`--fork-point`). `was_at`: where the branch checked out stood; `from`: the remote and its branch in

@@ -696,6 +696,12 @@ un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la
   - un commit portato con un cherry-pick su un altro ramo è ancora nominato con il suo vecchio id. **Fatto quando** chi ha lo stesso contenuto altrove non è
     nominato. **S–M**;
   - il reflog di un ramo remoto non è nella vista *Reflog*: la frase di *Find Lost Commits* dà il comando. **Fatto quando** si sceglie dall'elenco. **S**;
+  - i pulsanti che si spostano quando arriva una lettura (02/01/2027): corretti dove chi conferma è già acceso mentre legge (eliminare più rami, i
+    tag, togliere un remoto). Restano il *Cancel* delle altre domande che leggono, la casella *Also delete branch…* di *Remove Worktree*, e *Apply
+    Patch*, dove l'esito di *Test Patch Cleanliness* spinge giù i due pulsanti: un clic in quell'istante va a vuoto. **Fatto quando** una risposta aspetta
+    che il mouse sia rilasciato, come fa già un refresh (`Press::is_on` in `app/messages.rs`), o ha il suo posto. **S**;
+  - *Delete All Branches on Commit* senza *Force* dice «Nothing will name it» anche dei rami che `git branch -d` rifiuterà e terrà. **Fatto quando** la frase
+    segue la casella. **S**;
 - [ ] **I resti della fase 11 del piano per radici** (0.37, trovati lavorando il 29/12/2026, nessuno corretto):
   - la domanda *Trust This Repository?* può dire solo «settings (could not be read)», senza il perché: è una lettura a parte, prima
     che il repository si apra. Così anche con `.git/HEAD` vuoto: si ferma a quella domanda, senza la nota sopra il grafo. **Fatto quando**

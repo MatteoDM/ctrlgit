@@ -613,6 +613,41 @@ fn remote_remove__the_commits_only_its_branches_have_are_counted() {
     assert!(count("refs/remotes/origin/*").is_empty());
 }
 
+/// Its branches go from where its refspecs put them, and from nowhere else.
+#[test]
+fn remote_remove__the_branches_counted_are_those_git_deletes() {
+    let area = Area::new("refspec");
+    let origin = area.repo("origin");
+    git(&origin, &["checkout", "-qb", "feat"]);
+    let only = commit(&origin, "f.txt", "only on the server");
+    let repo = area.repo("repo");
+    for (name, fetch, goes) in [
+        ("plain", "+refs/heads/*:refs/remotes/plain/*", true),
+        ("fork", "+refs/heads/*:refs/remotes/up/*", true),
+        ("one", "refs/heads/feat:refs/remotes/one/feat", true),
+        ("kept", "+refs/heads/*:refs/mirror/*", false),
+        ("mirror", "+refs/*:refs/*", true),
+    ] {
+        git(&repo, &["remote", "add", name, s(&origin)]);
+        git(&repo, &["config", &format!("remote.{name}.fetch"), fetch]);
+        if name == "mirror" {
+            git(&repo, &["update-ref", "-d", "refs/mirror/feat"]);
+            git(&repo, &["update-ref", "refs/remotes/its/feat", &only]);
+        } else {
+            git(&repo, &["fetch", "-q", "--no-tags", name]);
+        }
+        let left = ops::commits_only_a_remote_has(s(&repo), name).expect("read");
+        assert_eq!(
+            left.commits.iter().any(|(id, _)| *id == only),
+            goes,
+            "{name}"
+        );
+        ops::remove_remote(s(&repo), name).expect("removed");
+        let held = git(&repo, &["for-each-ref", "--contains", &only]);
+        assert_eq!(held.is_empty(), goes, "{name}: {held}");
+    }
+}
+
 // ---- found by the review of phase 6 --------------------------------------------------------------
 
 /// A remote with `main`, and two clones of it.

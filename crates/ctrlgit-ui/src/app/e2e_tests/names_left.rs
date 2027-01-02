@@ -3,9 +3,10 @@
 
 use super::submodules::fixture as submodule_fixture;
 use super::*;
-use crate::app::question_read::QuestionRead;
+use crate::app::prompt_modal::GuardRead;
+use crate::app::question_read::{LeftRead, QuestionRead};
 use crate::modals::command_palette::PaletteCommand;
-use ctrlgit_core::ops::WorktreeLoss;
+use ctrlgit_core::ops::{CommitsLeft, WorktreeLoss};
 
 fn commit(repo: &Path, file: &str, message: &str) -> String {
     fs::write(repo.join(file), message).expect("write");
@@ -372,6 +373,88 @@ fn tag_delete__e2e_says_the_commits_only_it_has_and_they_are_found_after() {
                 "{:?}",
                 d.visible_labels()
             );
+        }
+    );
+}
+
+/// These questions do not wait for the read: when it came the buttons moved, and a click on one just then did
+/// nothing.
+#[test]
+#[allow(non_snake_case)]
+fn tag_delete__e2e_the_buttons_stay_where_they_are_when_the_read_comes() {
+    run_isolated!(
+        "tag_delete__e2e_the_buttons_stay_where_they_are_when_the_read_comes",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let left = |count: usize, subject: &str| CommitsLeft {
+                count,
+                commits: vec![("0123456789abcdef".into(), format!("0123456 {subject}"))],
+                tips: Vec::new(),
+            };
+            let long = "GEN-5908: keep the sensor fusion diagnostic within its interval ".repeat(4);
+            let answers = [
+                Ok(CommitsLeft::default()),
+                Ok(left(1, "fix")),
+                Ok(left(10_000, &long)),
+                Err("more than 200 of them".to_string()),
+            ];
+            let hash = head_hash(&repo);
+            for answer in answers {
+                for question in 0..4 {
+                    let (send, read) = crossbeam_channel::bounded(1);
+                    let left = LeftRead::answered_by(read);
+                    let two = vec!["one".to_string(), "two".to_string()];
+                    let (modal, button) = match question {
+                        0 => (
+                            PromptModal::DeleteAllBranchesConfirm {
+                                commit_hash: hash.clone(),
+                                branches: two,
+                                force: false,
+                                left,
+                            },
+                            "Delete All (2 branches)",
+                        ),
+                        1 => (
+                            PromptModal::DeleteAllTagsConfirm {
+                                remotes_said: String::new(),
+                                commit_hash: hash.clone(),
+                                tags: two,
+                                left,
+                            },
+                            "Delete All (2 tags)",
+                        ),
+                        2 => (
+                            PromptModal::RemoveRemoteConfirm {
+                                name: "origin".into(),
+                                left,
+                            },
+                            "Remove 'origin'",
+                        ),
+                        _ => (
+                            PromptModal::DestructiveConfirm {
+                                action: d.app.delete_tags(vec!["one".into()]),
+                                read: GuardRead::Names(left),
+                            },
+                            "Delete tag",
+                        ),
+                    };
+                    d.app.prompt_modal = Some(modal);
+                    d.settle_until_still();
+                    let at = |d: &Driver| d.target(button).expect("the button");
+                    let before = at(&d);
+                    send.send(answer.clone()).expect("the read waits");
+                    for frame in 0..4 {
+                        d.step(Vec::new());
+                        assert_eq!(before, at(&d), "{button}, frame {frame}: {answer:?}");
+                    }
+                    assert!(!d.has_text_starting_with("Looking for commits in no other"));
+                    let problems = d.layout_problems();
+                    assert!(problems.is_empty(), "{problems:#?}");
+                    d.key(Key::Escape, Modifiers::NONE);
+                    d.settle();
+                }
+            }
         }
     );
 }

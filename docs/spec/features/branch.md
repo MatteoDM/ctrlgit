@@ -596,7 +596,7 @@ Deletes the local branches picked in the sidebar, or every branch on a commit, a
   **Branches on This Commit**, with two or more branches to delete).
 - **Asks**: sidebar: *Delete <n> local branches (<names>)? Branches not merged yet are kept: delete those one by one
   with Force Delete.* Graph: **Delete All Branches on Commit**, the list, *Force delete (-D) unmerged branches*
-  (off), **Delete All (<n> branches)** or *Cancel (Esc)*.
+  (off), what only they have as for a tag (`tag.delete`), **Delete All (<n> branches)** or *Cancel (Esc)*.
 - **Plan**: `git branch -d <name>` per branch; `-D` when ticked in the graph's dialog.
 - **Thread**: background.
 - **Danger**: Confirm, always (no setting), because several refs go at once.

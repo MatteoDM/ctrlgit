@@ -975,6 +975,13 @@ fn fd_long_name_dialogs_at_the_narrowest_window() {
         d.settle();
         let long = "feature/PLATFORM-98765-replace-the-legacy-authentication-flow-with-oauth2-device-code-and-refresh-tokens";
         let pull = (PullMode::Merge, PullOptions::default());
+        let left = || {
+            crate::app::question_read::LeftRead::read(ctrlgit_core::ops::CommitsLeft {
+                count: 10_000,
+                commits: vec![("0123456789abcdef".into(), format!("0123456 {long}"))],
+                tips: Vec::new(),
+            })
+        };
         let dialogs = [
             (
                 "Conflict Preview",
@@ -1056,7 +1063,25 @@ fn fd_long_name_dialogs_at_the_narrowest_window() {
                 PromptModal::RemoveRemoteConfirm {
                     name: "github-mycompany-platform-team-fork-of-the-authentication-service"
                         .into(),
-                    left: crate::app::question_read::LeftRead::read(Default::default()),
+                    left: left(),
+                },
+            ),
+            (
+                "Delete All Branches on Commit",
+                PromptModal::DeleteAllBranchesConfirm {
+                    commit_hash: "0123456789abcdef".into(),
+                    branches: (0..9).map(|n| format!("{long}-{n}")).collect(),
+                    force: false,
+                    left: left(),
+                },
+            ),
+            (
+                "Delete All Tags on Commit",
+                PromptModal::DeleteAllTagsConfirm {
+                    remotes_said: format!("'{long}' is on the remote too: it stays there."),
+                    commit_hash: "0123456789abcdef".into(),
+                    tags: (0..9).map(|n| format!("{long}-{n}")).collect(),
+                    left: left(),
                 },
             ),
         ];
