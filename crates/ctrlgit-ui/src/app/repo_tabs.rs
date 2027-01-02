@@ -113,20 +113,17 @@ impl CtrlGitApp {
             self.set_status(ONLY_TAB);
             return;
         }
-        let is_active = self.open_repo_tabs[index] == self.repo_root;
-        if is_active {
-            let reasons = self.unsaved_work(false);
-            if !reasons.is_empty() {
-                self.show_dialog_over(
-                    self.repo_root.clone(),
-                    PromptModal::LeaveConfirm {
-                        target: LeaveTarget::CloseTab(index),
-                        reasons,
-                        running: false,
-                    },
-                );
-                return;
-            }
+        let reasons = self.lost_with_the_tab(&self.open_repo_tabs[index]);
+        if !reasons.is_empty() {
+            self.show_dialog_over(
+                self.repo_root.clone(),
+                PromptModal::LeaveConfirm {
+                    target: LeaveTarget::CloseTab(index),
+                    reasons,
+                    running: false,
+                },
+            );
+            return;
         }
         self.close_repo_tab_confirmed(index);
     }
@@ -136,31 +133,42 @@ impl CtrlGitApp {
     /// saved, so the list, the tabs and the tabs reopened at the next start agree (review
     /// 2026-11-18, B14: the tab stayed, but was not reopened).
     pub(crate) fn remove_repository_from_list(&mut self, path: String) {
-        if path == self.repo_root {
-            let reasons = self.unsaved_work(false);
-            if !reasons.is_empty() {
-                self.show_dialog_over(
-                    self.repo_root.clone(),
-                    PromptModal::LeaveConfirm {
-                        target: LeaveTarget::RemoveRepository(path),
-                        reasons,
-                        running: false,
-                    },
-                );
-                return;
-            }
+        let reasons = self.lost_with_the_tab(&path);
+        if !reasons.is_empty() {
+            self.show_dialog_over(
+                self.repo_root.clone(),
+                PromptModal::LeaveConfirm {
+                    target: LeaveTarget::RemoveRepository(path),
+                    reasons,
+                    running: false,
+                },
+            );
+            return;
         }
         self.remove_repository_confirmed(path);
     }
 
+    /// What closing the tab of `root` would lose, one sentence each. The commit message being
+    /// written there is not lost: it goes to the previous messages ([`Self::leave_messages_of`]).
+    fn lost_with_the_tab(&self, root: &str) -> Vec<String> {
+        let mut reasons = self.messages_too_long(Some(root));
+        if root == self.repo_root {
+            reasons.extend(self.unsaved_work(false));
+        }
+        reasons
+    }
+
     /// Closes the tab of the repository at `path`, its only one too: the window then goes back to
-    /// the first screen. Returns the dialogs about it that closed, to say.
+    /// the first screen. Returns the dialogs about it that closed, and the message that was being
+    /// written there, to say.
     fn close_tab_of(&mut self, path: &str) -> Option<String> {
         let mut closed = None;
+        let mut kept = None;
         if let Some(index) = self.open_repo_tabs.iter().position(|tab| tab == path) {
             if self.open_repo_tabs.len() > 1 {
-                self.close_repo_tab_confirmed(index);
+                kept = self.close_one_of_the_tabs(index);
             } else {
+                kept = self.leave_messages_of(path);
                 // Its only tab: the window goes back to the first screen.
                 self.open_repo_tabs.clear();
                 self.repo_cache.retain(|c| c.root != path);
@@ -178,7 +186,10 @@ impl CtrlGitApp {
                 }
             }
         }
-        closed
+        match (closed, kept) {
+            (Some(closed), Some(kept)) => Some(format!("{closed}. {kept}")),
+            (closed, kept) => closed.or(kept),
+        }
     }
 
     /// The repository at `path`, its tab closed, is looked at whole when it is opened again.
@@ -196,17 +207,36 @@ impl CtrlGitApp {
             "Removed {} from CtrlGit (the folder stays on disk)",
             repo_display_name(&path)
         );
-        self.set_status_named(match closed {
-            Some(closed) => format!("{removed}. {closed}"),
-            None => removed,
-        });
+        match closed {
+            Some(closed) => self.say_over_the_next_read(format!("{removed}. {closed}")),
+            None => self.set_status_named(removed),
+        }
+    }
+
+    /// Says `said`, which names its repository, now and once the repository being opened is read, also
+    /// when it waits for its trust check first: *Repository refreshed* would cover it in the same
+    /// second.
+    fn say_over_the_next_read(&mut self, said: String) {
+        // With the dialogs that closed, which the switch has just said.
+        let said = match self.status_after_refresh.take() {
+            Some(closed) if closed.named => format!("{said}. {}", closed.message),
+            _ => said,
+        };
+        if self.is_refreshing || self.trust_check.is_some() {
+            self.status_after_refresh = Some(AfterRead {
+                message: said.clone(),
+                // Said by whichever read comes.
+                root: String::new(),
+                named: true,
+            });
+        }
+        self.set_status_named(said);
     }
 
     pub fn close_repo_tab_confirmed(&mut self, index: usize) {
         if index >= self.open_repo_tabs.len() {
             return;
         }
-        let is_active = self.open_repo_tabs[index] == self.repo_root;
         if self.open_repo_tabs.len() <= 1 {
             if self.open_repo_tabs[index] == NEW_TAB {
                 self.open_repo_tabs.clear();
@@ -215,6 +245,17 @@ impl CtrlGitApp {
             }
             return;
         }
+        if let Some(kept) = self.close_one_of_the_tabs(index) {
+            self.say_over_the_next_read(kept);
+        }
+    }
+
+    /// Closes the tab at `index`, one of several. Returns where the message being written there went,
+    /// to say.
+    fn close_one_of_the_tabs(&mut self, index: usize) -> Option<String> {
+        let is_active = self.open_repo_tabs[index] == self.repo_root;
+        let closing = self.open_repo_tabs[index].clone();
+        let kept = self.leave_messages_of(&closing);
         let removed = self.open_repo_tabs.remove(index);
         self.repo_cache.retain(|c| c.root != removed);
         self.look_again_when_opened(&removed);
@@ -253,6 +294,7 @@ impl CtrlGitApp {
         // Saved now, whatever opens next: a tab closed is not reopened at the next start.
         self.remember_open_tabs();
         self.save_settings();
+        kept
     }
 
     /// *File → New Tab* (Ctrl+T, the tab bar's +): a tab with the first screen, from which a
@@ -441,12 +483,16 @@ impl CtrlGitApp {
         for path in edited {
             reasons.push(format!("'{path}' has edits that are not saved."));
         }
-        // Kept per repository when switching; only quitting loses it.
-        if quitting && self.operation_message_edited() {
-            reasons.push(
-                "The commit message you edited for the operation in progress is not used yet."
-                    .to_string(),
-            );
+        // The commit messages being written, in every repository, go to the previous ones
+        // ([`Self::keep_every_message`]), but for one too long for them.
+        if quitting {
+            reasons.extend(self.messages_too_long(None));
+            reasons.extend(self.inspector_state.long_commits.iter().map(|root| {
+                format!(
+                    "The message of the commit being made in {} is over 64 KB, too long for the previous messages: if git does not make the commit it is lost.",
+                    repo_display_name(root)
+                )
+            }));
         }
         if quitting && self.clone_repo_modal.is_cloning {
             reasons.push(format!(
@@ -471,43 +517,96 @@ impl CtrlGitApp {
     }
 
     /// Handles the window's close button (and File > Quit): quits at once when nothing would be
-    /// lost, otherwise cancels the close and asks.
+    /// lost, otherwise cancels the close and asks. *Quit when finished* comes here too once nothing
+    /// runs any more: what would be lost by then is asked about, as at the click.
     pub(super) fn handle_close_request(&mut self, ctx: &egui::Context, requested: bool) {
-        if requested && !self.quit_confirmed {
+        let finished = self.quit_when_idle && self.running_work().is_none();
+        if (requested || finished) && !self.quit_confirmed {
+            // Asked again while the Git command still runs: the question says how to go on.
+            self.quit_when_idle = false;
+            self.quit_without_messages = false;
             let running = self.running_work();
             let mut reasons = self.unsaved_work(true);
             if let Some(running) = &running {
                 reasons.insert(0, running.clone());
             }
+            if reasons.is_empty()
+                && let Err(not_saved) = self.keep_every_message()
+            {
+                self.quit_without_messages = true;
+                reasons.push(not_saved);
+            }
             if !reasons.is_empty() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                // The dialog open waits under the question: *Stay* gives it back as it was
-                // (review 2026-11-26, B18).
-                if let Some(PromptModal::LeaveConfirm {
-                    target: LeaveTarget::Quit,
-                    reasons: asked,
-                    running: asked_running,
-                }) = self.prompt_modal.as_mut()
-                {
-                    // Asked already: the question says what is true now, once.
-                    *asked = reasons;
-                    *asked_running = running.is_some();
-                } else {
-                    self.show_dialog_over(
-                        self.repo_root.clone(),
-                        PromptModal::LeaveConfirm {
-                            target: LeaveTarget::Quit,
-                            reasons,
-                            running: running.is_some(),
-                        },
-                    );
+                if requested {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 }
+                self.ask_before_quitting(reasons, running.is_some());
+            } else if finished {
+                self.quit_confirmed = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
-        if self.quit_when_idle && self.running_work().is_none() {
-            self.quit_when_idle = false;
-            self.quit_confirmed = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// *Quit CtrlGit?*, with what quitting loses. The dialog open waits under the question: *Stay*
+    /// gives it back as it was (review 2026-11-26, B18).
+    fn ask_before_quitting(&mut self, reasons: Vec<String>, running: bool) {
+        if let Some(PromptModal::LeaveConfirm {
+            target: LeaveTarget::Quit,
+            reasons: asked,
+            running: asked_running,
+        }) = self.prompt_modal.as_mut()
+        {
+            // Asked already: the question says what is true now, once.
+            *asked = reasons;
+            *asked_running = running;
+        } else {
+            self.show_dialog_over(
+                self.repo_root.clone(),
+                PromptModal::LeaveConfirm {
+                    target: LeaveTarget::Quit,
+                    reasons,
+                    running,
+                },
+            );
+        }
+    }
+
+    /// *Quit anyway* or *Quit now*: closes the window once the messages being written are saved with
+    /// the previous ones. When they can't be, that is asked first, unless it was what the question
+    /// said.
+    pub(super) fn quit_keeping_messages(&mut self, ctx: &egui::Context) {
+        if !self.quit_without_messages
+            && let Err(not_saved) = self.keep_every_message()
+        {
+            self.quit_without_messages = true;
+            self.ask_before_quitting(vec![not_saved], false);
+            return;
+        }
+        self.quit_confirmed = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// What CtrlGit waited for to quit (*Quit when finished*) was refused or stopped midway: it stays
+    /// open, with what it said on screen.
+    pub(super) fn stay_open(&mut self) {
+        self.quit_when_idle = false;
+    }
+
+    /// The job or action `label` of `root` ended, asked to quit meanwhile: [`Self::stay_open`] when it
+    /// was `refused`, or went on with an operation that stopped again (at an `edit`, git says it
+    /// worked). One look at the Git directory, and only then.
+    pub(super) fn stay_open_unless_done(&mut self, root: &str, label: &str, refused: bool) {
+        if !self.quit_when_idle {
+            return;
+        }
+        let goes_on = label.starts_with("Continue ") || label.starts_with("Skipping ");
+        let stopped = || {
+            ctrlgit_core::git::gitdir::detect_operation(std::path::Path::new(root))
+                .is_some_and(|kind| kind != "bisect")
+        };
+        if refused || goes_on && stopped() {
+            self.stay_open();
         }
     }
 
@@ -721,7 +820,7 @@ impl CtrlGitApp {
     /// *Don't Open* about the repository shown: it closes, once the work not saved in it is
     /// asked about (*Stay* asks to trust it again with the next refresh).
     fn refuse_repository_shown(&mut self, path: &str) {
-        let reasons = self.unsaved_work(false);
+        let reasons = self.lost_with_the_tab(path);
         if reasons.is_empty() {
             self.close_not_trusted(path);
         } else {
@@ -999,17 +1098,9 @@ impl CtrlGitApp {
 
         // A commit message edited for the operation in progress waits for the return.
         if path != self.repo_root
-            && self.operation_message_edited()
-            && let Some(key) = self.inspector_state.operation_message_key.clone()
+            && let Some(left) = self.inspector_state.take_operation_message()
         {
-            self.operation_messages.insert(
-                self.repo_root.clone(),
-                (
-                    key,
-                    std::mem::take(&mut self.inspector_state.operation_summary),
-                    std::mem::take(&mut self.inspector_state.operation_description),
-                ),
-            );
+            self.operation_messages.insert(self.repo_root.clone(), left);
         }
 
         self.remember_hidden_refs();
@@ -1078,17 +1169,9 @@ impl CtrlGitApp {
             .map(|index| self.repo_cache.remove(index));
 
         if path != self.repo_root {
-            // The panel compares the key with the operation shown: a stale one is replaced.
-            let restored = self.operation_messages.remove(&path);
-            let state = &mut self.inspector_state;
-            match restored {
-                Some((key, summary, description)) => {
-                    state.operation_message_key = Some(key);
-                    state.operation_summary = summary;
-                    state.operation_description = description;
-                }
-                None => state.operation_message_key = None,
-            }
+            // The panel compares its step with the operation shown: one of another is replaced.
+            let kept = self.operation_messages.remove(&path);
+            self.inspector_state.show_operation_message_kept(kept);
         }
         let mut commit_limit = initial_limit;
         let mut selection = (HashSet::new(), None);

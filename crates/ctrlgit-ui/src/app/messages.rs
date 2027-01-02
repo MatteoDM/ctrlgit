@@ -229,11 +229,7 @@ impl CtrlGitApp {
             self.ai_generating = false;
             match result {
                 Ok((summary, description)) => {
-                    self.inspector_state.commit_message = summary.clone();
-                    self.inspector_state.commit_description = description;
-                    self.set_status(format!(
-                        "\u{E6A2} AI generated commit message: \"{summary}\""
-                    ));
+                    self.show_ai_message(summary, description);
                 }
                 Err(err) => {
                     self.set_status(format!("AI generation failed: {err}"));
@@ -308,6 +304,18 @@ impl CtrlGitApp {
                 self.conflicts_marking.remove(entry);
             }
             let hooks_off = self.ran_without_hooks(&root, &label);
+            let refused = result
+                .as_ref()
+                .map_or(true, |said| super::conflicts::is_edit_stop(said));
+            self.stay_open_unless_done(&root, &label, refused);
+            if let Some(JobFollowUp::Commit { .. }) = &follow_up {
+                self.inspector_state.long_commits.remove(&root);
+                if result.is_ok()
+                    && let Some(left) = self.operation_messages.get_mut(&root)
+                {
+                    left.commit_made();
+                }
+            }
             // A hooked action of the repository that ended replaces the note of an earlier
             // one: a hook that stopped this one puts up its own, with this action to retry.
             if hooks::hooked_operation_of(&label).is_some() {
@@ -352,6 +360,7 @@ impl CtrlGitApp {
                     Some(JobFollowUp::Commit {
                         summary,
                         description,
+                        from_panel: false,
                         ..
                     }),
                 ) = (&result, &follow_up)
@@ -383,15 +392,9 @@ impl CtrlGitApp {
                     Some(JobFollowUp::GitConfigSettings) => {
                         self.settings_state.git_config_written(&named_result)
                     }
-                    // Every conflict restarted there: the message kept for its banner was the
-                    // resolution's, which the restart drops as it does in the repository shown.
-                    Some(JobFollowUp::ConflictsRestarted {
-                        all: true, first, ..
-                    }) if first.get().is_some() => {
-                        self.operation_messages.remove(&root);
-                    }
                     _ => {}
                 }
+                let committed = result.is_ok();
                 let said = match result {
                     // Stopped there on conflicts: no error, and nothing opens here; the
                     // conflicts open when that repository is shown again.
@@ -464,6 +467,18 @@ impl CtrlGitApp {
                         Some(format!("{message} (in {})", repo_display_name(&root)))
                     }
                     Ok(_) => None,
+                };
+                // The push that was to follow is that of the repository shown: said, not left to be
+                // believed done (the rest is COMMIT-2, phase 12 of the plan by root causes).
+                let said = match (&follow_up, committed) {
+                    (Some(JobFollowUp::Commit { push: Some(_), .. }), true) => {
+                        self.stay_open();
+                        Some(format!(
+                            "Committed in {}, not pushed: switch to it and Push",
+                            repo_display_name(&root)
+                        ))
+                    }
+                    _ => said,
                 };
                 if let Some(said) = said {
                     // The repository shown still being read (just opened): its refresh says
@@ -557,10 +572,12 @@ impl CtrlGitApp {
                     Some(JobFollowUp::Commit {
                         summary,
                         description,
+                        from_panel: false,
                         ..
                     }),
                 ) => {
-                    self.restore_commit_message(summary, description);
+                    self.inspector_state
+                        .put_back_refused((summary, description));
                     // Told where the commit was asked for, whole: the status bar shows its
                     // first words for a few seconds. A hook that refused it is named there,
                     // with *Commit without hooks*.
@@ -1325,6 +1342,7 @@ impl CtrlGitApp {
 
         while let Ok((root, label, result, conflicts)) = self.git_action_rx.try_recv() {
             self.git_actions.remove(&root);
+            self.stay_open_unless_done(&root, &label, result.is_err());
             let asks = self.ask_about_commands(&root);
             // Forgotten however it ended (cancelled, in a repository no longer shown).
             let hooks_off = self.ran_without_hooks(&root, &label);

@@ -10,6 +10,7 @@ pub mod history_view;
 pub mod hook_note;
 pub mod image_diff;
 pub mod lfs_reads;
+pub mod message_box;
 pub mod operation_panel;
 pub mod panel_kit;
 pub mod reading;
@@ -105,6 +106,8 @@ pub enum InspectorAction {
     OpenIdentitySettings,
     /// *Clear History* in the commit box's menu of previous messages.
     ClearMessageHistory,
+    /// Puts this previous message in the commit box.
+    UsePreviousMessage(String),
     /// The co-author menu opened before the repository's authors were read.
     LoadCoauthors,
     /// Ctrl+Enter in the message while nothing can be committed: the sentence that says why.
@@ -223,8 +226,19 @@ pub struct InspectorState {
     /// The template as it was put in the box: while the box still holds it unedited, it counts
     /// as empty, and git refuses to commit it.
     pub template_prefill: Option<(String, String)>,
+    /// The message the AI wrote, as it was put in the box: until it is changed it is not the
+    /// user's.
+    pub ai_prefill: Option<(String, String)>,
     /// The messages written in the commit box, for each repository (`app/message_history.rs`).
     pub message_history: ctrlgit_core::commit_message::MessageHistory,
+    /// The history changed: the app writes it on its thread (`app/message_history.rs`).
+    pub history_to_save: bool,
+    /// The repositories whose message being written went to the history, until it is on the disk.
+    pub unsaved_messages: std::collections::BTreeSet<String>,
+    /// The same for the messages of the commits asked for.
+    pub unsaved_commits: std::collections::BTreeSet<String>,
+    /// The repositories where a commit runs whose message is too long for the history.
+    pub long_commits: std::collections::BTreeSet<String>,
     /// Which of the repository's messages ↑ / ↓ brought back (0, the newest); `None`, the
     /// message being written.
     pub history_pos: Option<usize>,
@@ -247,7 +261,7 @@ pub struct InspectorState {
     /// kept while this repository is shown: the menu reads nothing.
     pub nested_reads: HashMap<String, Option<&'static str>>,
     /// The step of the operation the merge tool's file was read at
-    /// (`operation_panel::operation_message_key`): a skip or a continue that stops on the same
+    /// (`ctrlgit_core::ops::step_name`): a skip or a continue that stops on the same
     /// file in conflict again is another step, whose conflict the editor reads anew.
     pub conflict_editor_step: Option<String>,
     /// The operation panel's line about git's rerere, read on a thread.
@@ -278,8 +292,16 @@ pub struct InspectorState {
     /// The merge commit message edited in the conflicts panel.
     pub operation_summary: String,
     pub operation_description: String,
-    /// Which operation `operation_message` belongs to.
-    pub operation_message_key: Option<String>,
+    /// The message git prepared, as it was put there.
+    pub operation_prepared: (String, String),
+    /// The message git was given to go on with at this step.
+    pub operation_submitted: Option<(String, String)>,
+    /// The last commit, when *Git: Amend Last Commit…* was asked at this step: the panel holds its
+    /// message, and the palette's commit amends it, and no other. Never for an *Amend* ticked before, in
+    /// the box the panel hides.
+    pub operation_amends: Option<String>,
+    /// The step the message belongs to.
+    pub operation_message_key: Option<operation_panel::OperationMessageKey>,
     /// Most height of the commit message before it scrolls; the handle below it changes it.
     pub message_height: f32,
     /// Set when the user finished resizing the message, so the app saves the height.
@@ -362,6 +384,11 @@ impl Default for InspectorState {
             amend_published: false,
             template_offered: None,
             template_prefill: None,
+            ai_prefill: None,
+            history_to_save: false,
+            unsaved_messages: Default::default(),
+            unsaved_commits: Default::default(),
+            long_commits: Default::default(),
             message_history: Default::default(),
             history_pos: None,
             history_draft: (String::new(), String::new()),
@@ -391,6 +418,9 @@ impl Default for InspectorState {
             staged_folders: FolderFold::default(),
             operation_summary: String::new(),
             operation_description: String::new(),
+            operation_prepared: (String::new(), String::new()),
+            operation_submitted: None,
+            operation_amends: None,
             operation_message_key: None,
             message_height: ctrlgit_core::config::default_commit_message_height(),
             message_height_changed: false,
@@ -459,122 +489,12 @@ impl InspectorState {
         self.selected_staged_files.clear();
     }
 
-    /// The box still holds the commit template as it was put there: git's "you did not edit
-    /// the message".
-    pub fn template_untouched(&self) -> bool {
-        self.template_prefill
-            .as_ref()
-            .is_some_and(|(summary, description)| {
-                self.commit_message.trim() == summary.trim()
-                    && self.commit_description.trim() == description.trim()
-            })
-    }
-
-    /// Nothing typed: the box is empty or holds the unedited template.
-    pub fn message_is_blank(&self) -> bool {
-        (self.commit_message.trim().is_empty() && self.commit_description.trim().is_empty())
-            || self.template_untouched()
-    }
-
-    /// Starts an empty box from the commit template, as `git commit` starts its editor from it.
-    /// Not while amending, whose box starts from the last commit's message.
-    pub fn fill_from_template(&mut self) {
-        let Some(template) = self.template_offered.as_deref() else {
-            return;
-        };
-        if self.amend
-            || !self.commit_message.trim().is_empty()
-            || !self.commit_description.trim().is_empty()
-        {
-            return;
-        }
-        let (summary, description) = panel_kit::split_message(template);
-        self.commit_message = summary.clone();
-        self.commit_description = description.clone();
-        self.template_prefill = Some((summary, description));
-    }
-
-    /// ↑ (`older`) or ↓ in the summary: the messages of `root`,
-    /// newest first, then back to the one being written. A message brought back and edited is
-    /// the one being written from then on.
-    pub fn step_history(&mut self, root: &str, older: bool) {
-        let messages = self.message_history.messages(root);
-        if messages.is_empty() {
-            return;
-        }
-        let shown = (
-            self.commit_message.trim().to_string(),
-            self.commit_description.trim().to_string(),
-        );
-        if let Some(pos) = self.history_pos
-            && messages
-                .get(pos)
-                .is_none_or(|message| panel_kit::split_message(message) != shown)
-        {
-            self.history_pos = None;
-        }
-        let next = match (self.history_pos, older) {
-            (None, false) => return,
-            (None, true) => Some(0),
-            (Some(pos), true) => Some((pos + 1).min(messages.len() - 1)),
-            (Some(0), false) => None,
-            (Some(pos), false) => Some(pos - 1),
-        };
-        if next == self.history_pos {
-            return;
-        }
-        let recalled = next.map(|pos| panel_kit::split_message(&messages[pos]));
-        if self.history_pos.is_none() {
-            self.history_draft = (
-                std::mem::take(&mut self.commit_message),
-                std::mem::take(&mut self.commit_description),
-            );
-        }
-        let (summary, description) =
-            recalled.unwrap_or_else(|| std::mem::take(&mut self.history_draft));
-        self.commit_message = summary;
-        self.commit_description = description;
-        self.history_pos = next;
-    }
-
-    /// Adds `Co-authored-by: <ident>` at the end of the description, in its trailer block.
-    pub fn add_coauthor(&mut self, ident: &str) {
-        self.commit_description = ctrlgit_core::commit_message::with_trailer(
-            &self.commit_description,
-            ctrlgit_core::commit_message::CO_AUTHORED_BY,
-            ident,
-        );
-    }
-
     /// The authors of the repository at `root`, once read.
     pub fn coauthors_of(&self, root: &str) -> Option<&[ctrlgit_core::commit_message::Author]> {
         self.coauthors
             .as_ref()
             .filter(|(read_for, _)| read_for == root)
             .map(|(_, authors)| authors.as_slice())
-    }
-
-    /// Puts `message` in the box (from the box's menu or the palette), in place of what is there.
-    pub fn recall_message(&mut self, message: &str) {
-        let (summary, description) = panel_kit::split_message(message);
-        self.commit_message = summary;
-        self.commit_description = description;
-        self.history_pos = None;
-    }
-
-    /// The repository's template is `template` now (read with its identity): an empty box, or
-    /// one still holding the previous template, starts from it. Cheap enough for every frame.
-    pub fn offer_template(&mut self, template: Option<&str>) {
-        if self.template_offered.as_deref() == template {
-            return;
-        }
-        if self.template_untouched() {
-            self.commit_message.clear();
-            self.commit_description.clear();
-        }
-        self.template_prefill = None;
-        self.template_offered = template.map(str::to_string);
-        self.fill_from_template();
     }
 }
 
@@ -2653,9 +2573,6 @@ pub fn render_inspector(
                                 gpg_sign: state.gpg_sign,
                                 push: state.push_after_commit && can_push_now(repo),
                             });
-                            state.commit_message.clear();
-                            state.commit_description.clear();
-                            state.commit_error = None;
                         }
                         // The keys did nothing: say why, where the button's label may be out
                         // of sight (the message box scrolled, the panel narrow).
@@ -2729,8 +2646,10 @@ pub fn render_inspector(
                     std::mem::take(&mut state.focus_message),
                 );
                 state.message_focused = editor.focused;
-                if let Some(older) = editor.history_step {
-                    state.step_history(&repo.root, older);
+                if let Some(older) = editor.history_step
+                    && state.step_history(&repo.root, older) == message_box::Kept::TooLong
+                {
+                    requested_action = Some(InspectorAction::CommitBlocked(DRAFT_TOO_LONG));
                 }
 
                 commit_ui.add_space(4.0);
@@ -2842,9 +2761,6 @@ pub fn render_inspector(
                         gpg_sign: state.gpg_sign,
                         push: state.push_after_commit && can_push_now(repo),
                     });
-                    state.commit_message.clear();
-                    state.commit_description.clear();
-                    state.commit_error = None;
                 }
             });
             // What it took this frame, with the separator above it and the spacing between
@@ -2856,6 +2772,10 @@ pub fn render_inspector(
 
     requested_action
 }
+
+/// Why ↑ goes back no further: another message put aside would take the place of the one there.
+const DRAFT_TOO_LONG: &str = "The message you put aside with ↑ is over 64 KB, too long for the previous messages: press ↓ \
+     to go back to it";
 
 /// The clock button of the commit box's header: the messages written before in this repository,
 /// newest first, to put one back in the box, and *Clear History*.
@@ -2888,8 +2808,7 @@ fn previous_messages_menu(
             }
         }
         if let Some(message) = chosen {
-            state.recall_message(&message);
-            state.focus_message = true;
+            action = Some(InspectorAction::UsePreviousMessage(message));
             crate::popup::close(ui);
         }
         ui.separator();

@@ -346,20 +346,6 @@ impl CtrlGitApp {
         if conflict_count == 0 && operation.is_none() {
             return;
         }
-        if let Some(kind) = operation.as_deref() {
-            let key = crate::inspector::operation_panel::operation_message_key(repo, kind);
-            if self.inspector_state.operation_message_key.as_deref() != Some(key.as_str()) {
-                let raw = repo
-                    .operation_detail
-                    .as_ref()
-                    .and_then(|d| d.message.clone())
-                    .unwrap_or_default();
-                let (summary, description) = crate::inspector::panel_kit::split_message(&raw);
-                self.inspector_state.operation_summary = summary;
-                self.inspector_state.operation_description = description;
-                self.inspector_state.operation_message_key = Some(key);
-            }
-        }
         let texts = operation
             .as_deref()
             .map(|kind| crate::inspector::operation_panel::operation_texts(repo, kind));
@@ -624,7 +610,10 @@ impl CtrlGitApp {
         self.inspector_state.conflict_editor = None;
         self.inspector_state.selected_file = None;
         self.inspector_state.diff_content = None;
-        self.inspector_state.operation_message_key = None;
+        // The message stays in the panel, which git may refuse: the next step replaces it.
+        if let Some(message) = message.as_deref() {
+            self.operation_message_used(root, message);
+        }
         // Said again if the hook stops this Continue too.
         self.inspector_state.hook_stop = None;
         if skip_hooks {
@@ -1015,9 +1004,6 @@ impl CtrlGitApp {
         let Some(first) = first else {
             return;
         };
-        if all {
-            self.inspector_state.operation_message_key = None;
-        }
         let another_file = self
             .inspector_state
             .conflict_editor
@@ -1803,7 +1789,7 @@ impl CtrlGitApp {
         known.then(|| self.operation_step())
     }
 
-    /// The step of the operation in progress as last read (`operation_message_key`): what the
+    /// The step of the operation in progress as last read: what the
     /// merge tool's file was read at.
     pub(super) fn operation_step(&self) -> Option<String> {
         operation_step_of(self.repo_state.as_ref()?)
@@ -1938,32 +1924,6 @@ impl CtrlGitApp {
             submodule.operation.as_deref().unwrap_or("operation")
         ))
     }
-
-    /// Whether the commit message in the operation panel differs from the one git prepared.
-    pub(super) fn operation_message_edited(&self) -> bool {
-        let Some(repo) = self.repo_state.as_ref() else {
-            return false;
-        };
-        let Some(kind) = repo.operation.as_deref() else {
-            return false;
-        };
-        let state = &self.inspector_state;
-        if state.operation_message_key.as_deref()
-            != Some(crate::inspector::operation_panel::operation_message_key(repo, kind).as_str())
-        {
-            return false;
-        }
-        let prepared = repo
-            .operation_detail
-            .as_ref()
-            .and_then(|d| d.message.clone())
-            .unwrap_or_default();
-        crate::inspector::panel_kit::split_message(&prepared)
-            != (
-                state.operation_summary.clone(),
-                state.operation_description.clone(),
-            )
-    }
 }
 
 /// The step of a merge tool opened as git stopped, before the repository was read again: the
@@ -1978,7 +1938,7 @@ pub(super) fn is_edit_stop(message: &str) -> bool {
 
 /// The step of the operation in progress in `repo`, if one is: its kind, the commit it stopped
 /// at and its step number, as for opening the panel at each new stop. Never the branches it
-/// names (`operation_message_key`): a fetch that moves `origin/main` mid-resolution is the same
+/// names: a fetch that moves `origin/main` mid-resolution is the same
 /// step, and the editor's picks stay.
 pub(super) fn operation_step_of(repo: &RepoState) -> Option<String> {
     let kind = repo.operation.as_deref()?;

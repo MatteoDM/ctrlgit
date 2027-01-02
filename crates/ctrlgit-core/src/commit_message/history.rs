@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 /// The file beside `config.json` that keeps the messages written in the commit box: data, not a
 /// setting (not exported with the settings), written on each commit.
 pub const HISTORY_FILE_NAME: &str = "commit-messages.json";
-/// The most a repository's messages take: the oldest go first.
+/// The most a repository's messages take: the oldest go first. A message longer than this by
+/// itself is not kept ([`MessageHistory::fits`]).
 pub const HISTORY_REPO_MAX_BYTES: usize = 64 * 1024;
 /// The most the whole file takes: the repositories committed to longest ago go first.
 pub const HISTORY_MAX_BYTES: usize = 1024 * 1024;
@@ -301,11 +302,23 @@ impl MessageHistory {
             .map_or(&[], |repo| repo.messages.as_slice())
     }
 
+    /// Whether `message` is short enough to be kept.
+    pub fn fits(message: &str) -> bool {
+        message.trim().len() <= HISTORY_REPO_MAX_BYTES
+    }
+
+    /// Whether `message` is among those of `root`.
+    pub fn holds(&self, root: &str, message: &str) -> bool {
+        let message = message.trim();
+        self.messages(root).iter().any(|kept| kept == message)
+    }
+
     /// Keeps `message` as the newest of `root`'s (a message already kept moves up), and the
-    /// repository as the one committed to last. `false` for an empty message, which is not kept.
+    /// repository as the one committed to last. `false` for a message that is not kept, empty or
+    /// too long ([`fits`](Self::fits)): the others stay as they are.
     pub fn record(&mut self, root: &str, message: &str) -> bool {
         let message = message.trim();
-        if message.is_empty() || root.is_empty() {
+        if message.is_empty() || root.is_empty() || !Self::fits(message) {
             return false;
         }
         let index = self.repositories.iter().position(|repo| repo.root == root);
@@ -328,8 +341,8 @@ impl MessageHistory {
         self.repositories.retain(|repo| repo.root != root);
     }
 
-    /// Drops the oldest messages of each repository past [`HISTORY_REPO_MAX_BYTES`], then the
-    /// repositories committed to longest ago past [`HISTORY_MAX_BYTES`]; whether it dropped any.
+    /// Drops the oldest messages of each repository past [`HISTORY_REPO_MAX_BYTES`] (one that is
+    /// longer by itself goes alone, not with all those older than it), then the repositories committed to longest ago past [`HISTORY_MAX_BYTES`]; whether it dropped any.
     fn trim_to_limits(&mut self) -> bool {
         let mut dropped = false;
         let mut total = 0;
@@ -337,6 +350,9 @@ impl MessageHistory {
             let mut bytes = 0;
             let before = repo.messages.len();
             repo.messages.retain(|message| {
+                if !Self::fits(message) {
+                    return false;
+                }
                 bytes += message.len();
                 bytes <= HISTORY_REPO_MAX_BYTES
             });
@@ -520,6 +536,35 @@ mod tests {
         history.clear("/a");
         assert!(history.messages("/a").is_empty());
         assert_eq!(history.messages("/b"), ["Other repository"]);
+    }
+
+    #[test]
+    fn commit_previous_messages__a_message_over_the_limit_leaves_the_others() {
+        let folder = Folder::new("too_long");
+        let path = folder.file();
+        let mut history = MessageHistory::default();
+        history.record("/a", "older");
+        history.record("/a", "newer");
+        let huge = "x".repeat(HISTORY_REPO_MAX_BYTES + 1);
+        assert!(!MessageHistory::fits(&huge));
+        assert!(!history.record("/a", &huge), "not kept");
+        assert_eq!(history.messages("/a"), ["newer", "older"]);
+        let longest = "y".repeat(HISTORY_REPO_MAX_BYTES);
+        assert!(
+            history.clone().record("/a", &longest),
+            "the limit itself is"
+        );
+
+        // One in the file (edited by hand): it alone goes, and the file as it was is kept aside.
+        let file = serde_json::json!({
+            "version": 2,
+            "repositories": [{"root": "/a", "messages": ["newer", huge, "older"]}],
+        });
+        fs::write(&path, file.to_string()).expect("write");
+        let (read, problem) = MessageHistory::load(&path);
+        assert_eq!(read, history);
+        assert!(matches!(problem, Some(HistoryProblem::Trimmed { .. })));
+        assert_eq!(folder.backups().len(), 1);
     }
 
     #[test]

@@ -16,7 +16,7 @@ use egui::{CornerRadius, Rect, Sense, Ui, pos2, vec2};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RerereKey {
     pub root: String,
-    pub operation: String,
+    pub operation: Option<OperationMessageKey>,
     pub conflicts: usize,
     pub staged: usize,
     /// [`RerereLine::repository_read`]'s count.
@@ -186,33 +186,58 @@ pub fn operation_step_label(repo: &RepoState) -> Option<String> {
     }
 }
 
-/// Names the operation in progress, the commit it stopped at and the message git prepared for
-/// it: the commit message edited in the panel belongs to them, and is replaced by git's once
-/// another one is shown. The message is part of it because one step can be read with two: a
+/// The step a stopped operation is at, as far as its commit message goes: the message edited in the
+/// panel belongs to it, and is replaced by git's once another step is shown
+/// (`InspectorState::follow_the_operation`). Never the branches the operation names: a fetch that
+/// moves `origin/main`, a rename or a first push change their names, and the message being typed for
+/// the same step was replaced by git's (OPERATION-6 of the search for lost work of 24/12/2026). The
+/// message git prepared is part of it because one step can be read with two: a
 /// reword's `exec` line is not a step of its own, so a refresh that ran between the `pick` and
 /// that line read the commit's old message ("second") under the key of the stop that came
 /// next, the reword refused by `prepare-commit-msg` with the new one ("second, reworded").
 /// Every later read kept the old message in the panel, and *Continue* would have committed it
 /// (the Windows suite under load; a read that is not one instant can also mix two steps).
-pub fn operation_message_key(repo: &RepoState, kind: &str) -> String {
-    use std::hash::{Hash, Hasher};
-    repo.operation_detail
-        .as_ref()
-        .map(|d| {
-            // A digest, not the message: this is compared on every frame.
-            let mut message = std::hash::DefaultHasher::new();
-            d.message.hash(&mut message);
-            format!(
-                "{}:{}:{}:{}:{:?}:{:016x}",
-                d.kind,
-                d.source,
-                d.target,
-                d.commit.as_deref().unwrap_or(""),
-                d.current_step,
-                message.finish()
-            )
-        })
-        .unwrap_or_else(|| kind.to_string())
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperationMessageKey {
+    pub(super) kind: String,
+    /// The commit stopped at, or the one being merged, as git shortens it.
+    commit: String,
+    step: Option<usize>,
+    /// A digest, not the message: this is compared on every frame. `None` when there is no message,
+    /// or its file could not be read.
+    message: Option<u64>,
+}
+
+impl OperationMessageKey {
+    pub fn of(repo: &RepoState, kind: &str) -> Self {
+        use std::hash::{Hash, Hasher};
+        let detail = repo.operation_detail.as_ref();
+        let message = detail.and_then(|d| d.message.as_deref()).map(|message| {
+            let mut digest = std::hash::DefaultHasher::new();
+            message.hash(&mut digest);
+            digest.finish()
+        });
+        Self {
+            kind: kind.to_string(),
+            commit: detail.and_then(|d| d.commit.clone()).unwrap_or_default(),
+            step: detail.and_then(|d| d.current_step),
+            message,
+        }
+    }
+
+    /// Whether `now`, read later, is the same step, whatever git's message. Git may shorten the same
+    /// commit to more digits once a fetch has brought many objects.
+    pub fn same_step(&self, now: &Self) -> bool {
+        self.kind == now.kind
+            && self.step == now.step
+            && self.commit.is_empty() == now.commit.is_empty()
+            && (self.commit.starts_with(&now.commit) || now.commit.starts_with(&self.commit))
+    }
+
+    /// Whether git's message is another one in `now`: not when either read did not get it.
+    pub fn says_another_message(&self, now: &Self) -> bool {
+        self.message.is_some() && now.message.is_some() && self.message != now.message
+    }
 }
 
 /// Whether the operation in `repo` stopped on a hook at a step with no conflict resolved in it
@@ -471,17 +496,9 @@ pub fn render_operation_panel(
     }
     let selected_path = state.selected_file.as_ref().map(|f| f.path.clone());
 
-    // The message git prepared, kept while the same operation is shown so edits survive refreshes.
-    let message_key = operation_message_key(repo, kind);
-    if state.operation_message_key.as_deref() != Some(message_key.as_str()) {
-        state.operation_message_key = Some(message_key);
-        let message = repo
-            .operation_detail
-            .as_ref()
-            .and_then(|d| d.message.clone())
-            .unwrap_or_default();
-        (state.operation_summary, state.operation_description) = split_message(&message);
-    }
+    // The message git prepared, or what the user made of it. The app did it already, unless the
+    // panel is drawn by itself.
+    state.follow_the_operation(repo);
 
     // Header: warning, title, what is being merged.
     ui.horizontal(|ui| {
@@ -506,7 +523,7 @@ pub fn render_operation_panel(
     ui.add_space(4.0);
     let rerere = state.rerere.shown(RerereKey {
         root: repo.root.clone(),
-        operation: state.operation_message_key.clone().unwrap_or_default(),
+        operation: state.operation_message_key.clone(),
         conflicts: conflicts.len(),
         staged: repo.working.staged.len(),
         read: state.rerere.reads,
@@ -671,6 +688,9 @@ pub fn render_operation_panel(
             // message can be edited here before continuing.
             let replayed = repo.operation_detail.as_ref().and_then(|d| d.commit.clone());
             let heading = match (kind, &replayed) {
+                _ if state.operation_amends.is_some() => {
+                    "Message of the last commit, to amend".to_string()
+                }
                 ("merge", _) => "Commit Message".to_string(),
                 ("am", _) => "Patch Commit Message".to_string(),
                 (_, Some(commit)) => format!("Message of commit {commit}"),

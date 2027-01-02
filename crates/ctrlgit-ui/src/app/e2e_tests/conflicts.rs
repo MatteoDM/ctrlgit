@@ -3146,20 +3146,21 @@ fn e2e_a_side_kept_after_switching_repository_stays_in_its_own() {
             );
 
             // Every conflict of the first restarted while the second is shown: the commit
-            // message kept for the first's banner goes, as the restart drops it there.
+            // message written for it stays, as the restart leaves it there.
             let first_root = first.to_string_lossy().into_owned();
-            d.app.operation_messages.insert(
-                first_root.clone(),
-                ("merge".into(), "edited".into(), String::new()),
+            let edited = crate::inspector::message_box::OperationMessage::edited(
+                d.app.repo_state.as_ref().expect("a repository"),
+                "edited",
             );
+            d.app.operation_messages.insert(first_root.clone(), edited);
             d.app.restart_conflicts(&first_root, None);
             d.run_until("the first repository's restart", |app| {
                 app.local_jobs_pending == 0
             });
             assert!(has_unmerged_files(&first), "the first's conflict is back");
             assert!(
-                !d.app.operation_messages.contains_key(&first_root),
-                "the edited message does not come back with the conflicts"
+                d.app.operation_messages.contains_key(&first_root),
+                "the edited message waits for the return"
             );
             assert!(
                 has_unmerged_files(&second),

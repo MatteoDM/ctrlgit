@@ -1156,6 +1156,9 @@ pub fn configure_theme(ctx: &egui::Context) {
     // Ctrl+ / Ctrl- / Ctrl+0 are the app's: egui's would step the window's scale, not the zoom
     // counted from `UI_ZOOM_BASE`, and reset it to 91%.
     ctx.options_mut(|options| options.zoom_with_keyboard = false);
+    // So is Ctrl+Q (`app/shortcuts.rs`): egui's closed the window while a message was being typed,
+    // and under a dialog.
+    ctx.options_mut(|options| options.quit_shortcuts.clear());
 }
 
 /// Hashes, commands and other short code inside the interface: it follows the interface's

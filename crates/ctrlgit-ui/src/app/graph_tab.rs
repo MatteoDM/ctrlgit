@@ -275,6 +275,9 @@ impl CtrlGitApp {
                                     self.continue_operation(kind, message, skip_hooks);
                                 }
                                 InspectorAction::CommitAtTheStop(message) => {
+                                    self.operation_message_used(&self.repo_root.clone(), &message);
+                                    // A new commit, as the button says.
+                                    self.inspector_state.operation_amends = None;
                                     self.queue_local_job("Commit", None, move |root| {
                                         ctrlgit_core::ops::commit_changes(root, &message, false)
                                             .map(|()| "Committed: the rebase waits where it was".to_string())
@@ -449,6 +452,9 @@ impl CtrlGitApp {
                                 }
                                 InspectorAction::CommitBlocked(reason) => self.set_status(reason),
                                 InspectorAction::ClearMessageHistory => self.clear_message_history(),
+                                InspectorAction::UsePreviousMessage(message) => {
+                                    self.put_previous_message(&message);
+                                }
                                 InspectorAction::OpenCommitOnService(hash) => {
                                     self.open_commit_on_service(&hash);
                                 }
@@ -1970,7 +1976,8 @@ impl CtrlGitApp {
 
     /// Commits `message` (the commit box, Ctrl+Enter or the command palette), then pushes when
     /// `push`. Queued behind any staging still running, so it commits exactly what was staged
-    /// before the click.
+    /// before the click. The box is emptied once the commit is on its way: one refused here leaves
+    /// the message where it is (COMMIT-4 of the search for lost work of 24/12/2026).
     pub(super) fn commit_staged(
         &mut self,
         message: String,
@@ -1979,6 +1986,25 @@ impl CtrlGitApp {
         gpg_sign: bool,
         push: bool,
     ) {
+        self.commit_staged_from(message, amend, signoff, gpg_sign, push, MessageFrom::Box);
+    }
+
+    /// [`Self::commit_staged`] with the message of the box or of the stopped operation's panel, where
+    /// it stays.
+    pub(super) fn commit_staged_from(
+        &mut self,
+        message: String,
+        amend: bool,
+        signoff: bool,
+        gpg_sign: bool,
+        push: bool,
+        from: MessageFrom,
+    ) {
+        let (from_panel, amends) = match from {
+            MessageFrom::Box => (false, None),
+            MessageFrom::Panel { amends } => (true, amends),
+        };
+        let amend = amend || amends.is_some();
         if self.refused_unread(super::unread::of_command(PaletteCommand::Commit)) {
             return;
         }
@@ -1986,7 +2012,12 @@ impl CtrlGitApp {
             self.set_status(refusal);
             return;
         }
-        self.record_commit_message(&message);
+        if from_panel {
+            self.operation_message_used(&self.repo_root.clone(), &message);
+        } else {
+            self.commit_asked(&message);
+            self.inspector_state.commit_error = None;
+        }
         let (summary, description) = crate::inspector::panel_kit::split_message(&message);
         let done = commit_done_message(&summary, amend);
         // An amended commit that was pushed needs a force push, which is never automatic: the
@@ -1996,7 +2027,9 @@ impl CtrlGitApp {
             summary,
             description,
             push: self.branch_shown().filter(|_| push),
+            from_panel,
         };
+        let asked = crate::inspector::panel_kit::split_message(&message);
         let gpg_sign_opt = if gpg_sign {
             Some(true)
         } else if self.inspector_state.gpg_sign_toggled {
@@ -2004,13 +2037,42 @@ impl CtrlGitApp {
         } else {
             None
         };
-        self.queue_local_job("Committing", Some(follow_up), move |root| {
+        let queued = self.queue_local_job("Committing", Some(follow_up), move |root| {
+            // Another commit made since, in a terminal or by a job before this one, is not rewritten.
+            if let Some(last) = amends
+                && ctrlgit_core::ops::resolve_commit(root, "HEAD").ok() != Some(last)
+            {
+                return Err(ANOTHER_LAST_COMMIT.to_string());
+            }
             ctrlgit_core::ops::commit_changes_ext(root, &message, amend, signoff, gpg_sign_opt)
                 .map(|_| done)
                 .map_err(|e| format!("Commit failed: {}", e))
         });
+        if !queued {
+            self.commit_not_started(asked, from_panel);
+        }
+    }
+
+    /// The thread of a commit did not start, as the status bar says: its message is back in the box.
+    pub(super) fn commit_not_started(&mut self, asked: (String, String), from_panel: bool) {
+        let root = self.repo_root.clone();
+        self.inspector_state.long_commits.remove(&root);
+        if !from_panel {
+            self.inspector_state.put_back_refused(asked);
+        }
     }
 }
+
+/// Where the message of a commit is: the commit box, or the panel of the stopped operation, whose commit
+/// may amend the last one, `amends`.
+pub(super) enum MessageFrom {
+    Box,
+    Panel { amends: Option<String> },
+}
+
+/// Why an amend asked at a stop is not made.
+pub(super) const ANOTHER_LAST_COMMIT: &str = "Nothing was committed: the last commit is another one now. \
+     Ask Git: Amend Last Commit… again, or write the message of a new commit";
 
 /// From which width (at the design font size) the bar over a diff shows the buttons that
 /// stage or discard the whole file.

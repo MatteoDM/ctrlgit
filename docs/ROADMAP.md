@@ -106,7 +106,7 @@ un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la
    controllate. Non provati: l'installer di Windows sopra una 0.34 e i token nel portachiavi dopo l'aggiornamento. Il passo 6 della storia
    lunga non si fa (il motivo è nella sua voce).
 2. **Ciò che si può ancora perdere**: le fasi 6–10 del [piano per radici](reviews/PIANO_PER_RADICI.md); ✅ la 6 è fatta il
-   01/01/2027 ([studio](reviews/STUDIO_FASE6_0.38.md)), la prossima è la 7. In parallelo, in un ramo che si
+   01/01/2027 ([studio](reviews/STUDIO_FASE6_0.38.md)), la 7 il 02/01/2027 ([studio](reviews/STUDIO_FASE7_0.38.md)), la prossima è la 8. In parallelo, in un ramo che si
    butta: la prova che un solo elenco leggero regga tutte le viste del grafo, e una prova automatica contro l'azione sul commit sbagliato.
 3. **Il grafo rifatto con il modello a indice** (*Media priorità*), una versione sua, se la prova del punto 2 dice che regge.
 4. **La finestra dice il vero**: le fasi 12–16 del piano per radici.
@@ -702,6 +702,15 @@ un piano dice ancora «prima della 1.0» o «dopo la 1.0», vale il posto che la
     che il mouse sia rilasciato, come fa già un refresh (`Press::is_on` in `app/messages.rs`), o ha il suo posto. **S**;
   - *Delete All Branches on Commit* senza *Force* dice «Nothing will name it» anche dei rami che `git branch -d` rifiuterà e terrà. **Fatto quando** la frase
     segue la casella. **S**;
+- [ ] **I resti della fase 7 del piano per radici** (02/01/2027, [studio](reviews/STUDIO_FASE7_0.38.md)):
+  - uscendo, il programma aperto nel terminale di CtrlGit (un editor, un comando) è chiuso senza domanda (DOMANDE-9): è un altro meccanismo, riconoscere che
+    cosa gira in una shell su ogni sistema, e una domanda in più all'uscita. La guida, la scheda `app.quit` e le impostazioni ora lo dicono. **Fatto quando**
+    l'uscita lo chiede e nomina il programma, e con la shell ferma al prompt non chiede niente, su Linux, macOS e Windows; oppure Matteo decide
+    di lasciarlo così. **M**;
+  - due CtrlGit sullo stesso repository: se uno fa *Clear History* mentre nell'altro c'è nella casella un messaggio già nella cronologia (di un commit
+    rifiutato), alla chiusura quel messaggio non è riscritto nel file. **Fatto quando** lo è. **S**;
+  - i testi scritti nei dialoghi (*Reword*, il messaggio di un tag, di uno stash o di uno *squash*, una pull request) si perdono ancora se git rifiuta: è la fase 15. Il
+    guardiano `tests/written_texts.rs` li conta, e il conto può solo scendere.
 - [ ] **I resti della fase 11 del piano per radici** (0.37, trovati lavorando il 29/12/2026, nessuno corretto):
   - la domanda *Trust This Repository?* può dire solo «settings (could not be read)», senza il perché: è una lettura a parte, prima
     che il repository si apra. Così anche con `.git/HEAD` vuoto: si ferma a quella domanda, senza la nota sopra il grafo. **Fatto quando**

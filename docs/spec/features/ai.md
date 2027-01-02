@@ -220,7 +220,8 @@ waits 120 seconds by default (*Wait for an Answer*, 30 to 300 seconds; `default_
 - **Undo**: the commit box is edited by hand; nothing is committed.
 - **After**: *Preparing a commit message with AI...* while the recipient is looked for, then *Reading the changes to
   show what would go to {who}...* or *Sending the changes to {who}{tools} for a commit message...*; the answer replaces the commit box's summary and description, and the status says *AI generated
-  commit message: "{summary}"*. What leaves the computer: the stat and the diff (and the names of up to 25 untracked
+  commit message: "{summary}"*; what was typed there goes to the previous messages first (`commit.previous-messages`), and
+  the status says so. Over 64 KB it can't, and the answer is not used. What leaves the computer: the stat and the diff (and the names of up to 25 untracked
   files), with the prompt, to the one recipient named, and nobody after a failure.
 - **Refuses**: the palette: "Open a repository first", "The working tree is clean", "AI is off: turn it on in Settings
   → AI Assistant", "AI commit messages are off: turn them on in Settings → AI Assistant". The handler: *No repository
@@ -236,7 +237,8 @@ waits 120 seconds by default (*Wait for an Answer*, 30 to 300 seconds; `default_
   `crates/ctrlgit-core/tests/ai_recipient.rs::a_diff_reaches_one_recipient_on_its_standard_input_and_nobody_after_a_failure`,
   `crates/ctrlgit-core/src/ai.rs::a_diff_stays_within_what_can_reach_its_recipient`,
   `ai.rs::test_build_commit_prompt`, `ai.rs::test_split_commit_message`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::ai_commit_message__e2e_the_cli_is_looked_up_off_the_window_thread`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::ai_commit_message__e2e_the_cli_is_looked_up_off_the_window_thread`,
+  `app/e2e_tests/written_messages.rs::commit_ai_message__what_was_typed_goes_to_the_history_and_is_said`.
 
 Acceptance:
 
@@ -248,6 +250,7 @@ Acceptance:
 - [ ] A clean working tree: the palette lists the command dimmed with "The working tree is clean".
 - [ ] A diff larger than 32 KB is cut and ends with *[Diff truncated to fit context limit...]*.
 - [ ] A recipient that fails sends nothing to another one.
+- [ ] A title typed while the AI answers is offered by `↑` once the answer has taken its place.
 - [ ] A second click while one runs says *AI commit generation already in progress...*.
 
 ### `ai.confirm-send` — Confirm before sending to the AI

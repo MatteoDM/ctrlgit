@@ -9,6 +9,7 @@
 use super::{AppTab, CtrlGitApp};
 use crate::inspector::code_view::{CodeViewState, FindState};
 use crate::inspector::file_tree::FolderFold;
+use crate::inspector::message_box::CommitBox;
 use crate::sidebar::SidebarTab;
 use std::collections::{HashMap, HashSet};
 
@@ -38,14 +39,11 @@ pub(super) struct RepoView {
     selection: HashSet<String>,
     last_clicked: Option<String>,
     chosen: super::graph_search::ChosenCommit,
-    commit_message: String,
-    commit_description: String,
+    message: CommitBox,
     amend: bool,
-    amend_prefill: Option<(String, String)>,
     amend_published: bool,
     signoff: bool,
     template_offered: Option<String>,
-    template_prefill: Option<(String, String)>,
     sidebar_tab: SidebarTab,
     /// The folders opened in the Files tab (`SidebarState::expanded_folders`).
     files_open_folders: HashSet<String>,
@@ -103,14 +101,11 @@ impl Default for RepoView {
             selection: HashSet::new(),
             last_clicked: None,
             chosen: Default::default(),
-            commit_message: String::new(),
-            commit_description: String::new(),
+            message: CommitBox::default(),
             amend: false,
-            amend_prefill: None,
             amend_published: false,
             signoff: false,
             template_offered: None,
-            template_prefill: None,
             sidebar_tab: SidebarTab::Refs,
             files_open_folders: HashSet::new(),
             folds: Default::default(),
@@ -138,6 +133,21 @@ impl Default for RepoView {
 
 pub(super) const DEFAULT_COMPARE_BASE: &str = "HEAD~1";
 pub(super) const DEFAULT_COMPARE_TARGET: &str = "HEAD";
+
+impl RepoView {
+    /// Its commit box: `inspector/message_box.rs`.
+    pub(super) fn commit_box(&self) -> &CommitBox {
+        &self.message
+    }
+
+    pub(super) fn take_commit_box(&mut self) -> CommitBox {
+        std::mem::take(&mut self.message)
+    }
+
+    pub(super) fn written(&self) -> Vec<String> {
+        self.message.written()
+    }
+}
 
 impl CtrlGitApp {
     /// Keeps how the open repository looks for the return to it, with `top`, the commit at the
@@ -250,8 +260,6 @@ impl CtrlGitApp {
             false => 0,
         };
         let inspector = &mut self.inspector_state;
-        // The place in the history of its messages does not follow to the next one.
-        inspector.history_pos = None;
         let sidebar = &mut self.sidebar_state;
         RepoView {
             active_tab: self.active_tab,
@@ -270,14 +278,12 @@ impl CtrlGitApp {
             selection: std::mem::take(&mut self.selected_hashes),
             last_clicked: self.graph_state.last_clicked_hash.take(),
             chosen,
-            commit_message: std::mem::take(&mut inspector.commit_message),
-            commit_description: std::mem::take(&mut inspector.commit_description),
+            // With its place among the previous messages, and the one ↑ put aside.
+            message: inspector.take_commit_box(),
             amend: inspector.amend,
-            amend_prefill: inspector.amend_prefill.take(),
             amend_published: inspector.amend_published,
             signoff: inspector.signoff,
             template_offered: inspector.template_offered.take(),
-            template_prefill: inspector.template_prefill.take(),
             sidebar_tab: sidebar.tab,
             files_open_folders: std::mem::take(&mut sidebar.expanded_folders),
             folds: [
@@ -362,14 +368,11 @@ impl CtrlGitApp {
         self.graph_state.scroll_to_hash = None;
 
         let inspector = &mut self.inspector_state;
-        inspector.commit_message = view.commit_message;
-        inspector.commit_description = view.commit_description;
+        inspector.show_commit_box(view.message);
         inspector.amend = view.amend;
-        inspector.amend_prefill = view.amend_prefill;
         inspector.amend_published = view.amend_published;
         inspector.signoff = view.signoff;
         inspector.template_offered = view.template_offered;
-        inspector.template_prefill = view.template_prefill;
         inspector.commit_error = view.commit_error;
         inspector.commit_hook_stop = view.commit_hook_stop;
         inspector.commit_hook_unread = view.commit_hook_unread;
@@ -431,26 +434,16 @@ impl CtrlGitApp {
         error: String,
         check_hook: Option<bool>,
     ) {
-        // A tab closed meanwhile keeps nothing (its view went with it).
-        if !self.open_repo_tabs.iter().any(|tab| tab == root) {
+        // A tab closed meanwhile keeps nothing (its view went with it): the message is among the
+        // previous ones since the commit was asked for. One too long for them waits here.
+        let message = crate::inspector::panel_kit::full_message(&summary, &description);
+        if !self.open_repo_tabs.iter().any(|tab| tab == root)
+            && ctrlgit_core::commit_message::MessageHistory::fits(&message)
+        {
             return;
         }
         let view = self.repo_views.entry(root.to_string()).or_default();
-        let untouched = view.template_prefill.as_ref().is_some_and(|(s, d)| {
-            view.commit_message.trim() == s.trim() && view.commit_description.trim() == d.trim()
-        });
-        if untouched
-            || (view.commit_message.trim().is_empty() && view.commit_description.trim().is_empty())
-        {
-            view.commit_message = summary;
-            view.commit_description = description;
-        } else {
-            let refused = crate::inspector::panel_kit::full_message(&summary, &description);
-            if !view.commit_description.is_empty() {
-                view.commit_description.push_str("\n\n");
-            }
-            view.commit_description.push_str(&refused);
-        }
+        view.message.put_back((summary, description));
         view.commit_error = Some(error);
         view.commit_hook_stop = None;
         view.commit_hook_unread = check_hook;
@@ -487,10 +480,11 @@ impl CtrlGitApp {
         summary: String,
         description: String,
     ) {
-        let view = self.repo_views.entry(root.to_string()).or_default();
-        if view.commit_message.trim().is_empty() && view.commit_description.trim().is_empty() {
-            view.commit_message = summary;
-            view.commit_description = description;
+        // A tab closed meanwhile starts empty when it is opened again.
+        if !self.open_repo_tabs.iter().any(|tab| tab == root) {
+            return;
         }
+        let view = self.repo_views.entry(root.to_string()).or_default();
+        view.message.take_ai_message((summary, description));
     }
 }

@@ -1083,7 +1083,7 @@ impl CtrlGitApp {
             self.set_status(refusal);
             return;
         }
-        self.record_commit_message(&message);
+        self.commit_asked(&message);
         let (summary, description) = crate::inspector::panel_kit::split_message(&message);
         let done = if amend {
             "Last commit amended without hooks"
@@ -1102,19 +1102,22 @@ impl CtrlGitApp {
             summary,
             description,
             push,
+            from_panel: false,
         };
-        self.inspector_state.commit_message.clear();
-        self.inspector_state.commit_description.clear();
         self.inspector_state.commit_error = None;
         self.inspector_state.commit_hook_stop = None;
         self.runs_without_hooks(&self.repo_root.clone(), "Committing");
-        self.queue_local_job("Committing", Some(follow_up), move |root| {
+        let asked = crate::inspector::panel_kit::split_message(&message);
+        let queued = self.queue_local_job("Committing", Some(follow_up), move |root| {
             ctrlgit_core::ops::commit_changes_without_hooks(
                 root, &message, amend, signoff, gpg_sign, all_hooks,
             )
             .map(|()| done.to_string())
             .map_err(|e| format!("Commit failed: {e}"))
         });
+        if !queued {
+            self.commit_not_started(asked, false);
+        }
     }
 
     /// *Continue without hooks* from the palette: as the operation panel's button, with the

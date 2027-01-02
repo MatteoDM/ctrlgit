@@ -1,7 +1,7 @@
 # Piano per radici: chiudere le cause, non i difetti uno a uno
 
-Stato: del 24/12/2026; Matteo ha deciso lo stesso giorno che cosa entra nella 0.36 e le domande 1–3; restano aperte le
-4–7. Si
+Stato: del 24/12/2026; Matteo ha deciso lo stesso giorno che cosa entra nella 0.36 e le domande 1–3, e la 5 il 02/01/2027; restano aperte le
+4, 6 e 7. Si
 parte dopo la 0.35. Letto su `main` a `5afaa25b`: è
 provato solo ciò che è detto provato.
 
@@ -164,7 +164,7 @@ commit dei sottomoduli non inviati, e il dialogo che li elenca prima viene con l
 | Fase | Che cosa | Radice | Taglia | Stato |
 | :--- | :--- | :--- | :--- | :--- |
 | 6 | *Remove Worktree* e i commit che restano senza nome | R5 | L | fatta: 01/01/2027, vedi sotto e [`STUDIO_FASE6_0.38.md`](STUDIO_FASE6_0.38.md) |
-| 7 | I messaggi scritti non spariscono | R4 | M | da fare, dopo la domanda 5 |
+| 7 | I messaggi scritti non spariscono | R4 | M | fatta: 02/01/2027, vedi sotto e [`STUDIO_FASE7_0.38.md`](STUDIO_FASE7_0.38.md) |
 | 8 | Il merge tool: scelte tenute, lati letti da git | R4 | M–L | da fare |
 | 9 | File ignorati: chiedere e mettere nel Cestino | R5 | L | da fare |
 | 10 | Versioni solo in stage e testo tolto dai filtri | R5 | L | da fare |
@@ -193,6 +193,16 @@ nome.
 **Fase 7.** Un solo punto svuota la casella del commit. Uscita, chiusura di una scheda, risposta dell'AI e comando rifiutato mettono il
 testo nella cronologia dei messaggi, senza una domanda in più. Un campo di testo nuovo fa fallire il guardiano finché non dice che cosa ne
 è del suo testo.
+- *Fatta il 02/01/2027*: chiusi i difetti della riga 7 dell'appendice, nessuno dei quali era già chiuso dalle fasi 1–6 e 11, tranne DOMANDE-9, che è in
+  roadmap con il suo motivo. Chiuso anche DOMANDE-6, della fase 8: sono le stesse righe di *Quit when finished*. Decisioni prese lavorando:
+  - ciò che l'utente non ha scritto (il modello, il messaggio dell'ultimo commit con *Amend*, le parole dell'AI, il messaggio preparato da git) non va in
+    cronologia finché non lo cambia;
+  - il messaggio di un merge o di un rebase fermo è legato al passo (tipo, commit, numero, messaggio di git), non più ai nomi dei rami. Resta nel pannello se il
+    comando è rifiutato e dopo *Restart Conflicts*; se il passo finisce senza usarlo va in cronologia. All'uscita non si chiede più neanche per quello;
+  - a un'operazione ferma, *Commit Staged Changes* e *Use a Previous Commit Message…* della palette valgono per il pannello che si vede;
+  - si chiede solo quando il testo si perderebbe davvero: il file non si scrive (l'uscita aspetta al massimo 4 secondi), o il messaggio supera i 64 KB;
+  - il formato di `commit-messages.json` non cambia.
+  Il guardiano è `crates/ctrlgit-ui/tests/written_texts.rs`: ogni campo di testo dice che cosa ne è del suo testo, e un solo file svuota o sostituisce un messaggio.
 
 **Fase 8.** Un solo punto cambia ciò che il merge tool mostra (oggi 17). Una rilettura non sostituisce mai scelte non salvate: l'editor
 resta, con una nota, e *Save* rifiuta. *Stage All* chiede prima di dare per risolto un file con i marcatori, come fa già *Mark resolved*. I
@@ -259,8 +269,8 @@ casella del commit: mai in parallelo.
    più severa di git, da scrivere fra le decisioni. Vale già nella 0.35 per il cambio di ramo.
 4. **Doppio clic su un ramo e subito *Pull*: che cosa vale?** Consiglio: se il pulsante nomina il ramo vale quello; se non lo nomina vale il ramo
    che il checkout in coda sta raggiungendo.
-5. **Messaggio di commit a metà, uscendo o chiudendo la scheda?** Consiglio: va nella cronologia, senza domanda. La tua decisione del 14/12 resta:
-   la scheda riparte vuota.
+5. **Messaggio di commit a metà, uscendo o chiudendo la scheda?** ✅ Va nella cronologia dei messaggi, senza domanda (Matteo, 02/01/2027). La
+   decisione del 14/12 resta: la scheda riparte vuota.
 6. **Bozza su disco contro crash e spegnimento?** Consiglio: sì, ma dopo questi blocchi, perché cambia il formato di `commit-messages.json`.
 7. **Pull che guarda i file ignorati fra il fetch e il merge**: 2 processi in più, circa 0,1 s su Windows (stimato). Consiglio: sì, dopo averlo
    misurato. Per il pull con rebase resta il limite scritto in guida.
@@ -301,8 +311,8 @@ I *bassi*, e i medi aggiunti alla fine delle righe, vengono dall'ultima parte de
 | 4 | STAGELINES-2, STAGELINES-3, STAGELINES-4, STAGELINES-9, ALTRUI-11, ALTRUI-13, STASHSAVE-4, CONFLICT-2, RESTOREFILE-1, STASHAPPLY-5; *bassi*: CHECKOUT-11, CONFIGURAZIONI-8, CONFLICT-8, CONFLICT-W1, EDITOR-4, LFS-9, STAGELINES-10 | li dice lo studio: per ogni caso, il confronto con git |
 | 5 | PICKAPPLY-4, CHECKOUT-2, RESET-5, DISCARD-2, DISCARD-4, DISCARD-7, PUSH-1, RESTOREFILE-2, RESTOREFILE-3, RESTOREFILE-4, RESTOREFILE-6, FUZZFILES-1 (il resto), BIGREPO-2, BIGREPO-4, CINQUEB-2, LFS-4, REFS-W1, RESTOREFILE-W2, SOTTOMODULI2-1, WINDOWS-W1; *bassi*: BIGREPO-7, CINQUEB-3, CINQUEB-4, CINQUEB-5, CINQUEB-6, CINQUEB-7, DISCARD-W1, LFS-6, RESET-6, RESTOREFILE-10, SETTINGS-7, SOTTOMODULI2-4, STASHSAVE-6, WORKTREE-8, PICKAPPLY-X1, WINDOWS-4 | `branch_checkout__recurse_refuses_over_submodule_changes`, `patch_apply__no_three_way_over_an_untracked_file`, `sync_background_fetch__keeps_what_exists_only_here` |
 | 6 | WORKTREE-2, WORKTREE-3, WORKTREE-4, WORKTREE-5, WORKTREE-6, CHECKOUT-8, OPERATION-7, PICKAPPLY-8, SUBMODULE-1, SUBMODULE-4, REFS-3, REFS-4, BIGREPO-3, DOMANDE-1; *bassi*: DOMANDE-7, DOMANDE-8, REFS-8, SUBMODULE-10, SUBMODULE-9, WORKTREE-7, MERGEPULL-8 | `worktree_remove__names_the_unpushed_commits_of_its_submodules`, `worktree_prune__asks_and_lists_what_it_forgets`, `branch_checkout__says_the_commits_left_on_no_branch`, `worktree_remove__asks_nothing_more_when_nothing_goes` |
-| 7 | SETTINGS-1, UIRACE-4, OPERATION-5, OPERATION-6, COMMIT-4, ALTRUI-4, ALTRUI-6, DOMANDE-5; *bassi*: COMMIT-11, COMMIT-13, COMMIT-15, SCIMMIA-4, TESTI-3, SETTINGS-X1, DOMANDE-9 | `app_quit__the_messages_of_every_tab_are_in_the_history_file`, `operation_continue__a_merge_refused_by_a_hook_keeps_the_typed_message` |
-| 8 | CONFLICT-3, CONFLICT-4, CONFLICT-6, CONFLICT-14, STAGELINES-6, DOMANDE-6, GIORNATA-1, LFS-8, SOTTOMODULI2-7; *bassi*: CONFLICT-10, CONFLICT-12, CONFLICT-13, CONFLICT-9, FORMATS-4 | `conflict_merge_tool__resolved_in_a_terminal_keeps_the_unsaved_output`, `changes_stage_all__with_picks_not_saved_stages_nothing` |
+| 7 | SETTINGS-1, UIRACE-4, OPERATION-5, OPERATION-6, COMMIT-4, ALTRUI-4, ALTRUI-6, DOMANDE-5; *bassi*: COMMIT-11, COMMIT-13, COMMIT-15, SCIMMIA-4, TESTI-3, SETTINGS-X1, DOMANDE-9 (in roadmap) | `app_quit__the_messages_of_every_tab_are_in_the_history_file`, `operation_continue__a_merge_refused_by_a_hook_keeps_the_typed_message` |
+| 8 | CONFLICT-3, CONFLICT-4, CONFLICT-6, CONFLICT-14, STAGELINES-6, DOMANDE-6 (chiuso con la fase 7), GIORNATA-1, LFS-8, SOTTOMODULI2-7; *bassi*: CONFLICT-10, CONFLICT-12, CONFLICT-13, CONFLICT-9, FORMATS-4 | `conflict_merge_tool__resolved_in_a_terminal_keeps_the_unsaved_output`, `changes_stage_all__with_picks_not_saved_stages_nothing` |
 | 9 | PICKAPPLY-1, PICKAPPLY-2, UNDO-2, REBASE-3, MERGEPULL-4, STASHAPPLY-4, BIGREPO-1 (per intero: i file ignorati delle cartelle tolte elencati, chiesti e messi nel Cestino), DOMANDE-4, RESET-X1 | `branch_checkout__names_an_ignored_file_before_writing_over_it`, `branch_checkout__asks_nothing_when_the_content_is_the_same`, `bisect_stop__gives_the_ignored_file_back` |
 | 10 | UNDO-3, MERGEPULL-5, STAGELINES-8, RESET-2, RESET-4, PICKAPPLY-10, STASHAPPLY-3, CHECKOUT-5, CHECKOUT-7, REFS-5, REBASE-10, DISCARD-3, RESTOREFILE-5, RESTOREFILE-8, FUZZFILES-3, FUZZFILES-6, LFS-2; *bassi*: CHECKOUT-9, FUZZREFS-3, RESET-9, SOTTOMODULI2-5, SUBMODULE-11, SUBMODULE-8, UNDO-11 | `changes_unstage__names_a_version_only_in_the_index`, `changes_unstage__asks_nothing_when_the_file_has_the_lines`, `stash_pop__keeps_the_stash_when_the_index_cannot_come_back` |
 | 11 | STATUSREAD-2, STASHSAVE-1, STASHAPPLY-2, REFS-6, FORMATS-1, FORMATS-9; *bassi*: STATUSREAD-3, STATUSREAD-4, UNDO-8 | `repo_refresh__a_part_git_cannot_read_is_named_not_empty`, `graph_show__a_new_repository_is_still_empty_with_no_error` |

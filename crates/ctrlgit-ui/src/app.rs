@@ -222,6 +222,8 @@ pub enum JobFollowUp {
     Commit {
         summary: String,
         description: String,
+        /// The message is that of the stopped operation's panel, where it still is.
+        from_panel: bool,
         /// Push this branch, the one of the click, once the commit is made (Commit and Push):
         /// never one checked out while the commit waited or ran.
         push: Option<String>,
@@ -1238,9 +1240,11 @@ pub struct CtrlGitApp {
     quit_confirmed: bool,
     /// Quit as soon as no Git command is running any more.
     quit_when_idle: bool,
-    /// The commit message edited in the operation panel of a repository left meanwhile, by root:
-    /// the operation's key, summary and description, given back on return.
-    operation_messages: HashMap<String, (String, String, String)>,
+    /// Asked about the messages that could not be saved: quitting loses them, and the user knows.
+    quit_without_messages: bool,
+    /// The commit message edited in the operation panel of a repository left meanwhile, by root,
+    /// given back on return.
+    operation_messages: HashMap<String, crate::inspector::message_box::OperationMessage>,
     /// The working trees (by their folder and `trust::check_key`, their own Git folder) found this
     /// session to run no command of their own: not looked at again until CtrlGit restarts.
     trust_checked: HashSet<String>,
@@ -1949,6 +1953,7 @@ impl CtrlGitApp {
             git_actions: HashMap::new(),
             quit_confirmed: false,
             quit_when_idle: false,
+            quit_without_messages: false,
             operation_messages: HashMap::new(),
             trust_checked: HashSet::new(),
             nested_answers: Default::default(),
@@ -4990,13 +4995,7 @@ impl CtrlGitApp {
     fn amend_toggled(&mut self, amend: bool) {
         let state = &mut self.inspector_state;
         if !amend {
-            if let Some((summary, description)) = state.amend_prefill.take()
-                && state.commit_message == summary
-                && state.commit_description == description
-            {
-                state.commit_message.clear();
-                state.commit_description.clear();
-            }
+            state.take_last_commit_back();
             state.amend_published = false;
             state.fill_from_template();
             return;
@@ -5026,36 +5025,13 @@ impl CtrlGitApp {
                     return;
                 }
                 match message {
-                    Ok(message) => {
-                        let (summary, description) =
-                            crate::inspector::panel_kit::split_message(&message);
-                        state.commit_message = summary.clone();
-                        state.commit_description = description.clone();
-                        state.amend_prefill = Some((summary, description));
-                    }
+                    Ok(message) => state.start_from_last_commit(&message),
                     Err(error) => {
                         app.set_status(format!("Could not read the last commit message: {error}"))
                     }
                 }
             },
         );
-    }
-
-    /// Puts back the message of a commit git refused. Something typed since then is kept, with
-    /// the refused message after it, so neither is lost.
-    fn restore_commit_message(&mut self, summary: String, description: String) {
-        let state = &mut self.inspector_state;
-        // The template put back after the click is not something typed.
-        if state.message_is_blank() {
-            state.commit_message = summary;
-            state.commit_description = description;
-        } else {
-            let refused = crate::inspector::panel_kit::full_message(&summary, &description);
-            if !state.commit_description.is_empty() {
-                state.commit_description.push_str("\n\n");
-            }
-            state.commit_description.push_str(&refused);
-        }
     }
 
     /// Runs what a successful local job asks for.
@@ -5117,7 +5093,9 @@ impl CtrlGitApp {
             // Taken with the job's message where its result arrives.
             JobFollowUp::Expect { .. } => {}
             JobFollowUp::Commit {
-                push: then_push, ..
+                push: then_push,
+                from_panel,
+                ..
             } => {
                 if let Some(branch) = then_push {
                     // As the toolbar's Push: a refusal is explained (`push_refusal`), never
@@ -5129,13 +5107,21 @@ impl CtrlGitApp {
                         SubmodulesFirst::Check,
                         Some(branch),
                     );
+                    // Not begun (another action runs, the repository can't be read): said, and
+                    // CtrlGit asked to quit once all was done stays open on it.
+                    if !self
+                        .git_actions
+                        .get(&root)
+                        .is_some_and(|runs| runs == "Push")
+                    {
+                        self.stay_open();
+                    }
                 }
                 self.inspector_state.commit_error = None;
-                // Amend applies to one commit, as in other GUIs: the next one is a new commit.
-                self.inspector_state.amend = false;
-                self.inspector_state.amend_prefill = None;
-                // The next message starts from the template again, as git's editor does.
-                self.inspector_state.fill_from_template();
+                self.inspector_state.commit_made();
+                if from_panel {
+                    self.inspector_state.operation_amends = None;
+                }
             }
             JobFollowUp::ReloadDiff { file, source } => {
                 let still_selected = self
@@ -6047,6 +6033,7 @@ impl eframe::App for CtrlGitApp {
             report.frame_started(frame.info().cpu_usage);
         }
         self.run_logic(ctx);
+        self.settle_written_messages();
         if self.perf_report.is_some() {
             self.advance_perf_report(ctx);
         }
@@ -6944,6 +6931,7 @@ impl eframe::App for CtrlGitApp {
     /// save (a width still being dragged, say).
     fn on_exit(&mut self) {
         self.save_settings();
+        self.save_messages_on_exit();
         self.stop_the_search_and_wait();
         // A passphrase just typed is checked and handed to the secrets first (when it goes to
         // the keychain); then a token typed just before closing is still to be written there.

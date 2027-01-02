@@ -228,8 +228,7 @@ impl CtrlGitApp {
                     self.quit_when_idle = true;
                     self.set_status("Quitting once the running Git command finishes…");
                 } else {
-                    self.quit_confirmed = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.quit_keeping_messages(ctx);
                 }
             }
             None => {

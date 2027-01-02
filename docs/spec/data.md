@@ -66,7 +66,7 @@ removed, every other byte kept, the file replaced at once).
 | File | Version | Older | Newer | Damaged |
 | --- | --- | --- | --- | --- |
 | `config.json` | `ctrlgit.configVersion` (1 when missing) | migrated in memory when read ([Migrations](#migrations)); the original kept as `config.v<N>.json.bak`; written as version 4 at the next save | read: known keys are used, unknown keys kept (`unknown_settings`) and written back with the file's version number (`a_file_of_a_newer_version_keeps_its_version_when_saved`); a known key whose type the newer version changed reads as its default, says nothing, and is written back as it was until it is changed here (D29, `settings_save__a_newer_versions_value_this_one_cannot_read_is_written_back_as_it_was`). A key whose meaning changed without its type is still written back with this version's meaning when it is changed here | see below |
-| `commit-messages.json` | `version` (1 when missing: 0.33 and before), 2 from 0.34 | read as it is ([Migrations](#migrations)); written as version 2 at the next commit | copied to a dated backup, then read: unknown fields are ignored, and the file is written as version 2 at the next commit | see below |
+| `commit-messages.json` | `version` (1 when missing: 0.33 and before), 2 from 0.34 | read as it is ([Migrations](#migrations)); written as version 2 at the next commit, or when a message being written goes there (`commit.previous-messages`) | copied to a dated backup, then read: unknown fields are ignored, and the file is written as version 2 at the next commit | see below |
 | `rebase-commands.json` | `version` 1, from 0.37 | — | read as far as its fields are these | read as empty, and written over: it only asks again |
 | `window.ron` | eframe's, none of its own | — | — | eframe logs it and starts without it; rewritten at the next save |
 | `ctrlgit-stash-applied` | first field `ctrlgit-stash-applied 3` | version 2 read (no folders); older not read, and the undo not offered | not read | not read; the undo not offered |
@@ -101,7 +101,7 @@ first three cases with the copy's path.
 - **Not JSON, or not its shape**: an empty history; the file is copied to `commit-messages.<YYYYMMDD-HHMMSS>.json.bak`
   (the ten latest kept, as `config.json`'s); a copy that cannot be made leaves the file unwritten.
 - **Over 4 MB, or over its limits** (64 KB a repository, 1 MB in all): copied aside, then read and trimmed, the oldest
-  messages first.
+  messages first; a message over 64 KB by itself goes alone.
 - **Over 64 MB**: moved aside unread (under the lock), an empty history.
 - **There but not readable**: an empty history, logged; a save that cannot read it writes nothing.
 - **Of a newer version**: copied aside, then read; nothing is said.

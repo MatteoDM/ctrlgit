@@ -67,6 +67,11 @@ const STOPS: &[(&str, &str)] = &[
         "asks about work not saved in the repository shown, the one *Don't Open* is about and closes",
     ),
     (
+        "quit_keeping_messages",
+        "closes the window (*Quit anyway*, *Quit now*): the commit messages being written in every \
+         repository are kept, each with its own root, and what can't be is asked about",
+    ),
+    (
         "remove_repository_confirmed",
         "forgets the repository at a path, confirmed (*Leave*)",
     ),

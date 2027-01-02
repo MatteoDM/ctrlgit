@@ -27,7 +27,25 @@ and stops if the section is missing.
 - **Remove Worktree and Delete '<branch>' (Local & Remote)…** is offered only when the branch on the remote has the same name: one made from
   `origin/develop` follows it, and *Delete* was ticked for everyone's branch.
 
+- **A commit message left half written is not lost.** When you close its tab or CtrlGit, or remove the repository from the list, it goes to the
+  *previous messages* of that repository, with no question, from every open tab: the box starts empty when you open it again, and `↑` gives the
+  message back. It was gone without a word. So does what you had typed when *AI Generate*, or a previous message you choose, takes its
+  place, and the status bar says so. If the messages can't be saved CtrlGit says why, and asks before it closes over one you are writing.
+- The message you edit for a stopped merge or rebase no longer makes CtrlGit ask before it quits: it goes to the previous messages too.
+
 ### Fixed
+- **The message typed for a stopped merge or rebase stays in its panel** when git or a hook refuses *Commit and Merge* or *Continue*, and
+  *Continue without hooks* uses it: git's own message took its place, and was committed. It stays too after *Restart Conflicts*, and when the
+  background fetch, a rename, a deleted branch or a first push changes the branches the operation names.
+- **Quit when finished** stays open, with the error, when the commit or the push it waited for is refused, or an operation stops at a conflict: CtrlGit
+  closed, and you believed it done. A *Commit and Push* whose tab you left meanwhile says that it was not pushed. Before it closes it asks about what you began to do meanwhile.
+- A commit refused because a submodule is in the middle of a merge or a rebase emptied the commit box.
+- *Git: Commit Staged Changes* in the command palette, while a merge or a rebase is stopped, commits with the message in its panel. It
+  took an old draft of the commit box, or said that the summary was missing. An *Amend* ticked before the rebase no longer
+  rewrites the commit before the stop; *Git: Amend Last Commit…* asked there shows that commit's message in the panel. *Git: Use a Previous Commit Message…* fills that panel too.
+- A message put aside with `↑` comes back with `↓` also after a visit to another tab.
+- A commit message over 64 KB emptied the previous messages of its repository.
+- `Ctrl+Q` closed CtrlGit while you were typing in a field, or under a dialog.
 - **Commits left on no branch are said.** When a checkout, *Undo*, a step or the end of a bisect, *Update Submodule* or a pull leaves
   commits that no branch, tag or stash has, the status bar says how many, which is the last, and that the Reflog has them. They were gone
   from the graph with no word. Nothing is said of commits somebody else made.

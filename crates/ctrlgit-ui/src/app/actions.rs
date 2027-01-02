@@ -1446,6 +1446,12 @@ impl CtrlGitApp {
             return;
         };
         let state = &self.inspector_state;
+        // The message on screen is the stopped operation's, not the draft of other work left in the
+        // box behind it (COMMIT-13 of the search for lost work of 24/12/2026).
+        if repo.operation.is_some() {
+            self.commit_at_the_stop_from_palette(push);
+            return;
+        }
         let blocked = crate::inspector::commit_unread(repo).or_else(|| {
             crate::inspector::commit_blocked(
                 &state.commit_message,
@@ -1463,9 +1469,6 @@ impl CtrlGitApp {
                     &state.commit_description,
                 );
                 let (amend, signoff, gpg_sign) = (state.amend, state.signoff, state.gpg_sign);
-                self.inspector_state.commit_message.clear();
-                self.inspector_state.commit_description.clear();
-                self.inspector_state.commit_error = None;
                 self.commit_staged(message, amend, signoff, gpg_sign, push);
             }
             Some(reason) => {
@@ -1475,6 +1478,88 @@ impl CtrlGitApp {
                 self.inspector_state.focus_message = true;
                 self.set_status(reason.explanation());
             }
+        }
+    }
+
+    /// *Git: Amend Last Commit…* at a stop where the commit is in the branch: its message comes in the
+    /// panel, the one on screen, and the palette's commit amends it.
+    fn amend_at_the_stop(&mut self) {
+        let Some(head) = self.repo_state.as_ref().and_then(|repo| repo.head.clone()) else {
+            return;
+        };
+        let asked = head.clone();
+        self.read_then(
+            "last commit",
+            move |root| ctrlgit_core::ops::commit_message(root, &asked),
+            move |app, message| {
+                let still_there = app.repo_state.as_ref().is_some_and(|repo| {
+                    repo.head.as_deref() == Some(head.as_str())
+                        && (repo.operation_detail.as_ref()).is_some_and(|d| d.step_applied)
+                });
+                if !still_there {
+                    return;
+                }
+                match message {
+                    Ok(message) => app.amend_from_the_panel(head, &message),
+                    Err(error) => {
+                        app.set_status(format!("Could not read the last commit message: {error}"))
+                    }
+                }
+            },
+        );
+    }
+
+    /// [`Self::commit_from_palette`] while an operation is stopped: what is staged, with the message
+    /// of its panel. A merge is finished as *Commit and Merge* does, and a patch as *Continue Patch*:
+    /// `git commit` there would make the patch the user's, without its author, and git would have
+    /// nothing left to continue with.
+    fn commit_at_the_stop_from_palette(&mut self, push: bool) {
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
+        let state = &self.inspector_state;
+        let blocked = crate::inspector::commit_unread(repo).or_else(|| {
+            crate::inspector::commit_blocked(
+                &state.operation_summary,
+                repo.working.staged.len(),
+                repo.working.unstaged.len(),
+                false,
+                false,
+            )
+        });
+        if let Some(reason) = blocked {
+            if self.show_working_changes() {
+                self.set_status(reason.explanation());
+            }
+            return;
+        }
+        let push = push && crate::inspector::can_push_now(repo);
+        let kind = repo.operation.clone().unwrap_or_default();
+        if kind == "am" && push {
+            self.set_status(
+                "Nothing was committed: a patch is being applied. Continue Patch commits it, then push",
+            );
+            return;
+        }
+        let finishes = kind == "am" || kind == "merge" && !push;
+        let message = crate::inspector::panel_kit::full_message(
+            &state.operation_summary,
+            &state.operation_description,
+        );
+        // *Amend* ticked before the stop, in the box the panel hides, is not for this commit: it
+        // rewrote the one before it (counter-review of phase 7).
+        let amends = state.operation_amends.clone();
+        if amends.is_some() && amends != repo.head {
+            self.inspector_state.operation_amends = None;
+            self.set_status(super::graph_tab::ANOTHER_LAST_COMMIT);
+            return;
+        }
+        let (signoff, gpg_sign) = (state.signoff, state.gpg_sign);
+        if finishes {
+            self.continue_operation(kind, Some(message), false);
+        } else {
+            let from = super::graph_tab::MessageFrom::Panel { amends };
+            self.commit_staged_from(message, false, signoff, gpg_sign, push, from);
         }
     }
 
@@ -1732,6 +1817,10 @@ impl CtrlGitApp {
             PaletteCommand::CommitAndPush => self.commit_from_palette(true),
             PaletteCommand::AmendLastCommit => {
                 if !self.show_working_changes() {
+                    return;
+                }
+                if (self.repo_state.as_ref()).is_some_and(|repo| repo.operation.is_some()) {
+                    self.amend_at_the_stop();
                     return;
                 }
                 if !self.inspector_state.amend {

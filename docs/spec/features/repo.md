@@ -431,7 +431,7 @@ Closes the tab of a repository; the repository stays in the recent list.
 - **Offered when**: two tabs or more, or a new tab (`repo.new-tab`) alone; *File → Close Tab* is shown off otherwise,
   with the reason.
 - **Asks**: *Close Repository Tab?* when closing the tab shown loses work not saved, with **Stay (Esc)** and **Leave
-  anyway**.
+  anyway**; for any tab, when a commit message being written there is over 64 KB, too long for the previous messages.
 - **Thread**: window; the next tab is opened as `repo.open`.
 - **Danger**: Confirm, because picks in the merge tool, a rebase plan being edited or files edited in CtrlGit are lost.
 - **Undo**: reopen it (`repo.open-recent`); the work not saved is not back.
@@ -439,7 +439,8 @@ Closes the tab of a repository; the repository stays in the recent list.
   was asking about the closed repository closes and the status bar names it. What the session kept of its view is
   forgotten, whether the tab was shown or not (Matteo's decision D5, 14/12/2026): opened again, it starts as a
   repository not shown before (`repo.switch-tab`), its branch folders, the changes panel's sections and the Files
-  tree included (`crate::view_state`). A new tab closed alone leaves the first screen with no tab.
+  tree included (`crate::view_state`). The commit message being written there, or the one of its stopped operation, goes
+  to its previous messages with no question (`commit.previous-messages`; Matteo, 02/01/2027), and the status bar says so. A new tab closed alone leaves the first screen with no tab.
 - **Refuses**: a repository's only tab is not closed (`Ctrl+W`, `×`, menu, palette): "Only one tab is open, and it
   stays: Close closes the file shown, or a tab when there are more" (interface review 0.33, X7: it opened the folder
   dialog). The palette's *Tabs: Close Tab* does what `Ctrl+W` does, whose key it shows: with a file open it reads
@@ -449,7 +450,11 @@ Closes the tab of a repository; the repository stays in the recent list.
   `e2e_tests/dialogs.rs::e2e_closing_a_tab_names_the_questions_it_drops`,
   `e2e_tests/repos.rs::fd_many_tabs_in_a_small_window_menu_switch_close_narrow`,
   `e2e_tests/open_state.rs::repo_close_tab__a_repository_opened_again_starts_from_the_defaults`,
-  `e2e_tests/repos.rs::repo_close_tab__e2e_ctrl_w_with_one_tab_closes_the_file_and_says_why_the_tab_stays`.
+  `e2e_tests/repos.rs::repo_close_tab__e2e_ctrl_w_with_one_tab_closes_the_file_and_says_why_the_tab_stays`,
+  `e2e_tests/written_messages.rs::repo_close_tab__the_message_being_written_goes_to_the_history`,
+  `e2e_tests/written_messages.rs::repo_close_tab__a_message_too_long_to_keep_is_asked_about`,
+  `e2e_tests/written_messages.rs::repo_close_tab__a_long_message_refused_afterwards_is_not_lost`,
+  `e2e_tests/written_messages.rs::repo_close_tab__where_the_message_went_outlasts_the_next_tabs_check`.
 
 Acceptance:
 
@@ -457,6 +462,8 @@ Acceptance:
       `ctrlgit.openRepoTabs` is `[repo1]`.
 - [ ] With picks not saved in the merge tool, `Ctrl+W` asks *Close Repository Tab?*; **Stay (Esc)** keeps the tab.
 - [ ] A dialog open about the closed repository is closed and named in the status bar.
+- [ ] With *Half a message* in the commit box, the tab closes with no question; opened again the box is empty and `↑`
+      gives *Half a message*.
 - [ ] With one tab and a file open, `Ctrl+W` closes the file; again, the tab stays, no folder dialog opens and the
       status bar says why; *File → Close Tab* is off. *Tabs: Close Tab* does the same: *Tabs: Close File* with the
       file open, then dimmed with the reason.
@@ -657,7 +664,8 @@ Takes a repository off CtrlGit's lists; the folder stays on disk.
 - **Thread**: window; writes `config.json`.
 - **Danger**: Confirm only for work not saved; nothing on disk is touched.
 - **Undo**: open it again (`repo.open`).
-- **After**: it leaves the recent list, its category, the tabs (its tab closes) and `ctrlgit.lastOpenedRepo`; the last
+- **After**: it leaves the recent list, its category, the tabs (its tab closes, as `repo.close-tab`: a commit message being
+  written there goes to its previous messages) and `ctrlgit.lastOpenedRepo`; the last
   tab goes back to the first screen; "Removed <name> from CtrlGit (the folder stays on disk)".
 - **Settings**: `ctrlgit.recentRepos`, `ctrlgit.repoGroups`, `ctrlgit.openRepoTabs`.
 - **Tested by**: `e2e_tests/repos.rs::flowb_remove_the_open_repository_with_its_x`,

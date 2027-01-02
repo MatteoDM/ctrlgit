@@ -248,11 +248,14 @@ fn e2e_previous_commit_messages_come_back_with_the_arrows_the_menu_and_the_palet
             d.click_label("First message");
             assert_eq!(d.app.inspector_state.commit_message, "First message");
 
-            // Kept for the next start of CtrlGit.
+            // Kept for the next start of CtrlGit, with the draft the palette's pick replaced.
+            d.run_until("the draft to be saved", |_| {
+                fs::read_to_string(&file).is_ok_and(|text| text.contains("draft"))
+            });
             let (saved, _) = ctrlgit_core::commit_message::MessageHistory::load(&file);
             assert_eq!(
                 saved.messages(&d.app.repo_root),
-                ["Second, refused\n\nIts body", "First message"]
+                ["draft", "Second, refused\n\nIts body", "First message"]
             );
 
             d.click_label("Previous Commit Messages (↑ / ↓ in the summary)");

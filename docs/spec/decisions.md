@@ -528,6 +528,10 @@ not know where the messages went).
 
 Cost: each commit reads the history file once more.
 
+A message being written goes there too, with no question, when its tab or CtrlGit closes or something takes its place
+(`commit.previous-messages`); the tab starts empty when the repository is opened again, as decided on 14/12/2026. The
+file's format does not change. *Matteo, 02/01/2027 (plan by root causes, question 5).*
+
 *Matteo, 18/12/2026 (0.34 plan, phase 3b; was Q6).*
 
 ## D31 — Releases are built and published by GitHub Actions, macOS as a preview

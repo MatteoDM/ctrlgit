@@ -83,20 +83,7 @@ impl CtrlGitApp {
         let Some((ahead, again)) = asked.filter(|_| root == self.repo_root) else {
             return false;
         };
-        // The message typed in the panel is still the stopped step's: *Cancel* leaves it there.
-        if let GoOn::Continue {
-            operation,
-            message: Some(message),
-            ..
-        } = &again
-            && let Some(repo) = &self.repo_state
-        {
-            let key = crate::inspector::operation_panel::operation_message_key(repo, operation);
-            let state = &mut self.inspector_state;
-            (state.operation_summary, state.operation_description) =
-                crate::inspector::panel_kit::split_message(message);
-            state.operation_message_key = Some(key);
-        }
+        // The message typed in the panel is still there for the stopped step: *Cancel* leaves it.
         self.offer_modal(
             root.to_string(),
             PromptModal::RunCommandsAhead {

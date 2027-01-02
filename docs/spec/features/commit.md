@@ -17,8 +17,8 @@ Makes a commit of what is staged, with the message typed in the box, recorded as
 - **Function**: `ctrlgit_core::ops::commit_changes_ext(root, message, amend, signoff, gpg_sign) -> AppResult<()>`
   (`crates/ctrlgit-core/src/ops/index.rs`, `commit_with`).
 - **Implemented in**: `crates/ctrlgit-ui/src/app/graph_tab.rs` `commit_staged`; `app/actions.rs`
-  `commit_from_palette`; `app/messages.rs` (a refused commit's message put back, `restore_commit_message` in
-  `app.rs`); `app.rs` `JobFollowUp::Commit`; the box in `inspector/mod.rs` (`commit_blocked`, `CommitBlocked`,
+  `commit_from_palette`; `app/messages.rs` (a refused commit's message put back, `InspectorState::put_back_refused` in
+  `inspector/message_box.rs`); `app.rs` `JobFollowUp::Commit`; the box in `inspector/mod.rs` (`commit_blocked`, `CommitBlocked`,
   `panel_kit::message_editor`).
 - **Entry points**: the commit button (**Commit changes to N files**); `Ctrl+Enter` (`Shortcut::Commit`) from the
   message, or with no other text field or dialog taking the keys; the command palette.
@@ -35,10 +35,16 @@ Makes a commit of what is staged, with the message typed in the box, recorded as
 - **Danger**: None.
 - **Undo**: `undo.undo` runs `git reset --soft` to the commit before: *Undid the last commit; its changes are staged*;
   the first commit of a repository cannot be undone.
-- **After**: the box empties; *Changes committed* and the subject on a line of its own; the box starts again from the
+- **After**: the box empties once the commit is on its way (a refusal of CtrlGit's own leaves the message in it);
+  *Changes committed* and the subject on a line of its own; the box starts again from the
   commit template; when every change was committed the new commit is selected. If git refuses the commit, the message
   comes back (after anything typed meanwhile) and the reason is shown above the button with *Show Output* and
   *Dismiss*.
+- **While an operation is stopped**: the palette's command commits with the message of the operation's panel, the one
+  on screen, and leaves the draft in the box alone; a merge is finished as *Commit and Merge* does, a patch as *Continue
+  Patch*, which keeps its author (with the push: *Nothing was committed: a patch is being applied. Continue Patch commits
+  it, then push*). An *Amend* ticked before, in the box the panel hides, does not count there; *Git: Amend Last
+  Commit…* asked at the stop does (`commit.amend`).
 - **Refuses**: palette *"Nothing is staged"*; from the palette with the box not ready, the inspector opens with the
   keyboard in the summary and the status says the step: *"Nothing is staged: stage the files that belong in this
   commit (+ on a row, or Stage all)."*, *"The commit needs a summary: write one in the first line."*, *"Nothing to
@@ -59,6 +65,12 @@ Makes a commit of what is staged, with the message typed in the box, recorded as
   `app/e2e_tests/changes.rs::e2e_the_commit_button_says_which_step_is_missing`,
   `app/e2e_tests/changes.rs::e2e_ctrl_enter_in_a_dialog_does_not_commit_the_message_being_written`,
   `app/e2e_tests/palette.rs::e2e_the_palette_commits_and_pushes_or_says_what_is_missing`,
+  `app/e2e_tests/written_messages.rs::commit_commit__refused_for_a_submodule_keeps_the_message`,
+  `app/e2e_tests/written_messages.rs::commit_palette__during_a_merge_uses_the_message_on_screen`,
+  `app/e2e_tests/written_messages.rs::commit_palette__at_a_stopped_patch_keeps_its_author`,
+  `app/e2e_tests/written_messages.rs::commit_palette__an_amend_ticked_before_the_stop_rewrites_nothing`,
+  `app/e2e_tests/written_messages.rs::commit_amend__asked_at_a_stop_uses_the_panel`,
+  `app/e2e_tests/written_messages.rs::commit_amend__asked_at_a_stop_never_rewrites_another_commit`,
   `tests/ops_workflows_e2e.rs::messages_typed_in_the_app_keep_their_lines_starting_with_hash`.
 
 Acceptance:
@@ -70,6 +82,8 @@ Acceptance:
       is staged*.
 - [ ] `Ctrl+Enter` typed in a dialog's field does not commit.
 - [ ] When a `pre-commit` hook refuses the commit, the summary and description come back in the box.
+- [ ] When CtrlGit refuses it for a submodule in the middle of a merge, they never leave the box.
+- [ ] At a stopped merge, *Git: Commit Staged Changes* commits with the panel's message, not with a draft in the box.
 - [ ] `Ctrl+Z` outside a text field after the commit runs `git reset --soft` and the files are staged again.
 - [ ] With the file of the branch gone and its log there, a commit is refused and nothing changes.
 
@@ -140,6 +154,12 @@ Replaces the last commit with one that has what is staged and the message in the
 - **After**: *Last commit amended* and the subject; *Amend* is unticked. Ticking fills an empty box with the last
   commit's message; unticking takes it back out if it was not edited. The palette command ticks it, puts the keyboard
   in the summary and says *Amend: edit the last commit's message, then commit*.
+- **At a stop of a rebase** whose commit is in the branch, the palette command puts the last commit's message in the
+  operation's panel, the one on screen (what was written there goes to `commit.previous-messages`), and *Git: Commit
+  Staged Changes* amends with it: once, at that step and in that repository, and only the commit that was the last one
+  then (*Nothing was committed: the last commit is another one now. …*). The panel reads *Message of the last commit, to
+  amend*. The panel's *Commit staged changes, stay
+  here* makes a new commit, and an *Amend* ticked in the box before the rebase does not count there.
 - **Refuses**: palette *"The repository has no commit yet"*, *Finish or abort the operation in progress first*: while an
   operation is stopped, but at a stop of a rebase whose commit is in the branch (an `edit`), an amend would take a
   revert's changes, or a rebase's step, into the commit before (decision D32); *Could not read the last commit message: …*;
@@ -149,6 +169,8 @@ Replaces the last commit with one that has what is staged and the message in the
   again.*
 - **Uses**: `commit.create`, `commit.commit-and-push`, `undo.undo`.
 - **Tested by**: `app/e2e_tests/rewrite.rs::e2e_amend_starts_from_the_last_message_and_warns_when_pushed`,
+  `app/e2e_tests/written_messages.rs::commit_amend__asked_at_a_stop_uses_the_panel`,
+  `app/e2e_tests/written_messages.rs::commit_amend__asked_at_a_stop_never_rewrites_another_commit`,
   `crates/ctrlgit-core/tests/shallow_cut.rs::commit_amend__the_commit_a_shallow_clone_stops_at_is_refused`,
   `tests/ops_workflows_e2e.rs::undo_of_an_amend_brings_back_the_amended_changes_staged`,
   `app/e2e_tests/palette.rs::e2e_an_amended_pushed_commit_asks_to_replace_the_remote_after_the_commit`.
@@ -208,9 +230,10 @@ the palette.
 - **Kind**: View
 - **Function**: `ctrlgit_core::commit_message::MessageHistory` (`record`, `messages`, `clear`, `load`, `save`),
   `crates/ctrlgit-core/src/commit_message/history.rs`.
-- **Implemented in**: `crates/ctrlgit-ui/src/app/message_history.rs`: `record_commit_message`,
-  `save_message_history`, `open_previous_messages_pick`, `use_previous_message`, `clear_message_history`;
-  `InspectorState::step_history`, `previous_messages_menu` (`inspector/mod.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/inspector/message_box.rs`, the one file that empties or replaces a commit
+  message (`keep_in_history`, `step_history`, `recall_message`); `app/message_history.rs`: `commit_asked`,
+  `leave_messages_of`, `keep_every_message`, `open_previous_messages_pick`, `use_previous_message`,
+  `clear_message_history`; `previous_messages_menu` (`inspector/mod.rs`).
 - **Entry points**: `↑` / `↓` in the summary; the clock button beside *Amend* (hover shows the whole message; **Clear
   History**); the command palette (a second step lists them).
 - **Commands**: `PaletteCommand::UsePreviousCommitMessage` (*Git: Use a Previous Commit Message…*).
@@ -227,11 +250,24 @@ the palette.
   copy only, under a lock (`commit-messages.json.lock`) and merged per repository with what another CtrlGit saved
   meanwhile: what either added is kept, a message either removed stays removed, and *Clear History* forgets the
   repository's messages in the file, another window's included (`MessageHistory::save_clearing`).
-- **After**: the chosen message replaces the box's; `↓` past the newest gives back what was being written. A message
-  is kept as soon as a commit is asked for, so a refused or cancelled one is there too. *Clear History* says *Forgot
-  the commit messages of this repository*.
+- **After**: the chosen message replaces the box's; `↓` past the newest gives back what was being written, also after
+  a visit to another tab. A message is kept as soon as a commit is asked for, so a refused or cancelled one is there
+  too. *Clear History* says *Forgot the commit messages of this repository*, and a message put aside with `↑` is
+  back in the box. While an operation is stopped, the
+  palette's command puts the message in the operation's panel (`commit.operation-message`).
+- **What is being written goes there too**, with no question (decision of Matteo of 02/01/2027), when something takes
+  its place or its field goes: CtrlGit closed (`app.quit`, every repository's), a tab closed (`repo.close-tab`), the AI's
+  answer (`ai.commit-message`), a previous message chosen, a message `↑` put aside and then left behind, the message of a
+  stopped operation at its next step. The status bar says it when a tab closes and when the AI or a previous
+  message takes its place. What the user did not write is not kept
+  until it is changed: the template, the last commit's message of *Amend*, the AI's, git's own message of an operation.
+- **A write that fails** is said once (*Could not save the previous commit messages, kept only while CtrlGit is open: …*);
+  closing CtrlGit tries again, waits for the disk up to 4 seconds, and asks if a message being written could not be saved.
 - **Refuses**: palette *"No commit message written in this repository yet"*.
-- **Settings**: none; the limits are 64 KB per repository and 1 MB in all, the oldest going first.
+- **Settings**: none; the limits are 64 KB per repository and 1 MB in all, the oldest going first. A message over 64 KB
+  by itself is not kept and leaves the others; one being written is not replaced (*Nothing was replaced: …*), one put
+  aside with `↑` stays aside until `↓` or the next commit gives it back, and closing its tab or CtrlGit asks. So it does
+  for two that don't fit together.
 - **Tested by**: `app/e2e_tests/commit_box.rs::e2e_previous_commit_messages_come_back_with_the_arrows_the_menu_and_the_palette`,
   `app/e2e_tests/commit_box.rs::commit_previous_messages__e2e_a_damaged_file_is_said_with_its_copy`,
   `src/commit_message/history.rs::messages_are_kept_per_repository_newest_first_within_their_limits`,
@@ -242,6 +278,16 @@ the palette.
   `src/commit_message/history.rs::commit_previous_messages__a_file_too_large_to_read_is_moved_aside`,
   `src/commit_message/history.rs::commit_previous_messages__a_newer_versions_file_is_kept_aside_then_read`,
   `src/commit_message/history.rs::commit_previous_messages__two_instances_keep_each_others_messages`,
+  `src/commit_message/history.rs::commit_previous_messages__a_message_over_the_limit_leaves_the_others`,
+  `app/e2e_tests/written_messages.rs::commit_previous_messages__the_draft_comes_back_after_another_tab`,
+  `app/e2e_tests/written_messages.rs::commit_previous_messages__a_draft_left_behind_goes_to_the_history`,
+  `app/e2e_tests/written_messages.rs::commit_previous_messages__at_a_stopped_merge_go_in_its_panel`,
+  `app/e2e_tests/written_messages.rs::commit_previous_messages__a_draft_too_long_to_keep_is_never_dropped`,
+  `app/e2e_tests/written_messages.rs::commit_previous_messages__clearing_them_gives_the_draft_back`,
+  `app/e2e_tests/written_messages.rs::commit_previous_messages__clearing_them_keeps_what_is_being_written`,
+  `app/e2e_tests/written_messages.rs::commit_previous_messages__two_that_do_not_fit_together_push_nothing_out`,
+  `crates/ctrlgit-ui/tests/written_texts.rs` (one file empties or replaces a commit message; every text field says what
+  becomes of its text),
   `crates/ctrlgit-ui/src/app/e2e_tests/commit_box.rs::commit_previous_messages__e2e_the_warning_of_a_damaged_file_outlasts_the_first_read`.
 
 Acceptance:
@@ -257,6 +303,8 @@ Acceptance:
       warning is still on the bar once the repository opened at start is read, also when it was not trusted yet.
 - [ ] A file over 4 MB is copied aside before its oldest messages are left out.
 - [ ] Two CtrlGit windows that each commit keep both messages in the file.
+- [ ] With *draft* typed, `↑`, another tab and back, `↓` gives *draft*.
+- [ ] A commit message of 65,537 bytes leaves the repository's previous messages as they were.
 
 ### `commit.co-authors` — Add a co-author
 
@@ -463,8 +511,9 @@ edit before continuing; for a merge, the merge commit's message.
 - **Function**: `ctrlgit_core::ops::operation_detail(root, kind) -> Option<OperationDetail>` (the message from
   `rebase-merge/message`, `rebase-apply/final-commit` or `rebase-apply/msg`, or `MERGE_MSG`, through
   `ops::without_conflicts_comment`), drawn by `crate::inspector::operation_panel::render_operation_panel`.
-- **Implemented in**: `crates/ctrlgit-ui/src/inspector/operation_panel.rs` (`operation_message_key`), the message kept
-  per repository in `app/repo_view.rs`; continuing is `operation.continue-operation`.
+- **Implemented in**: `crates/ctrlgit-ui/src/inspector/message_box.rs` (`follow_the_operation`) with the step it belongs
+  to, `OperationMessageKey` (`inspector/operation_panel.rs`); the message of a repository left in
+  `CtrlGitApp::operation_messages`; continuing is `operation.continue-operation`.
 - **Entry points**: the operation panel's **Message of commit abc1234** (*Commit Message* for a merge, *Patch Commit
   Message* for `am`), Summary and Description.
 - **Offered when**: an operation is in progress.
@@ -472,12 +521,23 @@ edit before continuing; for a merge, the merge commit's message.
 - **Thread**: *background* read; *window* drawing.
 - **After**: only git's trailing `# Conflicts:` block is left out (with `core.commentChar`); lines like `## Summary` or
   `#123` stay. For a *Squash* or *Fixup* the boxes show git's combined message with its comment lines, which
-  **Continue** cuts. At the next stop the next commit's message is loaded; an edited message survives a visit to
-  another repository.
+  **Continue** cuts. An edited message stays for as long as the operation is at the same step: when git or a hook
+  refuses to go on (**Continue without hooks** uses it, with what was typed while the first try ran), after *Restart Conflicts*, while a fetch, a rename or a push
+  changes the names of the branches, after a visit to another repository. At the next stop the next commit's message is
+  loaded. One edited and not used goes to the previous messages (`commit.previous-messages`) when its step ends, its tab
+  closes or CtrlGit does.
 - **Uses**: `operation.continue-operation`, `rebase.interactive`, `pick.cherry-pick`, `pick.revert`,
   `hooks.stop-note`.
 - **Tested by**: `app/e2e_tests/rewrite.rs::e2e_rebase_stop_lets_the_replayed_commit_message_be_edited`,
   `app/e2e_tests/changes.rs::e2e_an_edited_operation_message_survives_a_visit_to_another_repository`,
+  `app/e2e_tests/written_messages.rs::operation_continue__a_merge_refused_by_a_hook_keeps_the_typed_message`,
+  `app/e2e_tests/written_messages.rs::operation_continue__a_merge_refused_by_git_keeps_the_typed_message`,
+  `app/e2e_tests/written_messages.rs::operation_continue__the_next_step_starts_from_gits_message`,
+  `app/e2e_tests/written_messages.rs::operation_continue__what_is_typed_while_it_runs_stays`,
+  `app/e2e_tests/written_messages.rs::operation_continue__a_refused_message_too_long_to_keep_stays`,
+  `app/e2e_tests/written_messages.rs::operation_message__stays_when_the_step_is_not_read_once`,
+  `app/e2e_tests/written_messages.rs::operation_message__a_fetch_a_rename_or_a_deleted_branch_keep_what_is_typed`,
+  `app/e2e_tests/written_messages.rs::operation_message__of_a_step_that_ends_goes_to_the_history`,
   `tests/test_conflict_ops.rs::lines_starting_with_hash_stay_in_the_messages_written_in_the_app`,
   `tests/interactive_rebase_onto.rs::lines_starting_with_hash_stay_in_a_stopped_picks_message`.
 
@@ -487,3 +547,6 @@ Acceptance:
 - [ ] Editing it and continuing gives the replayed commit the edited message.
 - [ ] A message line `#123 fixed` is shown and kept; git's `# Conflicts:` block is not shown.
 - [ ] Leaving for another repository tab and coming back keeps the edited message.
+- [ ] A merge whose `pre-commit` hook refuses *Commit and Merge* keeps the message typed, and **Continue without hooks**
+      commits with it.
+- [ ] The background fetch that moves `origin/main` while its merge is stopped leaves the message being typed.

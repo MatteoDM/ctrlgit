@@ -618,21 +618,49 @@ Closes the window, asking first when something would be lost.
 
 - **Kind**: Operation
 - **Function**: `ViewportCommand::Close`, then `CtrlGitApp::handle_close_request(&mut self, ctx, requested)`.
-- **Implemented in**: `crates/ctrlgit-ui/src/app/repo_tabs.rs` (`handle_close_request`, `unsaved_work`); *File → Quit*
+- **Implemented in**: `crates/ctrlgit-ui/src/app/repo_tabs.rs` (`handle_close_request`, `unsaved_work`);
+  `app/message_history.rs` (`keep_every_message`); *File → Quit*
   in `app/top_bar.rs`; `Ctrl+Q` in `app/shortcuts.rs`.
 - **Entry points**: the window's close button, *File → Quit* (with its key), `Ctrl+Q` (`Shortcut::Quit`, `⌘Q` on
   macOS); the key not from a text field and not under a dialog.
 - **Offered when**: always.
 - **Asks**: *Quit CtrlGit?* when work not saved would be lost or a Git command still runs (*Quit when finished*, *Quit
-  now*).
+  now*). Not for the commit messages being written: those of every repository, shown or not, and of every stopped
+  operation go to the previous messages (`commit.previous-messages`; Matteo, 02/01/2027); it asks only when they can't
+  be saved (a disk that refuses, waited for up to 4 seconds; a message over 64 KB).
+- **Quit when finished**: once nothing runs any more it asks about what would be lost by then, and quits. If what it
+  waited for is refused or stops midway (a commit a hook refuses, a push, a conflict, the next `edit` of a rebase), CtrlGit stays open with the error; also when
+  the push of a *Commit and Push* asked in a tab left meanwhile does not start (*Committed in <name>, not pushed: switch to
+  it and Push*).
+- **Not asked about**: a program running in the integrated terminal, which ends with CtrlGit (`docs/ROADMAP.md`).
 - **Thread**: window.
 - **Danger**: Confirm, when something would be lost.
 - **Undo**: not applicable.
-- **Tested by**: `e2e_tests/repos.rs::app_quit__e2e_ctrl_q_closes_the_window_as_file_quit`.
+- **Tested by**: `e2e_tests/repos.rs::app_quit__e2e_ctrl_q_closes_the_window_as_file_quit`,
+  `e2e_tests/repos.rs::e2e_quitting_asks_while_git_runs_or_work_is_unsaved`,
+  `e2e_tests/written_messages.rs::app_quit__the_messages_of_every_tab_are_in_the_history_file`,
+  `e2e_tests/written_messages.rs::app_quit__a_message_the_user_did_not_write_is_not_kept`,
+  `e2e_tests/written_messages.rs::app_quit__the_draft_put_aside_by_the_arrows_is_kept`,
+  `e2e_tests/written_messages.rs::app_quit__a_history_that_cannot_be_written_is_asked_about`,
+  `e2e_tests/written_messages.rs::app_quit__another_ctrlgit_keeps_what_it_wrote`,
+  `e2e_tests/written_messages.rs::app_quit__a_full_history_keeps_the_message_being_written`,
+  `e2e_tests/written_messages.rs::app_quit__when_finished_stays_open_if_the_commit_is_refused`,
+  `e2e_tests/written_messages.rs::app_quit__when_finished_stays_open_if_the_push_is_refused`,
+  `e2e_tests/written_messages.rs::app_quit__when_finished_stays_open_if_the_push_did_not_start`,
+  `e2e_tests/written_messages.rs::app_quit__when_finished_stays_open_if_a_rebase_stops_again`,
+  `e2e_tests/written_messages.rs::app_quit__when_finished_asks_about_work_begun_meanwhile`,
+  `e2e_tests/written_messages.rs::app_quit__now_asks_about_the_message_of_a_commit_that_runs`,
+  `e2e_tests/written_messages.rs::app_quit__two_messages_too_long_together_are_asked_about`,
+  `e2e_tests/written_messages.rs::app_quit__a_running_commit_with_a_long_message_is_named`,
+  `e2e_tests/written_messages.rs::app_quit__ctrl_q_while_typing_or_under_a_dialog_closes_nothing`.
 
 Acceptance:
 
-- [ ] *File* lists *Quit* with `Ctrl+Q`; `Ctrl+Q` asks the window to close.
+- [ ] *File* lists *Quit* with `Ctrl+Q`; `Ctrl+Q` asks the window to close; typed in the commit message or under a dialog
+      it does nothing.
+- [ ] With a commit message half written in each of two tabs, CtrlGit closes with no question; started again, `↑` in each
+      box gives its message.
+- [ ] *Quit when finished* during a commit its hook refuses leaves the window open, with the error above the button.
 
 ### `app.context-menus` — Right-click menus that name what they act on
 

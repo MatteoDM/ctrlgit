@@ -549,7 +549,7 @@ Brings the conflicts of this commit back as git left them, replacing what was pi
 - **Danger**: Confirm, because what was written or picked is replaced; with `ctrlgit.discard.moveToTrash` on, each file
   goes to the bin first.
 - **Undo**: not by `undo.undo`; the bin has the files as they were.
-- **After**: *Restarted conflict resolution for N file(s)*, with the bin's note; *Nothing to restart: no conflict of
+- **After**: the message typed for the operation stays. *Restarted conflict resolution for N file(s)*, with the bin's note; *Nothing to restart: no conflict of
   this commit was resolved*.
 - **Refuses**: palette: "No conflicts to restart"; "Nothing resolved yet: no conflict to restart"; "A conflict is being
   resolved or restarted: wait until it is written". "Could not restart conflict resolution: …".
@@ -563,7 +563,8 @@ Brings the conflicts of this commit back as git left them, replacing what was pi
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_restart__e2e_a_bin_that_would_not_keep_the_files_is_said_before_the_click`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_restart__e2e_a_read_that_cannot_start_is_said_in_the_question`,
   `ctrlgit-ui/src/modals/command_palette.rs::restart_conflicts_is_offered_only_with_something_to_put_back`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::conflict_use_side__cancel_stops_a_side_and_a_restart_waiting_in_the_queue`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::conflict_use_side__cancel_stops_a_side_and_a_restart_waiting_in_the_queue`,
+  `app/e2e_tests/written_messages.rs::conflict_restart__keeps_the_typed_message`.
 
 Acceptance:
 

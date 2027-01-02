@@ -505,6 +505,12 @@ as git refuses it (`CommitBlocked::TemplateUntouched`). Tests:
 `e2e_the_commit_box_starts_from_the_commit_template`,
 `messages_typed_in_the_app_keep_their_lines_starting_with_hash`,
 `lines_starting_with_hash_stay_in_the_messages_written_in_the_app`.
+What the user wrote leaves its field (the commit box, a stopped operation's panel) only through
+`inspector/message_box.rs`, which puts it among the previous messages first, never with a question (Matteo,
+02/01/2027); what they did not write (template, *Amend*'s, the AI's, git's) is not kept until changed. An operation's
+message belongs to its step, never to the names of its branches, and stays when git refuses to go on.
+`tests/written_texts.rs` fails for another file that writes those fields and for a text field that does not say what
+becomes of its text. Tests: `app/e2e_tests/written_messages.rs`.
 
 **Commit and Push.** The push after a commit (*Push* beside the commit button, *Commit Staged
 Changes and Push*) runs only once the commit succeeded, through the same "Push" path, so a

@@ -78,7 +78,7 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         keys: Keys::Of(&[Shortcut::Quit]),
         action: "Quit",
         context: "Global",
-        description: "Close CtrlGit, as File → Quit: work that would be lost is asked about first",
+        description: "Close CtrlGit, as File → Quit: edits, picks and plans not saved are asked about first",
     },
     ShortcutDef {
         keys: Keys::Of(&[Shortcut::NextTab, Shortcut::PreviousTab]),

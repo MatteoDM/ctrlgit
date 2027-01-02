@@ -715,8 +715,13 @@ fn e2e_quitting_asks_while_git_runs_or_work_is_unsaved() {
             d.app.handle_close_request(&d.ctx.clone(), true);
             assert!(d.app.prompt_modal.is_none());
 
-            // An edited operation message.
+            // An edited operation message goes to the previous ones, with no question.
             d.app.inspector_state.operation_summary = "Edited".into();
+            d.app.handle_close_request(&d.ctx.clone(), true);
+            assert!(d.app.prompt_modal.is_none());
+
+            // Too long for them, it would be lost.
+            d.app.inspector_state.operation_summary = "x".repeat(64 * 1024 + 1);
             d.app.handle_close_request(&d.ctx.clone(), true);
             match &d.app.prompt_modal {
                 Some(PromptModal::LeaveConfirm {
@@ -734,6 +739,7 @@ fn e2e_quitting_asks_while_git_runs_or_work_is_unsaved() {
             d.settle();
             d.click_label("Stay (Esc)");
             assert!(!d.app.quit_confirmed);
+            d.app.inspector_state.operation_summary = "Edited".into();
 
             // A Git command still running: quitting can wait for it.
             d.app

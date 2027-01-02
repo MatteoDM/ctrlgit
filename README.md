@@ -214,7 +214,7 @@ ctrlgit/
 | **Command Palette** | `Ctrl + Shift + P` | Global: Git actions, view toggles, commands |
 | **New Tab** | `Ctrl + T` | Global: a tab with the first screen; the repository opened from it takes its place |
 | **Close** | `Ctrl + W` | The file open in the file view, else the tab (also with a diff on screen; a repository's only tab stays) |
-| **Quit** | `Ctrl + Q` | Global: asks first about work that would be lost |
+| **Quit** | `Ctrl + Q` | Global: asks first about edits, picks and plans not saved; not from a text field |
 | **Switch Repo Tab** | `Ctrl + Tab` / `Ctrl + Shift + Tab` | Global: cycle active repository tab |
 | **Reflog Explorer** | `Ctrl + H` | Global: inspect reflog history and restore |
 | **Navigate Files / Lists** | `↑` / `↓` | Inspector / Diff Viewer / Reflog / Compare / Settings |
@@ -402,7 +402,7 @@ CtrlGit stores user settings in standard operating system directories:
 
 `CTRLGIT_CONFIG_DIR` points CtrlGit at another folder; the tokens, keys and passwords of those settings are then kept apart in the system keychain, under *CtrlGit (<the folder>)* (from 0.34: if you used the variable before, type them again once).
 
-Beside it, `commit-messages.json` keeps the messages written in the commit box of each repository (`↑` / `↓` in the summary): up to 64 KB a repository and 1 MB in all. It is not part of the settings: export and import leave it out, and deleting it only forgets those messages. Several windows add to it without losing each other's messages, and a file CtrlGit cannot read, or one over its limits, is copied to `commit-messages.<date>-<time>.json.bak` before anything is written over it.
+Beside it, `commit-messages.json` keeps the messages written in the commit box of each repository (`↑` / `↓` in the summary), those left half written too: up to 64 KB a repository and 1 MB in all. It is not part of the settings: export and import leave it out, and deleting it only forgets those messages. Several windows add to it without losing each other's messages, and a file CtrlGit cannot read, or one over its limits, is copied to `commit-messages.<date>-<time>.json.bak` before anything is written over it.
 
 CtrlGit writes `config.json` whenever a setting changes (in Settings or in place, such as a column width) and on exit: edit it by hand while CtrlGit is closed. Every top-level key is optional and falls back to its default. A top-level key whose value CtrlGit cannot read goes back to its default (a file that is not JSON at all, every key); the original file is kept as `config.<date>-<time>.json.bak`, the ten latest copies kept, and the status bar says so. A file that is there but cannot be read is never written over. Importing settings asks first and copies `config.json` the same way. Example snippet:
 ```json

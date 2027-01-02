@@ -548,6 +548,7 @@ impl CtrlGitApp {
             pull_requests_settings_seen: _,
             quit_confirmed: _,
             quit_when_idle: _,
+            quit_without_messages: _,
             applied_theme: _,
             applied_accounts: _,
             applied_zoom: _,
