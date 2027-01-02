@@ -196,6 +196,53 @@ fn same_disk(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// The longest message given to git by itself, in bytes: on a command line, which Windows cuts at 32 767
+/// characters (a quote takes two), or on standard input, where git reads it only once `pre-commit` has
+/// ended. What does not fit in the pipe waits in CtrlGit until then: closed meanwhile, git took the
+/// piece it had for the message and committed it.
+const LONGEST_MESSAGE_BY_ITSELF: usize = 10_000;
+
+/// A commit message too long for that, whole in a file of the Git directory before git starts
+/// (`git commit -F <file>`). Deleted when dropped; a CtrlGit closed meanwhile leaves it, for the git
+/// still running.
+pub(crate) struct MessageFile {
+    path: PathBuf,
+    /// The path as git is given it.
+    name: String,
+}
+
+impl MessageFile {
+    /// `None` for a message that goes by itself.
+    pub(crate) fn of_a_long_one(root: &str, message: &str) -> io::Result<Option<Self>> {
+        if message.len() <= LONGEST_MESSAGE_BY_ITSELF {
+            return Ok(None);
+        }
+        let dirs = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no Git directory"))?;
+        // Whole, and not in the form Windows gives (`\\?\C:\…`): git does not open that one.
+        let path = crate::git::discover::canonical_path(&dirs.git_dir)?.join(format!(
+            "ctrlgit-message-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut file = private().open(&path)?;
+        let name = path.to_string_lossy().into_owned();
+        let message_file = Self { path, name };
+        file.write_all(message.as_bytes())?;
+        Ok(Some(message_file))
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Drop for MessageFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 /// A new, empty folder beside the copies, for files held while git writes them
 /// (`ops::held_files`): one a CtrlGit killed meanwhile leaves is found with them ([`left`]).
 pub(crate) fn new_folder(root: &str) -> io::Result<PathBuf> {

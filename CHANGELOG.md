@@ -45,6 +45,9 @@ and stops if the section is missing.
   rewrites the commit before the stop; *Git: Amend Last Commit…* asked there shows that commit's message in the panel. *Git: Use a Previous Commit Message…* fills that panel too.
 - A message put aside with `↑` comes back with `↓` also after a visit to another tab.
 - A commit message over 64 KB emptied the previous messages of its repository.
+- A commit message over about 32,000 characters on Windows (128 KB on Linux) was refused: *The filename or extension is too long*.
+- A message over 64 KB that concludes a merge, or rewords the last commit, was committed cut short if CtrlGit was closed while the
+  `pre-commit` hook ran.
 - `Ctrl+Q` closed CtrlGit while you were typing in a field, or under a dialog.
 - *Use current version* and *Use incoming version* could stage the file as it was, the other side, if *Move discarded files to the Trash* was
   turned on in the same instant.

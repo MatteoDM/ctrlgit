@@ -823,8 +823,8 @@ fn continue_operation_with(
             match message.map(str::trim).filter(|message| !message.is_empty()) {
                 Some(message) => {
                     // As typed in the box: its lines starting with `#` are part of it.
-                    args.extend(["commit", "--cleanup=whitespace", "-F", "-"]);
-                    git_exec_stdin(root, &args, message)?;
+                    args.extend(["commit", "--cleanup=whitespace", "-F"]);
+                    commit_with_the_message(root, args, message)?;
                 }
                 None => {
                     args.extend(["commit", "--no-edit"]);

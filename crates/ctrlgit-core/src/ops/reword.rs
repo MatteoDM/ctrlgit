@@ -172,16 +172,9 @@ pub fn reword_commit(root: &str, hash: &str, message: &str) -> AppResult<()> {
         // With an operation in progress, only at a rebase's `edit` stop of this commit (D-B).
         last_commit_reword(root)?;
         // `--only` with no paths: the message alone, whatever is staged stays staged.
-        git_exec_stdin(
+        commit_with_the_message(
             root,
-            &[
-                "commit",
-                "--amend",
-                "--only",
-                "--cleanup=whitespace",
-                "-F",
-                "-",
-            ],
+            vec!["commit", "--amend", "--only", "--cleanup=whitespace", "-F"],
             message,
         )?;
         return Ok(());

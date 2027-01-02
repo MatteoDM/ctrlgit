@@ -3456,6 +3456,33 @@ fn messages_typed_in_the_app_keep_their_lines_starting_with_hash() {
     );
 }
 
+/// A command line holds 32 767 characters on Windows, where a quote takes two, and one argument 128 KB on
+/// Linux. In a linked worktree too, whose Git directory is elsewhere.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn commit_create__a_message_longer_than_a_command_line_is_committed_whole() {
+    let area = TestArea::new("long_message");
+    let repo = area.repo("repo");
+    commit_file(&repo, "base.txt", "base\n", "base");
+    let linked = area.0.join("linked");
+    git(
+        &repo,
+        &["worktree", "add", "-q", linked.to_str().unwrap(), "HEAD"],
+    );
+    for (repo, length) in [(&repo, 9_990), (&repo, 200_000), (&linked, 200_000)] {
+        let line = "# \"quoted\" \\\" \u{e0}\n";
+        let message = format!("Long\n\n{}", line.repeat(length / line.len()).trim_end());
+        fs::write(repo.join("a.txt"), format!("{length}\n")).unwrap();
+        git(repo, &["add", "a.txt"]);
+        commit_changes(root(repo), &message, false).expect("commit");
+        assert_eq!(git(repo, &["log", "-1", "--format=%B"]), message);
+
+        let amended = message.replacen("Long", "Last", 1);
+        commit_changes(root(repo), &amended, true).expect("amend");
+        assert_eq!(git(repo, &["log", "-1", "--format=%B"]), amended);
+    }
+}
+
 #[test]
 fn tags_go_to_the_remote_the_branch_pushes_to() {
     // docs/reviews/GIT_SEMANTICS_AUDIT.md, 19: a fork with no `origin`.

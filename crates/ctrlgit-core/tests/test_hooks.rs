@@ -408,6 +408,87 @@ fn commit_without_hooks_skips_what_refused_it() {
     assert!(active_hooks(root(&repo)).has("pre-commit"));
 }
 
+/// A message too long for a command line is whole in a file before git starts: git reads it only once
+/// `pre-commit` has ended, and CtrlGit may have been closed by then. The hooks are told what `-m` tells
+/// them, a refusal keeps its words, and no file is left.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn commit_create__a_long_message_is_whole_in_a_file_while_the_hooks_run() {
+    use ctrlgit_core::ops::{commit_changes, commit_changes_without_hooks, merge, reword_commit};
+    let area = TestArea::new("long_message");
+    let repo = area.repo();
+    let dot_git = repo.join(".git");
+    let files = || {
+        let mut names: Vec<String> = fs::read_dir(&dot_git)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("ctrlgit-message"))
+            .collect();
+        names.sort();
+        names
+    };
+    let hooks = dot_git.join("hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    for (name, script) in [
+        (
+            "pre-commit",
+            "rm -f .git/whole; cp .git/ctrlgit-message-* .git/whole 2>/dev/null; exit 0",
+        ),
+        ("prepare-commit-msg", "echo \"$2\" >.git/told"),
+    ] {
+        let path = hooks.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        make_executable(&path);
+    }
+    let whole = || fs::read_to_string(dot_git.join("whole")).ok();
+    let told = || fs::read_to_string(dot_git.join("told")).unwrap();
+    let last = || git(&repo, &["log", "-1", "--format=%B"]);
+    let change = |name: &str| {
+        fs::write(repo.join(name), name).unwrap();
+        git(&repo, &["add", name]);
+    };
+    let long = |subject: &str| format!("{subject}\n\n{}", "\"y\" ".repeat(50 * 1024).trim_end());
+
+    change("short.txt");
+    commit_changes(root(&repo), "short", false).expect("commit");
+    assert_eq!((last().as_str(), whole()), ("short", None));
+    assert_eq!(told(), "message\n");
+
+    change("long.txt");
+    commit_changes(root(&repo), &long("long"), false).expect("commit");
+    assert_eq!((last(), whole()), (long("long"), Some(long("long"))));
+    assert_eq!(told(), "message\n");
+
+    reword_commit(root(&repo), "HEAD", &long("reworded")).expect("reword");
+    assert_eq!(
+        (last(), whole()),
+        (long("reworded"), Some(long("reworded")))
+    );
+
+    // A merge stopped at a conflict.
+    git(&repo, &["checkout", "-q", "-b", "long-side", "HEAD~1"]);
+    commit_file(&repo, "long.txt", "theirs", "theirs");
+    git(&repo, &["checkout", "-q", "-"]);
+    merge(root(&repo), "long-side").expect_err("a conflict");
+    fs::write(repo.join("long.txt"), "both").unwrap();
+    git(&repo, &["add", "long.txt"]);
+    ctrlgit_core::ops::continue_operation(root(&repo), "merge", Some(&long("merged")))
+        .expect("merge");
+    assert_eq!((last(), whole()), (long("merged"), Some(long("merged"))));
+    assert!(files().is_empty(), "{:?}", files());
+
+    hook(&repo, "pre-commit", 1);
+    change("refused.txt");
+    let refused = commit_changes(root(&repo), &long("refused"), false)
+        .expect_err("the hook refuses it")
+        .to_string();
+    assert!(refused.contains("the pre-commit hook says no"), "{refused}");
+    assert!(files().is_empty(), "{:?}", files());
+    commit_changes_without_hooks(root(&repo), &long("refused"), false, false, None, false)
+        .expect("--no-verify");
+    assert_eq!(last(), long("refused"));
+}
+
 #[test]
 fn push_without_hooks_skips_pre_push() {
     use ctrlgit_core::ops::{push, push_without_hooks};

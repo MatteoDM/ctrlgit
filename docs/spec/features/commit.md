@@ -29,7 +29,9 @@ Makes a commit of what is staged, with the message typed in the box, recorded as
 - **Reads**: nothing at the click: the lists and the message are in memory. The message is recorded in the history
   (`commit.previous-messages`) before git runs.
 - **Plan**: `git commit --cleanup=whitespace -m <message>`, with `--amend`, `--signoff`, and `-S` or `--no-gpg-sign`
-  only when *Sign* was ticked or unticked by hand.
+  only when *Sign* was ticked or unticked by hand. A message over 10,000 bytes is first written, whole, to a file of the
+  Git directory (`ctrlgit-message-<pid>-<n>`, read by its user alone, deleted after) and given as `-F <file>`: Windows
+  cuts a command line, and git reads the message only once `pre-commit` has ended.
 - **Thread**: *background*, the repository's job queue, behind any staging still running, so it commits what was
   staged before the click.
 - **Danger**: None.
@@ -71,13 +73,16 @@ Makes a commit of what is staged, with the message typed in the box, recorded as
   `app/e2e_tests/written_messages.rs::commit_palette__an_amend_ticked_before_the_stop_rewrites_nothing`,
   `app/e2e_tests/written_messages.rs::commit_amend__asked_at_a_stop_uses_the_panel`,
   `app/e2e_tests/written_messages.rs::commit_amend__asked_at_a_stop_never_rewrites_another_commit`,
-  `tests/ops_workflows_e2e.rs::messages_typed_in_the_app_keep_their_lines_starting_with_hash`.
+  `tests/ops_workflows_e2e.rs::messages_typed_in_the_app_keep_their_lines_starting_with_hash`,
+  `tests/ops_workflows_e2e.rs::commit_create__a_message_longer_than_a_command_line_is_committed_whole`,
+  `tests/test_hooks.rs::commit_create__a_long_message_is_whole_in_a_file_while_the_hooks_run`.
 
 Acceptance:
 
 - [ ] With `a.txt` staged and the summary *Add the parser*, `Ctrl+Enter` runs `git commit --cleanup=whitespace -m
       "Add the parser"` and the status says *Changes committed* then *Add the parser*.
 - [ ] A message with a line `## Summary` keeps that line in the commit.
+- [ ] A message of 200 KB is committed whole, on Windows too, also when CtrlGit is closed while `pre-commit` runs.
 - [ ] With nothing staged, the button reads *Stage files to commit* and the palette command is dimmed with *Nothing
       is staged*.
 - [ ] `Ctrl+Enter` typed in a dialog's field does not commit.
@@ -431,7 +436,8 @@ after it are written again with the same files, author and date.
   `rebase-merge/amend` against `git rev-parse HEAD`, and when they differ, after an amend at the stop, `git show -s
   --format='p %P' HEAD <amend>`: the same parents), on the thread of the click; for an older commit, on a thread, `git rev-list --count <hash>..HEAD` and
   `git branch -r --contains <hash>`.
-- **Plan**: last commit: `git commit --amend --only --cleanup=whitespace -F -` (the message on standard input; what
+- **Plan**: last commit: `git commit --amend --only --cleanup=whitespace -F -` (the message on standard input, a long
+  one in a file as in `commit.create`; what
   is staged stays staged). Older: `git rev-list --topo-order --reverse --ancestry-path <hash>..HEAD`, `git cat-file
   --batch`, `git hash-object -w -t commit --no-filters --stdin-paths`, `git update-ref -m "reword: <subject>"
   refs/heads/<branch> <new> <old>`; signatures of the rewritten commits are dropped. `git config --get

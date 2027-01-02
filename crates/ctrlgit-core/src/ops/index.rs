@@ -4,6 +4,7 @@
 use super::working_tree_guard::{Clean, Conflicts, Guard, Restore, Tracked, is_a_repository};
 use super::working_tree_preview::{KeptPath, KeptWhy, WorkingTreePreview};
 use super::*;
+use crate::whole_files::MessageFile;
 
 pub(crate) use super::working_tree_guard::{discard_changes_in, untracked_pathspecs};
 
@@ -1768,7 +1769,12 @@ fn commit_with(
         // git takes a branch that is lost for one with no commit yet, and makes a first commit of it all.
         commit_checked_out(root, "Nothing was committed")?;
     }
-    let mut args = vec!["commit", "--cleanup=whitespace", "-m", message];
+    let long = MessageFile::of_a_long_one(root, message)?;
+    let (given, what) = match &long {
+        Some(file) => ("-F", file.name()),
+        None => ("-m", message),
+    };
+    let mut args = vec!["commit", "--cleanup=whitespace", given, what];
     args.extend_from_slice(extra);
     if amend {
         args.push("--amend");
@@ -1783,6 +1789,27 @@ fn commit_with(
     }
     git_exec(root, &args)?;
     Ok(())
+}
+
+/// Runs `args`, a `git commit` that ends in `-F`, with `message`: on standard input, or the file a long
+/// one is in.
+pub(super) fn commit_with_the_message(
+    root: &str,
+    args: Vec<&str>,
+    message: &str,
+) -> AppResult<String> {
+    let long = MessageFile::of_a_long_one(root, message)?;
+    let mut args = args;
+    match &long {
+        Some(file) => {
+            args.push(file.name());
+            git_exec(root, &args)
+        }
+        None => {
+            args.push("-");
+            git_exec_stdin(root, &args, message)
+        }
+    }
 }
 
 /// Commits with `message` as typed: lines starting with `#` are kept, whatever
